@@ -26,7 +26,15 @@ describe('Slash Commands', () => {
       expect(commandMap.has('search')).toBe(true);
       expect(commandMap.has('resource-add')).toBe(true);
       expect(commandMap.has('resource-remove')).toBe(true);
-      expect(commandDefinitions).toHaveLength(7);
+      expect(commandMap.has('class-add')).toBe(true);
+      expect(commandMap.has('test-add')).toBe(true);
+      expect(commandMap.has('schedule-remove')).toBe(true);
+      expect(commandMap.has('schedule-status')).toBe(true);
+      expect(commandMap.has('classes')).toBe(true);
+      expect(commandMap.has('tests')).toBe(true);
+      expect(commandMap.has('schedule')).toBe(true);
+      expect(commandMap.has('reminders')).toBe(true);
+      expect(commandDefinitions).toHaveLength(15);
       expect(commandDefinitions.map((c) => c.name)).toEqual([
         'ping',
         'help',
@@ -35,6 +43,14 @@ describe('Slash Commands', () => {
         'search',
         'resource-add',
         'resource-remove',
+        'class-add',
+        'test-add',
+        'schedule-remove',
+        'schedule-status',
+        'classes',
+        'tests',
+        'schedule',
+        'reminders',
       ]);
     });
   });
@@ -95,9 +111,9 @@ describe('Slash Commands', () => {
 
       expect(replyMock).toHaveBeenCalledTimes(1);
       const replyCallArg = replyMock.mock.calls[0]?.[0];
-      expect(
-        replyCallArg.flags === MessageFlags.Ephemeral || replyCallArg.ephemeral === true,
-      ).toBe(true);
+      expect(replyCallArg.flags === MessageFlags.Ephemeral || replyCallArg.ephemeral === true).toBe(
+        true,
+      );
       expect(replyCallArg.embeds).toBeDefined();
 
       const embedData = replyCallArg.embeds[0].data;

@@ -2,12 +2,20 @@ import { Client, GatewayIntentBits } from 'discord.js';
 import type { Config } from '../config/index.js';
 import { registerEvents } from '../events/index.js';
 import { logger } from '../shared/logger.js';
-import { isPoolInitialized, closeDatabasePool } from '../database/pool.js';
+import { getPool, isPoolInitialized, closeDatabasePool } from '../database/pool.js';
+import { ReminderRepository } from '../scheduling/repositories/reminder.repository.js';
+import { ScheduleRepository } from '../scheduling/repositories/schedule.repository.js';
+import { ScheduleService } from '../scheduling/services/schedule.service.js';
+import { NotificationService } from '../scheduling/services/notification.service.js';
+import { GuildConfigRepository } from '../database/repositories/guild-config.repository.js';
+import { SchedulerWorker } from '../scheduling/worker.js';
+
+let activeWorker: SchedulerWorker | null = null;
 
 export function createDiscordClient(): Client {
-  // Use minimum required Gateway intents for slash commands
+  // Use minimum required Gateway intents for slash commands and member notifications
   const client = new Client({
-    intents: [GatewayIntentBits.Guilds],
+    intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMembers],
   });
 
   registerEvents(client);
@@ -36,6 +44,11 @@ export function setupGracefulShutdown(client: Client): void {
     logger.info(`Received ${signal}. Initiating graceful shutdown...`);
 
     try {
+      if (activeWorker) {
+        await activeWorker.stop();
+        activeWorker = null;
+      }
+
       await client.destroy();
       logger.info('Discord client destroyed cleanly.');
 
@@ -64,6 +77,25 @@ export async function startBot(config: Config): Promise<Client> {
 
   logger.info('Logging in to Discord...');
   await client.login(config.DISCORD_BOT_TOKEN);
+
+  try {
+    const pool = getPool();
+    const reminderRepo = new ReminderRepository(pool);
+    const scheduleRepo = new ScheduleRepository(pool);
+    const guildConfigRepo = new GuildConfigRepository(pool);
+    const scheduleService = new ScheduleService(pool, scheduleRepo, reminderRepo);
+    const notificationService = new NotificationService(client, reminderRepo, guildConfigRepo);
+
+    activeWorker = new SchedulerWorker(reminderRepo, scheduleService, notificationService, {
+      pollIntervalMs: 30000,
+      batchSize: 10,
+    });
+    activeWorker.start();
+  } catch (err) {
+    logger.warn('Failed to initialize background SchedulerWorker on startup', {
+      error: err instanceof Error ? err.message : String(err),
+    });
+  }
 
   return client;
 }

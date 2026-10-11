@@ -46,6 +46,8 @@ export function getDatabasePool(options?: DatabasePoolOptions): pg.Pool {
   return poolInstance;
 }
 
+export const getPool = getDatabasePool;
+
 export function isPoolInitialized(): boolean {
   return poolInstance !== null;
 }

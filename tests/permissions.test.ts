@@ -1,9 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import {
-  ChatInputCommandInteraction,
-  PermissionFlagsBits,
-  PermissionsBitField,
-} from 'discord.js';
+import { ChatInputCommandInteraction, PermissionFlagsBits, PermissionsBitField } from 'discord.js';
 import { isAuthorizedStaff, checkStaffAuthorization } from '../src/shared/permissions.js';
 
 describe('Staff Authorization Policy', () => {

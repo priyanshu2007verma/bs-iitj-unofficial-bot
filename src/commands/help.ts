@@ -31,13 +31,18 @@ export const handleHelp: CommandHandler = async (
           '• `/subjects` — Browse active Semester 1 subjects (BDA, LANA, ATA, FSP).\n• `/resources` — Browse study materials with optional subject and category filters.\n• `/search` — Search resource titles and descriptions by keyword.',
       },
       {
+        name: '📅 Academic Schedules & Notifications',
+        value:
+          '• `/classes` — View upcoming lectures, tutorials, and practicals.\n• `/tests` — View upcoming quizzes, exams, and assignment deadlines.\n• `/schedule` — Unified academic agenda for the coming week.\n• `/reminders` — Manage personal direct message (DM) alert settings.',
+      },
+      {
         name: '🛡️ Staff Commands',
         value:
-          '• `/resource-add` — Add a new study resource (Staff only).\n• `/resource-remove` — Deactivate a resource by ID (Staff only).',
+          '• `/class-add` — Schedule a new class or recurring lecture series (Staff only).\n• `/test-add` — Schedule a quiz, exam, or deadline (Staff only).\n• `/schedule-remove` — Cancel an event series or occurrence (Staff only).\n• `/schedule-status` — Inspect background reminder queue metrics (Staff only).\n• `/resource-add` — Add a new study resource (Staff only).\n• `/resource-remove` — Deactivate a resource by ID (Staff only).',
       },
     )
     .setFooter({
-      text: 'BS IITJ Unofficial • Academic Resource Hub',
+      text: 'BS IITJ Unofficial • Academic Hub & Timetable Assistant',
     })
     .setTimestamp();
 
