@@ -1,13 +1,13 @@
 import { REST, Routes } from 'discord.js';
 import { loadConfig } from '../src/config/index.js';
-import { commandDefinitions } from '../src/commands/index.js';
+import { getCommandDefinitions } from '../src/commands/index.js';
 import { logger, setLogLevel } from '../src/shared/logger.js';
 
 export async function registerCommands(): Promise<void> {
   const config = loadConfig();
   setLogLevel(config.LOG_LEVEL);
 
-  const commandsPayload = commandDefinitions.map((cmd) => cmd.toJSON());
+  const commandsPayload = getCommandDefinitions().map((cmd) => cmd.toJSON());
 
   logger.info(
     `Started refreshing ${commandsPayload.length} application (/) commands for development guild.`,

@@ -14,6 +14,7 @@ import { classesCommand, classesDefinition } from './classes.js';
 import { testsCommand, testsDefinition } from './tests.js';
 import { scheduleCommand, scheduleDefinition } from './schedule.js';
 import { remindersCommand, remindersDefinition } from './reminders.js';
+import { reminderTestCommand, reminderTestDefinition } from './reminder-test.js';
 
 export * from './types.js';
 export * from './ping.js';
@@ -31,6 +32,13 @@ export * from './classes.js';
 export * from './tests.js';
 export * from './schedule.js';
 export * from './reminders.js';
+export * from './reminder-test.js';
+
+export function isReminderTestEnabled(): boolean {
+  return (
+    process.env.NODE_ENV === 'development' && process.env.ENABLE_REMINDER_TEST_COMMAND === 'true'
+  );
+}
 
 export const commands: Command[] = [
   pingCommand,
@@ -48,9 +56,10 @@ export const commands: Command[] = [
   testsCommand,
   scheduleCommand,
   remindersCommand,
+  reminderTestCommand,
 ];
 
-export const commandDefinitions: CommandDefinition[] = [
+export const baseCommandDefinitions: CommandDefinition[] = [
   pingDefinition,
   helpDefinition,
   subjectsDefinition,
@@ -67,6 +76,14 @@ export const commandDefinitions: CommandDefinition[] = [
   scheduleDefinition,
   remindersDefinition,
 ];
+
+export function getCommandDefinitions(): CommandDefinition[] {
+  return isReminderTestEnabled()
+    ? [...baseCommandDefinitions, reminderTestDefinition]
+    : baseCommandDefinitions;
+}
+
+export const commandDefinitions: CommandDefinition[] = getCommandDefinitions();
 
 export const commandMap = new Map<string, Command>(
   commands.map((command) => [command.data.name, command]),

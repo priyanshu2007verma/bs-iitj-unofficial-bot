@@ -52,6 +52,9 @@ export const configSchema = z.object({
   ),
   NODE_ENV: z.enum(['development', 'production', 'test']).default('development'),
   LOG_LEVEL: z.enum(['debug', 'info', 'warn', 'error']).default('info'),
+  ENABLE_REMINDER_TEST_COMMAND: z
+    .preprocess((val) => String(val).toLowerCase() === 'true', z.boolean())
+    .default(false),
 });
 
 export type Config = z.infer<typeof configSchema>;
