@@ -9,23 +9,30 @@ export const handleHelp: CommandHandler = async (
   interaction: ChatInputCommandInteraction,
 ): Promise<void> => {
   const embed = new EmbedBuilder()
-    .setTitle('BS IITJ Unofficial Bot')
+    .setTitle('BS IITJ Unofficial Bot — Commands')
     .setDescription(
-      'Welcome to **BS IITJ Unofficial**! Below are the commands currently available in Phase 1:',
+      'Welcome to **BS IITJ Unofficial**! Below are the commands currently available:',
     )
     .setColor(0x5865f2)
     .addFields(
       {
-        name: '`/ping`',
-        value: 'Checks bot responsiveness, Gateway latency, and REST API roundtrip time.',
+        name: '🤖 Core Commands',
+        value:
+          '• `/ping` — Check bot responsiveness, Gateway latency, and REST roundtrip time.\n• `/help` — Display this command overview.',
       },
       {
-        name: '`/help`',
-        value: 'Displays this command overview and status info.',
+        name: '📚 Academic Resource Hub',
+        value:
+          '• `/subjects` — Browse active Semester 1 subjects (BDA, LANA, ATA, FSP).\n• `/resources` — Browse study materials with optional subject and category filters.\n• `/search` — Search resource titles and descriptions by keyword.',
+      },
+      {
+        name: '🛡️ Staff Commands',
+        value:
+          '• `/resource-add` — Add a new study resource (Staff only).\n• `/resource-remove` — Deactivate a resource by ID (Staff only).',
       },
     )
     .setFooter({
-      text: 'BS IITJ Unofficial • Phase 1: Foundation',
+      text: 'BS IITJ Unofficial • Academic Resource Hub',
     })
     .setTimestamp();
 

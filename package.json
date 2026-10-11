@@ -10,6 +10,7 @@
     "dev": "tsx watch src/index.ts",
     "register:commands": "tsx scripts/register-commands.ts",
     "db:migrate": "tsx scripts/migrate.ts",
+    "db:seed": "tsx scripts/seed-subjects.ts",
     "lint": "eslint .",
     "lint:fix": "eslint . --fix",
     "format:check": "prettier --check \"src/**/*.ts\" \"scripts/**/*.ts\" \"tests/**/*.ts\"",

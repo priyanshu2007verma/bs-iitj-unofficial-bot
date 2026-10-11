@@ -103,8 +103,9 @@ describe('Database Migration System (Mocked Unit Tests)', () => {
     it('skips migrations that have already been applied', async () => {
       const queryMock = vi.fn().mockImplementation((sql: string) => {
         if (sql.includes('SELECT name, applied_at FROM schema_migrations')) {
+          const files = getMigrationFiles(migrationsDir);
           return Promise.resolve({
-            rows: [{ name: '001_initial_schema.sql', applied_at: new Date() }],
+            rows: files.map((f) => ({ name: f, applied_at: new Date() })),
           });
         }
         return Promise.resolve({ rows: [] });

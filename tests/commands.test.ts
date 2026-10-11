@@ -21,8 +21,21 @@ describe('Slash Commands', () => {
     it('aggregates all commands in commandMap and commandDefinitions', () => {
       expect(commandMap.has('ping')).toBe(true);
       expect(commandMap.has('help')).toBe(true);
-      expect(commandDefinitions).toHaveLength(2);
-      expect(commandDefinitions.map((c) => c.name)).toEqual(['ping', 'help']);
+      expect(commandMap.has('subjects')).toBe(true);
+      expect(commandMap.has('resources')).toBe(true);
+      expect(commandMap.has('search')).toBe(true);
+      expect(commandMap.has('resource-add')).toBe(true);
+      expect(commandMap.has('resource-remove')).toBe(true);
+      expect(commandDefinitions).toHaveLength(7);
+      expect(commandDefinitions.map((c) => c.name)).toEqual([
+        'ping',
+        'help',
+        'subjects',
+        'resources',
+        'search',
+        'resource-add',
+        'resource-remove',
+      ]);
     });
   });
 
@@ -86,14 +99,15 @@ describe('Slash Commands', () => {
       expect(replyCallArg.embeds).toBeDefined();
 
       const embedData = replyCallArg.embeds[0].data;
-      expect(embedData.title).toBe('BS IITJ Unofficial Bot');
+      expect(embedData.title).toContain('BS IITJ Unofficial Bot');
       expect(embedData.fields).toEqual(
         expect.arrayContaining([
-          expect.objectContaining({ name: '`/ping`' }),
-          expect.objectContaining({ name: '`/help`' }),
+          expect.objectContaining({ name: '🤖 Core Commands' }),
+          expect.objectContaining({ name: '📚 Academic Resource Hub' }),
+          expect.objectContaining({ name: '🛡️ Staff Commands' }),
         ]),
       );
-      // Ensure it does not advertise unreleased features
+      // Ensure it does not advertise unreleased future features
       const allText = JSON.stringify(embedData);
       expect(allText).not.toContain('Supabase');
       expect(allText).not.toContain('announcements');

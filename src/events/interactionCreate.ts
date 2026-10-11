@@ -1,9 +1,60 @@
 import { Client, Events, Interaction } from 'discord.js';
 import { commandMap } from '../commands/index.js';
+import { AcademicService } from '../academic/services/academic.service.js';
 import { logger } from '../shared/logger.js';
 
 export function registerInteractionCreateEvent(client: Client): void {
   client.on(Events.InteractionCreate, async (interaction: Interaction) => {
+    // 1. Handle StringSelectMenu interactions (e.g. subject selection in /subjects)
+    if (interaction.isStringSelectMenu()) {
+      try {
+        if (interaction.customId === 'select_subject_resources' && interaction.guildId) {
+          const selectedSubject = interaction.values[0];
+          if (selectedSubject) {
+            const academicService = new AcademicService();
+            const result = await academicService.searchResources({
+              guildId: interaction.guildId,
+              subjectCode: selectedSubject,
+              page: 1,
+              limit: 5,
+            });
+
+            const view = academicService.renderResourcesPage(
+              result,
+              `📚 Resources for ${selectedSubject}`,
+              { subject: selectedSubject },
+            );
+
+            await interaction.reply({
+              embeds: [view.embed],
+              components: view.components,
+              ephemeral: true,
+            });
+          }
+        }
+      } catch (selectError) {
+        logger.error('Error handling select menu interaction', selectError);
+      }
+      return;
+    }
+
+    // 2. Handle Button interactions
+    if (interaction.isButton()) {
+      try {
+        if (interaction.customId.startsWith('page_')) {
+          await interaction.reply({
+            content:
+              'To navigate between pages, please rerun `/resources` or `/search` specifying the `page` option.',
+            ephemeral: true,
+          });
+        }
+      } catch (btnError) {
+        logger.error('Error handling button interaction', btnError);
+      }
+      return;
+    }
+
+    // 3. Handle Slash Commands
     if (!interaction.isChatInputCommand()) {
       return;
     }
@@ -33,7 +84,10 @@ export function registerInteractionCreateEvent(client: Client): void {
     } catch (error) {
       logger.error(`Error executing command "/${interaction.commandName}"`, error);
 
-      const errorMessage = 'There was an error while executing this command. Please try again.';
+      const errorMessage =
+        error instanceof Error
+          ? error.message
+          : 'There was an error while executing this command. Please try again.';
       try {
         if (interaction.replied || interaction.deferred) {
           await interaction.followUp({ content: errorMessage, ephemeral: true });
