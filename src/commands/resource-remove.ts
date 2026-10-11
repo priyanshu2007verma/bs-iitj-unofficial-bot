@@ -1,6 +1,7 @@
 import {
   ChatInputCommandInteraction,
   EmbedBuilder,
+  MessageFlags,
   PermissionFlagsBits,
   SlashCommandBuilder,
 } from 'discord.js';
@@ -25,13 +26,16 @@ export const handleResourceRemove: CommandHandler = async (
   if (!interaction.guildId) {
     await interaction.reply({
       content: 'This command can only be used inside a Discord server.',
-      ephemeral: true,
+      flags: MessageFlags.Ephemeral,
     });
     return;
   }
 
-  // Centralized staff authorization check
+  // Centralized staff authorization check before deferring
   checkStaffAuthorization(interaction);
+
+  // Acknowledge promptly as ephemeral response before database operations
+  await interaction.deferReply({ flags: MessageFlags.Ephemeral });
 
   const resourceId = interaction.options.getString('resource_id', true);
   const academicService = new AcademicService();
@@ -47,9 +51,8 @@ export const handleResourceRemove: CommandHandler = async (
     .setFooter({ text: `Deactivated by ${interaction.user.tag}` })
     .setTimestamp();
 
-  await interaction.reply({
+  await interaction.editReply({
     embeds: [embed],
-    ephemeral: true,
   });
 };
 

@@ -1,7 +1,66 @@
-import { Client, Events, Interaction } from 'discord.js';
+import { Client, Events, Interaction, MessageFlags } from 'discord.js';
 import { commandMap } from '../commands/index.js';
 import { AcademicService } from '../academic/services/academic.service.js';
 import { logger } from '../shared/logger.js';
+
+/**
+ * Checks whether an error is a Discord interaction expiration or already-acknowledged error.
+ * Code 10062: Unknown interaction (expired after 3s deadline)
+ * Code 40060: Interaction has already been acknowledged
+ */
+export function isDiscordInteractionTimeoutError(error: unknown): boolean {
+  if (typeof error === 'object' && error !== null) {
+    const err = error as { code?: number | string; message?: string };
+    if (err.code === 10062 || err.code === '10062') return true;
+    if (err.code === 40060 || err.code === '40060') return true;
+    if (typeof err.message === 'string' && /Unknown interaction/i.test(err.message)) return true;
+  }
+  return false;
+}
+
+/**
+ * Safely sends an error message back to the interaction user according to lifecycle state.
+ * Never attempts reply() on already-deferred interactions, and prevents secondary errors on expired tokens.
+ */
+export async function sendSafeInteractionError(
+  interaction: Interaction,
+  error: unknown,
+): Promise<void> {
+  // If the interaction itself has expired/timed out, sending an error response to Discord is impossible
+  if (isDiscordInteractionTimeoutError(error)) {
+    logger.warn('Interaction token expired or unknown; cannot send error response.', {
+      interactionId: interaction.id,
+    });
+    return;
+  }
+
+  if (!interaction.isRepliable()) {
+    return;
+  }
+
+  const errorMessage =
+    error instanceof Error
+      ? error.message
+      : 'There was an error while executing this command. Please try again.';
+
+  try {
+    if (interaction.deferred && !interaction.replied) {
+      await interaction.editReply({ content: errorMessage });
+    } else if (interaction.replied) {
+      await interaction.followUp({ content: errorMessage, flags: MessageFlags.Ephemeral });
+    } else {
+      await interaction.reply({ content: errorMessage, flags: MessageFlags.Ephemeral });
+    }
+  } catch (replyError) {
+    if (isDiscordInteractionTimeoutError(replyError)) {
+      logger.warn('Interaction expired while attempting to deliver error response.', {
+        interactionId: interaction.id,
+      });
+    } else {
+      logger.error('Failed to send error response to interaction', replyError);
+    }
+  }
+}
 
 export function registerInteractionCreateEvent(client: Client): void {
   client.on(Events.InteractionCreate, async (interaction: Interaction) => {
@@ -11,6 +70,9 @@ export function registerInteractionCreateEvent(client: Client): void {
         if (interaction.customId === 'select_subject_resources' && interaction.guildId) {
           const selectedSubject = interaction.values[0];
           if (selectedSubject) {
+            // Prompt acknowledgement before performing database queries
+            await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+
             const academicService = new AcademicService();
             const result = await academicService.searchResources({
               guildId: interaction.guildId,
@@ -25,15 +87,15 @@ export function registerInteractionCreateEvent(client: Client): void {
               { subject: selectedSubject },
             );
 
-            await interaction.reply({
+            await interaction.editReply({
               embeds: [view.embed],
               components: view.components,
-              ephemeral: true,
             });
           }
         }
       } catch (selectError) {
         logger.error('Error handling select menu interaction', selectError);
+        await sendSafeInteractionError(interaction, selectError);
       }
       return;
     }
@@ -45,11 +107,12 @@ export function registerInteractionCreateEvent(client: Client): void {
           await interaction.reply({
             content:
               'To navigate between pages, please rerun `/resources` or `/search` specifying the `page` option.',
-            ephemeral: true,
+            flags: MessageFlags.Ephemeral,
           });
         }
       } catch (btnError) {
         logger.error('Error handling button interaction', btnError);
+        await sendSafeInteractionError(interaction, btnError);
       }
       return;
     }
@@ -68,7 +131,7 @@ export function registerInteractionCreateEvent(client: Client): void {
       });
       await interaction.reply({
         content: `Unknown command: \`/${interaction.commandName}\``,
-        ephemeral: true,
+        flags: MessageFlags.Ephemeral,
       });
       return;
     }
@@ -83,20 +146,7 @@ export function registerInteractionCreateEvent(client: Client): void {
       await command.execute(interaction);
     } catch (error) {
       logger.error(`Error executing command "/${interaction.commandName}"`, error);
-
-      const errorMessage =
-        error instanceof Error
-          ? error.message
-          : 'There was an error while executing this command. Please try again.';
-      try {
-        if (interaction.replied || interaction.deferred) {
-          await interaction.followUp({ content: errorMessage, ephemeral: true });
-        } else {
-          await interaction.reply({ content: errorMessage, ephemeral: true });
-        }
-      } catch (replyError) {
-        logger.error('Failed to send error response to interaction', replyError);
-      }
+      await sendSafeInteractionError(interaction, error);
     }
   });
 }

@@ -1,7 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
   ChatInputCommandInteraction,
-  GuildMember,
   PermissionFlagsBits,
   PermissionsBitField,
 } from 'discord.js';

@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import {
   ChatInputCommandInteraction,
-  GuildMember,
+  MessageFlags,
   PermissionFlagsBits,
   PermissionsBitField,
 } from 'discord.js';
@@ -33,22 +33,28 @@ describe('Academic Slash Command Handlers', () => {
     };
 
     const replyMock = vi.fn().mockResolvedValue(undefined);
+    const deferReplyMock = vi.fn().mockResolvedValue(undefined);
+    const editReplyMock = vi.fn().mockResolvedValue(undefined);
 
     return {
       guildId: sampleGuildId,
       user: { id: sampleUserId, tag: 'StaffUser#0001' },
       guild: { id: sampleGuildId, ownerId: 'owner-id' },
       member,
+      deferred: false,
+      replied: false,
       options: {
         getString: vi.fn((key: string) => (options[key] as string) ?? null),
         getInteger: vi.fn((key: string) => (options[key] as number) ?? null),
       },
       reply: replyMock,
+      deferReply: deferReplyMock,
+      editReply: editReplyMock,
     } as unknown as ChatInputCommandInteraction;
   }
 
   describe('/subjects command', () => {
-    it('fetches active subjects and renders an embed with select menu', async () => {
+    it('defers reply promptly and delivers subjects via editReply', async () => {
       const interaction = createMockInteraction();
       vi.spyOn(AcademicService.prototype, 'listSubjects').mockResolvedValueOnce([
         {
@@ -66,10 +72,12 @@ describe('Academic Slash Command Handlers', () => {
 
       await handleSubjects(interaction);
 
-      expect(interaction.reply).toHaveBeenCalledTimes(1);
-      const replyCall = (interaction.reply as ReturnType<typeof vi.fn>).mock.calls[0]?.[0];
-      expect(replyCall.embeds).toBeDefined();
-      expect(replyCall.components).toBeDefined();
+      // Verifies prompt acknowledgement before database response
+      expect(interaction.deferReply).toHaveBeenCalledTimes(1);
+      expect(interaction.editReply).toHaveBeenCalledTimes(1);
+      const editCall = (interaction.editReply as ReturnType<typeof vi.fn>).mock.calls[0]?.[0];
+      expect(editCall.embeds).toBeDefined();
+      expect(editCall.components).toBeDefined();
     });
 
     it('rejects execution when used in DMs without guildId', async () => {
@@ -87,7 +95,7 @@ describe('Academic Slash Command Handlers', () => {
   });
 
   describe('/resources command', () => {
-    it('queries published resources and displays paginated results', async () => {
+    it('defers reply promptly and delivers paginated resources via editReply', async () => {
       const interaction = createMockInteraction({ subject: 'BDA', page: 1 });
       vi.spyOn(AcademicService.prototype, 'searchResources').mockResolvedValueOnce({
         items: [
@@ -116,14 +124,15 @@ describe('Academic Slash Command Handlers', () => {
 
       await handleResources(interaction);
 
-      expect(interaction.reply).toHaveBeenCalledTimes(1);
-      const replyCall = (interaction.reply as ReturnType<typeof vi.fn>).mock.calls[0]?.[0];
-      expect(replyCall.embeds[0].data.title).toContain('Academic Resource Hub');
+      expect(interaction.deferReply).toHaveBeenCalledTimes(1);
+      expect(interaction.editReply).toHaveBeenCalledTimes(1);
+      const editCall = (interaction.editReply as ReturnType<typeof vi.fn>).mock.calls[0]?.[0];
+      expect(editCall.embeds[0].data.title).toContain('Academic Resource Hub');
     });
   });
 
   describe('/search command', () => {
-    it('executes keyword search across titles and descriptions', async () => {
+    it('defers reply promptly and delivers search results via editReply', async () => {
       const interaction = createMockInteraction({ query: 'lecture 1' });
       vi.spyOn(AcademicService.prototype, 'searchResources').mockResolvedValueOnce({
         items: [],
@@ -135,14 +144,15 @@ describe('Academic Slash Command Handlers', () => {
 
       await handleSearch(interaction);
 
-      expect(interaction.reply).toHaveBeenCalledTimes(1);
-      const replyCall = (interaction.reply as ReturnType<typeof vi.fn>).mock.calls[0]?.[0];
-      expect(replyCall.embeds[0].data.title).toContain('Search Results');
+      expect(interaction.deferReply).toHaveBeenCalledTimes(1);
+      expect(interaction.editReply).toHaveBeenCalledTimes(1);
+      const editCall = (interaction.editReply as ReturnType<typeof vi.fn>).mock.calls[0]?.[0];
+      expect(editCall.embeds[0].data.title).toContain('Search Results');
     });
   });
 
   describe('/resource-add command', () => {
-    it('creates resource when authorized staff executes command', async () => {
+    it('defers reply ephemerally and creates resource via editReply for authorized staff', async () => {
       const interaction = createMockInteraction(
         {
           title: 'ATA Practice Problems',
@@ -171,15 +181,17 @@ describe('Academic Slash Command Handlers', () => {
 
       await handleResourceAdd(interaction);
 
-      expect(interaction.reply).toHaveBeenCalledWith(
+      expect(interaction.deferReply).toHaveBeenCalledWith({
+        flags: MessageFlags.Ephemeral,
+      });
+      expect(interaction.editReply).toHaveBeenCalledWith(
         expect.objectContaining({
-          ephemeral: true,
           embeds: expect.any(Array),
         }),
       );
     });
 
-    it('rejects /resource-add execution when regular member invokes it', async () => {
+    it('rejects /resource-add execution when regular member invokes it without deferring', async () => {
       const interaction = createMockInteraction(
         {
           title: 'ATA Practice Problems',
@@ -193,11 +205,12 @@ describe('Academic Slash Command Handlers', () => {
       await expect(handleResourceAdd(interaction)).rejects.toThrowError(
         /You do not have permission to execute this staff command/,
       );
+      expect(interaction.deferReply).not.toHaveBeenCalled();
     });
   });
 
   describe('/resource-remove command', () => {
-    it('deactivates resource when authorized staff executes command', async () => {
+    it('defers reply ephemerally and deactivates resource via editReply for authorized staff', async () => {
       const interaction = createMockInteraction({ resource_id: 'res-to-remove' }, true);
 
       vi.spyOn(AcademicService.prototype, 'deactivateResource').mockResolvedValueOnce({
@@ -217,20 +230,23 @@ describe('Academic Slash Command Handlers', () => {
 
       await handleResourceRemove(interaction);
 
-      expect(interaction.reply).toHaveBeenCalledWith(
+      expect(interaction.deferReply).toHaveBeenCalledWith({
+        flags: MessageFlags.Ephemeral,
+      });
+      expect(interaction.editReply).toHaveBeenCalledWith(
         expect.objectContaining({
-          ephemeral: true,
           embeds: expect.any(Array),
         }),
       );
     });
 
-    it('rejects /resource-remove when unauthorized member invokes it', async () => {
+    it('rejects /resource-remove when unauthorized member invokes it without deferring', async () => {
       const interaction = createMockInteraction({ resource_id: 'res-to-remove' }, false);
 
       await expect(handleResourceRemove(interaction)).rejects.toThrowError(
         /You do not have permission to execute this staff command/,
       );
+      expect(interaction.deferReply).not.toHaveBeenCalled();
     });
   });
 });

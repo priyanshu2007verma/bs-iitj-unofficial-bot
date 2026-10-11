@@ -1,4 +1,4 @@
-import { ChatInputCommandInteraction, SlashCommandBuilder } from 'discord.js';
+import { ChatInputCommandInteraction, MessageFlags, SlashCommandBuilder } from 'discord.js';
 import type { Command, CommandDefinition, CommandHandler } from './types.js';
 import { AcademicService } from '../academic/services/academic.service.js';
 
@@ -40,10 +40,13 @@ export const handleSearch: CommandHandler = async (
   if (!interaction.guildId) {
     await interaction.reply({
       content: 'This command can only be used inside a Discord server.',
-      ephemeral: true,
+      flags: MessageFlags.Ephemeral,
     });
     return;
   }
+
+  // Acknowledge promptly within Discord's 3-second deadline before database queries
+  await interaction.deferReply();
 
   const query = interaction.options.getString('query', true);
   const subjectCode = interaction.options.getString('subject') ?? undefined;
@@ -66,7 +69,7 @@ export const handleSearch: CommandHandler = async (
     { query, subject: subjectCode, category },
   );
 
-  await interaction.reply({
+  await interaction.editReply({
     embeds: [view.embed],
     components: view.components,
   });

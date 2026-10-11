@@ -1,8 +1,4 @@
-import {
-  ChatInputCommandInteraction,
-  PermissionFlagsBits,
-  PermissionsBitField,
-} from 'discord.js';
+import { ChatInputCommandInteraction, PermissionFlagsBits, PermissionsBitField } from 'discord.js';
 import { logger } from './logger.js';
 
 /**

@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import type { ChatInputCommandInteraction } from 'discord.js';
+import { type ChatInputCommandInteraction, MessageFlags } from 'discord.js';
 import { pingDefinition, handlePing } from '../src/commands/ping.js';
 import { helpDefinition, handleHelp } from '../src/commands/help.js';
 import { commandMap, commandDefinitions } from '../src/commands/index.js';
@@ -95,7 +95,9 @@ describe('Slash Commands', () => {
 
       expect(replyMock).toHaveBeenCalledTimes(1);
       const replyCallArg = replyMock.mock.calls[0]?.[0];
-      expect(replyCallArg.ephemeral).toBe(true);
+      expect(
+        replyCallArg.flags === MessageFlags.Ephemeral || replyCallArg.ephemeral === true,
+      ).toBe(true);
       expect(replyCallArg.embeds).toBeDefined();
 
       const embedData = replyCallArg.embeds[0].data;

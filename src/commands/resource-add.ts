@@ -1,6 +1,7 @@
 import {
   ChatInputCommandInteraction,
   EmbedBuilder,
+  MessageFlags,
   PermissionFlagsBits,
   SlashCommandBuilder,
 } from 'discord.js';
@@ -63,13 +64,16 @@ export const handleResourceAdd: CommandHandler = async (
   if (!interaction.guildId) {
     await interaction.reply({
       content: 'This command can only be used inside a Discord server.',
-      ephemeral: true,
+      flags: MessageFlags.Ephemeral,
     });
     return;
   }
 
-  // Centralized staff authorization check
+  // Centralized staff authorization check before deferring
   checkStaffAuthorization(interaction);
+
+  // Acknowledge promptly as ephemeral response before database operations
+  await interaction.deferReply({ flags: MessageFlags.Ephemeral });
 
   const title = interaction.options.getString('title', true);
   const url = interaction.options.getString('url', true);
@@ -106,9 +110,8 @@ export const handleResourceAdd: CommandHandler = async (
     embed.addFields({ name: 'Description', value: description });
   }
 
-  await interaction.reply({
+  await interaction.editReply({
     embeds: [embed],
-    ephemeral: true,
   });
 };
 

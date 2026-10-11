@@ -1,4 +1,9 @@
-import { ChatInputCommandInteraction, EmbedBuilder, SlashCommandBuilder } from 'discord.js';
+import {
+  ChatInputCommandInteraction,
+  EmbedBuilder,
+  MessageFlags,
+  SlashCommandBuilder,
+} from 'discord.js';
 import type { Command, CommandDefinition, CommandHandler } from './types.js';
 
 export const helpDefinition: CommandDefinition = new SlashCommandBuilder()
@@ -38,7 +43,7 @@ export const handleHelp: CommandHandler = async (
 
   await interaction.reply({
     embeds: [embed],
-    ephemeral: true,
+    flags: MessageFlags.Ephemeral,
   });
 };
 
