@@ -37,11 +37,15 @@ export const handleScheduleStatus: CommandHandler = async (
     .setTitle('📊 Academic Scheduling & Queue Health')
     .setColor(0x5865f2)
     .addFields(
-      { name: '⏳ Pending Reminder Jobs', value: `${stats.pendingJobs}`, inline: true },
-      { name: '✅ Completed Channel Reminders', value: `${stats.completedJobs}`, inline: true },
-      { name: '❌ Failed Channel Reminders', value: `${stats.failedJobs}`, inline: true },
-      { name: '📬 Delivered Member DMs', value: `${stats.deliveredDms}`, inline: true },
-      { name: '⚠️ Failed Member DMs', value: `${stats.failedDms}`, inline: true },
+      { name: '⏳ Pending Queue Jobs', value: `${stats.pendingJobs}`, inline: true },
+      { name: '✅ Completed Queue Jobs', value: `${stats.completedJobs}`, inline: true },
+      { name: '❌ Failed Queue Jobs', value: `${stats.failedJobs}`, inline: true },
+      { name: '🚫 Cancelled Queue Jobs', value: `${stats.cancelledJobs}`, inline: true },
+      { name: '📢 Channel Delivered', value: `${stats.channelDelivered}`, inline: true },
+      { name: '⚠️ Channel Failed', value: `${stats.channelFailed}`, inline: true },
+      { name: '📬 Member DMs Delivered', value: `${stats.deliveredDms}`, inline: true },
+      { name: '⚠️ Member DMs Failed', value: `${stats.failedDms}`, inline: true },
+      { name: '🔕 Member DMs Opted Out', value: `${stats.optedOutDms}`, inline: true },
     )
     .setDescription(
       'Worker health: Running background poll every 30s with atomic SKIP LOCKED transactions.',

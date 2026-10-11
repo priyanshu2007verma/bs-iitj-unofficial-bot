@@ -47,7 +47,14 @@ export const JobStatusSchema = z.enum([
 ]);
 export type JobStatus = z.infer<typeof JobStatusSchema>;
 
-export const DeliveryStatusSchema = z.enum(['pending', 'delivered', 'skipped', 'failed']);
+export const DeliveryStatusSchema = z.enum([
+  'pending',
+  'delivered',
+  'sent',
+  'skipped',
+  'failed',
+  'cancelled',
+]);
 export type DeliveryStatus = z.infer<typeof DeliveryStatusSchema>;
 
 export interface AcademicEvent {
@@ -105,6 +112,9 @@ export interface ReminderJob {
   error_message: string | null;
   locked_at: Date | null;
   processed_at: Date | null;
+  retry_after?: Date | null;
+  channel_attempts?: number;
+  channel_last_attempt_at?: Date | null;
   created_at: Date;
   updated_at: Date;
 }

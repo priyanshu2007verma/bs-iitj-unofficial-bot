@@ -55,6 +55,7 @@ export class ReminderRepository {
 
   /**
    * Atomically claims pending jobs due for processing using FOR UPDATE SKIP LOCKED.
+   * Checks both scheduled_for <= NOW() and (retry_after IS NULL OR retry_after <= NOW()).
    * Transitions their status to 'processing' and sets locked_at within the transaction.
    */
   async claimDueJobs(batchSize: number = 10): Promise<ReminderJobWithDetails[]> {
@@ -80,6 +81,7 @@ export class ReminderRepository {
         LEFT JOIN subjects s ON s.id = e.subject_id AND s.guild_id = e.guild_id
         WHERE j.status = 'pending'
           AND j.scheduled_for <= NOW()
+          AND (j.retry_after IS NULL OR j.retry_after <= NOW())
           AND e.is_active = TRUE
           AND o.status != 'cancelled'
         ORDER BY j.scheduled_for ASC
@@ -142,6 +144,7 @@ export class ReminderRepository {
 
   /**
    * Recovers stale jobs stuck in 'processing' state (e.g. if bot crashed mid-processing).
+   * Incorporates bounded retry backoff for recovered jobs.
    */
   async recoverStaleJobs(staleThresholdMinutes: number = 5): Promise<number> {
     const query = `
@@ -149,6 +152,10 @@ export class ReminderRepository {
       SET status = CASE 
             WHEN attempts >= max_attempts THEN 'failed'
             ELSE 'pending'
+          END,
+          retry_after = CASE
+            WHEN attempts < max_attempts THEN NOW() + ((POWER(2, LEAST(attempts, 4)) * 30) || ' seconds')::interval
+            ELSE NULL
           END,
           locked_at = NULL,
           error_message = 'Recovered from stale locked state',
@@ -161,35 +168,72 @@ export class ReminderRepository {
   }
 
   /**
-   * Marks a job as completed or failed after processing.
+   * Marks a job as completed, failed, or rescheduled for retry with exponential backoff.
    */
   async finalizeJob(
     jobId: string,
     result: {
-      status: 'completed' | 'failed';
+      status: 'completed' | 'failed' | 'pending';
       channelDeliveryStatus: 'delivered' | 'skipped' | 'failed';
       channelMessageId?: string | null;
       errorMessage?: string | null;
+      retryBackoffSeconds?: number;
     },
   ): Promise<void> {
     const query = `
       UPDATE reminder_jobs
       SET status = $1,
           channel_delivery_status = $2,
-          channel_message_id = $3,
+          channel_message_id = COALESCE($3, channel_message_id),
+          channel_attempts = CASE WHEN $2 IN ('delivered', 'failed') THEN channel_attempts + 1 ELSE channel_attempts END,
+          channel_last_attempt_at = CASE WHEN $2 IN ('delivered', 'failed') THEN NOW() ELSE channel_last_attempt_at END,
           error_message = $4,
-          processed_at = NOW(),
+          retry_after = CASE 
+            WHEN $1 = 'pending' AND $5::int IS NOT NULL THEN NOW() + ($5 || ' seconds')::interval 
+            ELSE NULL 
+          END,
+          processed_at = CASE WHEN $1 IN ('completed', 'failed') THEN NOW() ELSE NULL END,
           locked_at = NULL,
           updated_at = NOW()
-      WHERE id = $5;
+      WHERE id = $6;
     `;
     await this.pool.query(query, [
       result.status,
       result.channelDeliveryStatus,
       result.channelMessageId ?? null,
       result.errorMessage ?? null,
+      result.retryBackoffSeconds ?? null,
       jobId,
     ]);
+  }
+
+  /**
+   * Cancels pending reminder jobs for an occurrence or event (e.g. when cancelled by staff).
+   */
+  async cancelPendingJobsForOccurrence(occurrenceId: string, client?: PoolClient): Promise<number> {
+    const executor = client || this.pool;
+    const res = await executor.query(
+      `
+      UPDATE reminder_jobs
+      SET status = 'cancelled', channel_delivery_status = 'cancelled', error_message = 'Event occurrence cancelled', updated_at = NOW()
+      WHERE occurrence_id = $1 AND status IN ('pending', 'processing');
+      `,
+      [occurrenceId],
+    );
+    return res.rowCount ?? 0;
+  }
+
+  async cancelPendingJobsForEvent(eventId: string, client?: PoolClient): Promise<number> {
+    const executor = client || this.pool;
+    const res = await executor.query(
+      `
+      UPDATE reminder_jobs
+      SET status = 'cancelled', channel_delivery_status = 'cancelled', error_message = 'Event series cancelled', updated_at = NOW()
+      WHERE event_id = $1 AND status IN ('pending', 'processing');
+      `,
+      [eventId],
+    );
+    return res.rowCount ?? 0;
   }
 
   /**
@@ -268,21 +312,29 @@ export class ReminderRepository {
     pendingJobs: number;
     completedJobs: number;
     failedJobs: number;
+    cancelledJobs: number;
+    channelDelivered: number;
+    channelFailed: number;
     deliveredDms: number;
     failedDms: number;
+    optedOutDms: number;
   }> {
     const jobStatsQuery = `
       SELECT 
         COUNT(*) FILTER (WHERE status = 'pending') as pending_count,
         COUNT(*) FILTER (WHERE status = 'completed') as completed_count,
-        COUNT(*) FILTER (WHERE status = 'failed') as failed_count
+        COUNT(*) FILTER (WHERE status = 'failed') as failed_count,
+        COUNT(*) FILTER (WHERE status = 'cancelled') as cancelled_count,
+        COUNT(*) FILTER (WHERE channel_delivery_status IN ('delivered', 'sent')) as channel_delivered_count,
+        COUNT(*) FILTER (WHERE channel_delivery_status = 'failed') as channel_failed_count
       FROM reminder_jobs
       WHERE guild_id = $1;
     `;
     const dmStatsQuery = `
       SELECT 
-        COUNT(*) FILTER (WHERE status = 'delivered') as delivered_count,
-        COUNT(*) FILTER (WHERE status = 'failed') as failed_count
+        COUNT(*) FILTER (WHERE status IN ('delivered', 'sent')) as delivered_count,
+        COUNT(*) FILTER (WHERE status = 'failed') as failed_count,
+        COUNT(*) FILTER (WHERE status = 'opted_out') as opted_out_count
       FROM reminder_dm_deliveries
       WHERE guild_id = $1;
     `;
@@ -296,8 +348,12 @@ export class ReminderRepository {
       pendingJobs: Number(jobsRes.rows[0]?.pending_count ?? 0),
       completedJobs: Number(jobsRes.rows[0]?.completed_count ?? 0),
       failedJobs: Number(jobsRes.rows[0]?.failed_count ?? 0),
+      cancelledJobs: Number(jobsRes.rows[0]?.cancelled_count ?? 0),
+      channelDelivered: Number(jobsRes.rows[0]?.channel_delivered_count ?? 0),
+      channelFailed: Number(jobsRes.rows[0]?.channel_failed_count ?? 0),
       deliveredDms: Number(dmsRes.rows[0]?.delivered_count ?? 0),
       failedDms: Number(dmsRes.rows[0]?.failed_count ?? 0),
+      optedOutDms: Number(dmsRes.rows[0]?.opted_out_count ?? 0),
     };
   }
 }

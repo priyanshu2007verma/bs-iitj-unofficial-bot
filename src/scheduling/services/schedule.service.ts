@@ -122,9 +122,15 @@ export class ScheduleService {
         return { cancelledSeries: false, cancelledOccurrence: false };
       }
       await this.scheduleRepo.updateOccurrenceStatus(guildId, occ.id, 'cancelled', reason);
+      // Reconcile and cancel pending reminder jobs for this specific occurrence
+      await this.reminderRepo.cancelPendingJobsForOccurrence(occ.id);
       return { cancelledSeries: false, cancelledOccurrence: true };
     } else {
       const success = await this.scheduleRepo.cancelEventSeries(guildId, eventId);
+      if (success) {
+        // Reconcile and cancel pending reminder jobs for the entire series
+        await this.reminderRepo.cancelPendingJobsForEvent(eventId);
+      }
       return { cancelledSeries: success, cancelledOccurrence: false };
     }
   }
