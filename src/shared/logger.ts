@@ -1,3 +1,5 @@
+import pino from 'pino';
+
 export type LogLevel = 'debug' | 'info' | 'warn' | 'error';
 
 const LOG_LEVEL_PRIORITY: Record<LogLevel, number> = {
@@ -11,18 +13,30 @@ let currentLogLevel: LogLevel = 'info';
 
 export function setLogLevel(level: LogLevel): void {
   currentLogLevel = level;
+  pinoLogger.level = level;
 }
 
 /**
- * Redacts any potential secrets like Discord tokens or sensitive keywords from strings and objects.
+ * Redacts any potential secrets like Discord tokens, PostgreSQL passwords, or sensitive keywords.
  */
-function sanitize(value: unknown): unknown {
+export function sanitize(value: unknown): unknown {
   if (typeof value === 'string') {
-    // Redact discord bot tokens (pattern matches standard 3-part bot tokens or explicit tokens)
-    return value.replace(
+    // Redact discord bot tokens
+    let sanitized = value.replace(
       /[MN][A-Za-z\d]{23,26}\.[A-Za-z\d-_]{6}\.[A-Za-z\d-_]{27,38}/g,
       '[REDACTED_TOKEN]',
     );
+
+    // Redact postgres connection strings containing passwords
+    sanitized = sanitized.replace(
+      /postgres(?:ql)?:\/\/([^:]+):([^@]+)@/g,
+      'postgresql://$1:[REDACTED]@',
+    );
+
+    // Redact generic password patterns
+    sanitized = sanitized.replace(/password(?:=|:\s*)[^\s;&]+/gi, 'password=[REDACTED]');
+
+    return sanitized;
   }
 
   if (value instanceof Error) {
@@ -40,7 +54,7 @@ function sanitize(value: unknown): unknown {
   if (value !== null && typeof value === 'object') {
     const sanitizedObj: Record<string, unknown> = {};
     for (const [key, val] of Object.entries(value)) {
-      if (/token|secret|password|auth/i.test(key)) {
+      if (/token|secret|password|auth|database_url/i.test(key)) {
         sanitizedObj[key] = '[REDACTED]';
       } else {
         sanitizedObj[key] = sanitize(val);
@@ -51,6 +65,29 @@ function sanitize(value: unknown): unknown {
 
   return value;
 }
+
+/**
+ * Underlying Pino structured logger with configured redaction paths.
+ */
+export const pinoLogger = pino({
+  level: currentLogLevel,
+  redact: {
+    paths: [
+      'token',
+      'password',
+      'secret',
+      'DATABASE_URL',
+      'databaseUrl',
+      'bot_token',
+      'api_secret',
+      '*.token',
+      '*.password',
+      '*.secret',
+    ],
+    censor: '[REDACTED]',
+  },
+  timestamp: pino.stdTimeFunctions.isoTime,
+});
 
 function shouldLog(level: LogLevel): boolean {
   return LOG_LEVEL_PRIORITY[level] >= LOG_LEVEL_PRIORITY[currentLogLevel];

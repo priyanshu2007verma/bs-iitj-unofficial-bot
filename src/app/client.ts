@@ -2,6 +2,7 @@ import { Client, GatewayIntentBits } from 'discord.js';
 import type { Config } from '../config/index.js';
 import { registerEvents } from '../events/index.js';
 import { logger } from '../shared/logger.js';
+import { isPoolInitialized, closeDatabasePool } from '../database/pool.js';
 
 export function createDiscordClient(): Client {
   // Use minimum required Gateway intents for slash commands
@@ -37,9 +38,14 @@ export function setupGracefulShutdown(client: Client): void {
     try {
       await client.destroy();
       logger.info('Discord client destroyed cleanly.');
+
+      if (isPoolInitialized()) {
+        await closeDatabasePool();
+      }
+
       process.exit(0);
     } catch (err) {
-      logger.error('Error during client destruction', err);
+      logger.error('Error during shutdown', err);
       process.exit(1);
     }
   };

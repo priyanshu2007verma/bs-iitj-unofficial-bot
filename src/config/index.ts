@@ -4,6 +4,26 @@ import { z } from 'zod';
 // Load environment variables from .env file
 dotenv.config();
 
+export const databaseUrlSchema = z
+  .string({
+    required_error: 'DATABASE_URL is required',
+  })
+  .min(1, 'DATABASE_URL must not be empty')
+  .refine(
+    (url) => {
+      try {
+        const parsed = new URL(url);
+        return parsed.protocol === 'postgresql:' || parsed.protocol === 'postgres:';
+      } catch {
+        return false;
+      }
+    },
+    {
+      message:
+        'DATABASE_URL must be a valid PostgreSQL connection URL (e.g. postgresql://user:password@host:port/dbname)',
+    },
+  );
+
 export const configSchema = z.object({
   DISCORD_BOT_TOKEN: z
     .string({
@@ -26,6 +46,10 @@ export const configSchema = z.object({
       /^\d{17,20}$/,
       'DISCORD_DEVELOPMENT_GUILD_ID must be a valid Discord snowflake ID (17-20 digits)',
     ),
+  DATABASE_URL: z.preprocess(
+    (val) => (val === '' || val === undefined ? undefined : val),
+    databaseUrlSchema.optional(),
+  ),
   NODE_ENV: z.enum(['development', 'production', 'test']).default('development'),
   LOG_LEVEL: z.enum(['debug', 'info', 'warn', 'error']).default('info'),
 });
@@ -53,4 +77,16 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   }
 
   return result.data;
+}
+
+/**
+ * Retrieves the validated DATABASE_URL, throwing a clear error if it is missing.
+ */
+export function getDatabaseUrl(config: Config = loadConfig()): string {
+  if (!config.DATABASE_URL) {
+    throw new Error(
+      'DATABASE_URL is not configured. Please set a valid PostgreSQL connection string in your .env file.',
+    );
+  }
+  return config.DATABASE_URL;
 }
