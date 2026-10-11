@@ -1,0 +1,103 @@
+import { describe, it, expect, vi } from 'vitest';
+import type { ChatInputCommandInteraction } from 'discord.js';
+import { pingDefinition, handlePing } from '../src/commands/ping.js';
+import { helpDefinition, handleHelp } from '../src/commands/help.js';
+import { commandMap, commandDefinitions } from '../src/commands/index.js';
+
+describe('Slash Commands', () => {
+  describe('Command Definitions', () => {
+    it('defines /ping with proper name and description', () => {
+      const json = pingDefinition.toJSON();
+      expect(json.name).toBe('ping');
+      expect(json.description).toBeTruthy();
+    });
+
+    it('defines /help with proper name and description', () => {
+      const json = helpDefinition.toJSON();
+      expect(json.name).toBe('help');
+      expect(json.description).toBeTruthy();
+    });
+
+    it('aggregates all commands in commandMap and commandDefinitions', () => {
+      expect(commandMap.has('ping')).toBe(true);
+      expect(commandMap.has('help')).toBe(true);
+      expect(commandDefinitions).toHaveLength(2);
+      expect(commandDefinitions.map((c) => c.name)).toEqual(['ping', 'help']);
+    });
+  });
+
+  describe('Ping Command Execution', () => {
+    it('replies with initial message, computes latencies, and edits with embed', async () => {
+      const fakeSentMessage = {
+        createdTimestamp: 1000 + 42,
+      };
+
+      const replyMock = vi.fn().mockResolvedValue(fakeSentMessage);
+      const editReplyMock = vi.fn().mockResolvedValue(undefined);
+
+      const fakeInteraction = {
+        createdTimestamp: 1000,
+        client: {
+          ws: {
+            ping: 25,
+          },
+        },
+        reply: replyMock,
+        editReply: editReplyMock,
+      } as unknown as ChatInputCommandInteraction;
+
+      await handlePing(fakeInteraction);
+
+      expect(replyMock).toHaveBeenCalledWith({
+        content: 'Pinging...',
+        fetchReply: true,
+      });
+
+      expect(editReplyMock).toHaveBeenCalledTimes(1);
+      const editCallArg = editReplyMock.mock.calls[0]?.[0];
+      expect(editCallArg.embeds).toBeDefined();
+      expect(editCallArg.embeds).toHaveLength(1);
+
+      const embedData = editCallArg.embeds[0].data;
+      expect(embedData.title).toBe('🏓 Pong!');
+      expect(embedData.fields).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ name: 'Gateway Latency', value: '25ms' }),
+          expect.objectContaining({ name: 'REST Roundtrip', value: '42ms' }),
+          expect.objectContaining({ name: 'Status', value: '🟢 Operational' }),
+        ]),
+      );
+    });
+  });
+
+  describe('Help Command Execution', () => {
+    it('replies ephemerally with an embed detailing current phase commands', async () => {
+      const replyMock = vi.fn().mockResolvedValue(undefined);
+
+      const fakeInteraction = {
+        reply: replyMock,
+      } as unknown as ChatInputCommandInteraction;
+
+      await handleHelp(fakeInteraction);
+
+      expect(replyMock).toHaveBeenCalledTimes(1);
+      const replyCallArg = replyMock.mock.calls[0]?.[0];
+      expect(replyCallArg.ephemeral).toBe(true);
+      expect(replyCallArg.embeds).toBeDefined();
+
+      const embedData = replyCallArg.embeds[0].data;
+      expect(embedData.title).toBe('BS IITJ Unofficial Bot');
+      expect(embedData.fields).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ name: '`/ping`' }),
+          expect.objectContaining({ name: '`/help`' }),
+        ]),
+      );
+      // Ensure it does not advertise unreleased features
+      const allText = JSON.stringify(embedData);
+      expect(allText).not.toContain('Supabase');
+      expect(allText).not.toContain('announcements');
+      expect(allText).not.toContain('AI');
+    });
+  });
+});
