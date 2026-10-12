@@ -3,6 +3,7 @@ import { ScheduleRepository } from '../repositories/schedule.repository.js';
 import { ReminderRepository } from '../repositories/reminder.repository.js';
 import { projectOccurrences } from '../recurrence.js';
 import { AcademicEvent, CreateEventInput, UpcomingOccurrenceQuery } from '../types.js';
+import { logger } from '../../shared/logger.js';
 
 export class ScheduleService {
   constructor(
@@ -111,6 +112,41 @@ export class ScheduleService {
     }
 
     return totalGenerated;
+  }
+
+  /**
+   * Discovers all guilds with active events from the database and projects rolling occurrences
+   * forward for each guild.
+   */
+  async projectAllActiveGuildsRollingOccurrences(daysAhead: number = 28): Promise<{
+    guildsProcessed: number;
+    totalGenerated: number;
+    failedGuilds?: number;
+  }> {
+    const guildIds = await this.scheduleRepo.getDistinctGuildIdsWithActiveEvents();
+    let totalGenerated = 0;
+    let successfulGuilds = 0;
+    let failedGuilds = 0;
+
+    for (const guildId of guildIds) {
+      try {
+        const count = await this.projectRollingOccurrences(guildId, daysAhead);
+        totalGenerated += count;
+        successfulGuilds++;
+      } catch (err) {
+        failedGuilds++;
+        logger.error('Failed to project rolling occurrences for guild', {
+          guildId,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+    }
+
+    return {
+      guildsProcessed: successfulGuilds,
+      totalGenerated,
+      failedGuilds,
+    };
   }
 
   /**

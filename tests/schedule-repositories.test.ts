@@ -589,5 +589,44 @@ describe('Schedule and Reminder Repositories (Parameterized SQL)', () => {
       expect(selectSql).toContain("o.status != 'cancelled'");
       expect(selectSql).toContain('FOR UPDATE OF j SKIP LOCKED');
     });
+
+    it('queries distinct guild IDs with active events for rolling projection', async () => {
+      const mockPool = {
+        query: vi.fn().mockResolvedValue({
+          rows: [{ guild_id: 'guild-1' }, { guild_id: 'guild-2' }],
+          rowCount: 2,
+        }),
+      };
+
+      const repo = new ScheduleRepository(mockPool as unknown as Pool);
+      const guilds = await repo.getDistinctGuildIdsWithActiveEvents();
+
+      expect(guilds).toEqual(['guild-1', 'guild-2']);
+      expect(mockPool.query).toHaveBeenCalledTimes(1);
+      const [sql] = mockPool.query.mock.calls[0] as [string];
+      expect(sql).toContain('SELECT DISTINCT guild_id');
+      expect(sql).toContain('WHERE is_active = TRUE');
+    });
+
+    it('queries user IDs with delivered/sent status for a specific job to avoid duplicate DMs', async () => {
+      const mockPool = {
+        query: vi.fn().mockResolvedValue({
+          rows: [{ user_id: 'user-101' }, { user_id: 'user-102' }],
+          rowCount: 2,
+        }),
+      };
+
+      const repo = new ReminderRepository(mockPool as unknown as Pool);
+      const deliveredIds = await repo.getDeliveredMemberIdsForJob('job-xyz');
+
+      expect(deliveredIds.has('user-101')).toBe(true);
+      expect(deliveredIds.has('user-102')).toBe(true);
+      expect(deliveredIds.has('user-999')).toBe(false);
+      expect(mockPool.query).toHaveBeenCalledTimes(1);
+      const [sql, params] = mockPool.query.mock.calls[0] as [string, unknown[]];
+      expect(sql).toContain('FROM reminder_dm_deliveries');
+      expect(sql).toContain("WHERE job_id = $1 AND status IN ('delivered', 'sent')");
+      expect(params).toEqual(['job-xyz']);
+    });
   });
 });

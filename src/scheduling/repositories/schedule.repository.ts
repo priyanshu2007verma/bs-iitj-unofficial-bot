@@ -98,6 +98,20 @@ export class ScheduleRepository {
   }
 
   /**
+   * Retrieves distinct guild IDs that have at least one active academic event.
+   * Used for periodic rolling-window projection across active guilds.
+   */
+  async getDistinctGuildIdsWithActiveEvents(): Promise<string[]> {
+    const query = `
+      SELECT DISTINCT guild_id
+      FROM academic_events
+      WHERE is_active = TRUE;
+    `;
+    const res = await this.pool.query<{ guild_id: string }>(query);
+    return res.rows.map((r) => r.guild_id);
+  }
+
+  /**
    * Cancels/deactivates an entire series or event.
    */
   async cancelEventSeries(guildId: string, eventId: string, client?: PoolClient): Promise<boolean> {

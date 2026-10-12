@@ -241,7 +241,19 @@ export class NotificationService {
             : [];
       const nonBots = memberList.filter((m) => !m.user?.bot);
 
+      // Fetch previously delivered member IDs for this job to avoid duplicates during retries/recovery
+      const deliveredMemberIds = await this.reminderRepo.getDeliveredMemberIdsForJob(job.id);
+
       for (const member of nonBots) {
+        // Skip members who have already successfully received this reminder DM
+        if (deliveredMemberIds.has(member.id)) {
+          logger.debug('Skipping member who already received this reminder DM', {
+            jobId: job.id,
+            userId: member.id,
+          });
+          continue;
+        }
+
         try {
           const dmsEnabled = await this.reminderRepo.getMemberPreference(job.guild_id, member.id);
           if (!dmsEnabled) {

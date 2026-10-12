@@ -62,6 +62,7 @@ describe('Notification Queue Reliability & Independent Delivery', () => {
       finalizeJob: vi.fn().mockResolvedValue(undefined),
       recordMemberDmDelivery: vi.fn().mockResolvedValue(undefined),
       getMemberPreference: vi.fn().mockResolvedValue(true),
+      getDeliveredMemberIdsForJob: vi.fn().mockResolvedValue(new Set<string>()),
     };
 
     mockGuildConfigRepo = {
@@ -230,6 +231,42 @@ describe('Notification Queue Reliability & Independent Delivery', () => {
         user_id: 'user-alice',
         status: 'failed',
         error_message: 'Cannot send messages to this user',
+      }),
+    );
+  });
+
+  it('skips recipients who already received DM during a previous attempt when retrying a job', async () => {
+    const mockChannel = {
+      isTextBased: () => true,
+      isSendable: () => true,
+      send: vi.fn().mockResolvedValue({ id: 'msg-channel-1' }),
+    };
+    mockClient.channels.fetch.mockResolvedValue(mockChannel);
+
+    const memberAlice = { id: 'user-alice', user: { bot: false }, send: vi.fn() };
+    const memberBob = { id: 'user-bob', user: { bot: false }, send: vi.fn().mockResolvedValue({}) };
+    const membersMap = new Map([
+      ['user-alice', memberAlice],
+      ['user-bob', memberBob],
+    ]);
+    mockClient.guilds.fetch.mockResolvedValue({
+      members: { fetch: vi.fn().mockResolvedValue(membersMap) },
+    });
+
+    // Alice already successfully received the DM on a previous attempt
+    mockReminderRepo.getDeliveredMemberIdsForJob.mockResolvedValue(new Set(['user-alice']));
+
+    await notificationService.processJob(sampleJob);
+
+    // Alice should be skipped (no duplicate DM)
+    expect(memberAlice.send).not.toHaveBeenCalled();
+    // Bob should receive the DM
+    expect(memberBob.send).toHaveBeenCalledTimes(1);
+    expect(mockReminderRepo.recordMemberDmDelivery).toHaveBeenCalledWith(
+      expect.objectContaining({
+        job_id: 'job-uuid-1',
+        user_id: 'user-bob',
+        status: 'delivered',
       }),
     );
   });

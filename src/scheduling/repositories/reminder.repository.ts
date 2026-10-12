@@ -287,6 +287,20 @@ export class ReminderRepository {
   }
 
   /**
+   * Retrieves set of user IDs who have already successfully received a DM for a specific job.
+   * Used during job retries to prevent duplicate DMs.
+   */
+  async getDeliveredMemberIdsForJob(jobId: string): Promise<Set<string>> {
+    const query = `
+      SELECT user_id
+      FROM reminder_dm_deliveries
+      WHERE job_id = $1 AND status IN ('delivered', 'sent');
+    `;
+    const res = await this.pool.query<{ user_id: string }>(query, [jobId]);
+    return new Set(res.rows.map((r) => r.user_id));
+  }
+
+  /**
    * Gets or sets member notification preference.
    */
   async getMemberPreference(guildId: string, userId: string): Promise<boolean> {

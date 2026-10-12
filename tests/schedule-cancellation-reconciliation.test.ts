@@ -1,5 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import { ScheduleService } from '../src/scheduling/services/schedule.service.js';
+import { SchedulerWorker } from '../src/scheduling/worker.js';
+import type { NotificationService } from '../src/scheduling/services/notification.service.js';
 
 import type { Pool } from 'pg';
 import type { ScheduleRepository } from '../src/scheduling/repositories/schedule.repository.js';
@@ -200,5 +202,140 @@ describe('Schedule Cancellation and Job Reconciliation', () => {
     expect(mockReminderRepo.createReminderJobsForOccurrence).not.toHaveBeenCalled();
     expect(mockClient.query).toHaveBeenCalledWith('ROLLBACK');
     expect(mockClient.release).toHaveBeenCalled();
+  });
+
+  describe('Rolling-Window Projection Service & Worker Extension', () => {
+    it('discovers all distinct guilds with active events and extends their rolling window', async () => {
+      const mockScheduleRepo = {
+        getDistinctGuildIdsWithActiveEvents: vi
+          .fn()
+          .mockResolvedValue(['guild-alpha', 'guild-beta']),
+        getActiveEvents: vi.fn().mockImplementation((guildId: string) => {
+          return Promise.resolve([
+            {
+              id: `evt-${guildId}`,
+              guild_id: guildId,
+              title: 'Class',
+              is_recurring: false,
+              start_time: new Date(Date.now() + 2 * 24 * 60 * 60 * 1000),
+              end_time: new Date(Date.now() + 2 * 24 * 60 * 60 * 1000 + 3600000),
+              lead_time_minutes: [60],
+            },
+          ]);
+        }),
+        createOccurrenceIfNotExists: vi
+          .fn()
+          .mockResolvedValue({ id: 'occ-1', occurrence_date: '2026-10-18' }),
+      };
+
+      const mockReminderRepo = {
+        createReminderJobsForOccurrence: vi.fn().mockResolvedValue(1),
+      };
+
+      const scheduleService = new ScheduleService(
+        {} as unknown as Pool,
+        mockScheduleRepo as unknown as ScheduleRepository,
+        mockReminderRepo as unknown as ReminderRepository,
+      );
+
+      const result = await scheduleService.projectAllActiveGuildsRollingOccurrences(28);
+
+      expect(mockScheduleRepo.getDistinctGuildIdsWithActiveEvents).toHaveBeenCalledTimes(1);
+      expect(result.guildsProcessed).toBe(2);
+      expect(result.totalGenerated).toBe(2);
+      expect(result.failedGuilds).toBe(0);
+    });
+
+    it('isolates single guild projection failure, continuing for remaining guilds and aggregating accurately', async () => {
+      const mockScheduleRepo = {
+        getDistinctGuildIdsWithActiveEvents: vi
+          .fn()
+          .mockResolvedValue(['guild-failing', 'guild-healthy']),
+        getActiveEvents: vi.fn().mockImplementation((guildId: string) => {
+          if (guildId === 'guild-failing') {
+            return Promise.reject(new Error('Corrupted recurrence rule in guild-failing'));
+          }
+          return Promise.resolve([
+            {
+              id: `evt-${guildId}`,
+              guild_id: guildId,
+              title: 'Class',
+              is_recurring: false,
+              start_time: new Date(Date.now() + 2 * 24 * 60 * 60 * 1000),
+              end_time: new Date(Date.now() + 2 * 24 * 60 * 60 * 1000 + 3600000),
+              lead_time_minutes: [60],
+            },
+          ]);
+        }),
+        createOccurrenceIfNotExists: vi
+          .fn()
+          .mockResolvedValue({ id: 'occ-1', occurrence_date: '2026-10-18' }),
+      };
+
+      const mockReminderRepo = {
+        createReminderJobsForOccurrence: vi.fn().mockResolvedValue(1),
+      };
+
+      const scheduleService = new ScheduleService(
+        {} as unknown as Pool,
+        mockScheduleRepo as unknown as ScheduleRepository,
+        mockReminderRepo as unknown as ReminderRepository,
+      );
+
+      const result = await scheduleService.projectAllActiveGuildsRollingOccurrences(28);
+
+      // Guild-failing failed, but guild-healthy succeeded!
+      expect(result.guildsProcessed).toBe(1);
+      expect(result.failedGuilds).toBe(1);
+      expect(result.totalGenerated).toBe(1);
+    });
+
+    it('retries projection on next tick when projection fails and does not advance interval', async () => {
+      const mockReminderRepo = {
+        recoverStaleJobs: vi.fn().mockResolvedValue(0),
+        claimDueJobs: vi.fn().mockResolvedValue([]),
+      };
+
+      const mockScheduleService = {
+        projectAllActiveGuildsRollingOccurrences: vi
+          .fn()
+          .mockRejectedValueOnce(new Error('Database connectivity glitch'))
+          .mockResolvedValueOnce({ guildsProcessed: 1, totalGenerated: 5 }),
+      };
+
+      const mockNotificationService = {
+        processJob: vi.fn(),
+      };
+
+      const worker = new SchedulerWorker(
+        mockReminderRepo as unknown as ReminderRepository,
+        mockScheduleService as unknown as ScheduleService,
+        mockNotificationService as unknown as NotificationService,
+        {
+          pollIntervalMs: 30000,
+          projectionIntervalMs: 12 * 60 * 60 * 1000, // 12 hours
+        },
+      );
+
+      // Start worker (which sets isRunning = true and executes initial tick)
+      worker.start();
+      // Allow the immediate async tick cycle to complete
+      await new Promise((res) => setTimeout(res, 50));
+
+      expect(mockScheduleService.projectAllActiveGuildsRollingOccurrences).toHaveBeenCalledTimes(1);
+      expect(mockReminderRepo.claimDueJobs).toHaveBeenCalledTimes(1);
+
+      // 2. Tick 2: because tick 1 failed, lastProjectionAt was not updated; tick 2 retries projection!
+      await worker.tick();
+      expect(mockScheduleService.projectAllActiveGuildsRollingOccurrences).toHaveBeenCalledTimes(2);
+      expect(mockReminderRepo.claimDueJobs).toHaveBeenCalledTimes(2);
+
+      // 3. Tick 3: now that tick 2 succeeded, subsequent tick respects the 12-hour interval and skips projection
+      await worker.tick();
+      expect(mockScheduleService.projectAllActiveGuildsRollingOccurrences).toHaveBeenCalledTimes(2); // Still 2, skipped on tick 3
+      expect(mockReminderRepo.claimDueJobs).toHaveBeenCalledTimes(3); // Normal reminder processing continues!
+
+      await worker.stop();
+    });
   });
 });
