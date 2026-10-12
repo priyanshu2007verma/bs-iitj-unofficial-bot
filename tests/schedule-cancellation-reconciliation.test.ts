@@ -70,4 +70,78 @@ describe('Schedule Cancellation and Job Reconciliation', () => {
     expect(mockReminderRepo.cancelPendingJobsForOccurrence).toHaveBeenCalledWith('occ-1');
     expect(mockReminderRepo.cancelPendingJobsForEvent).not.toHaveBeenCalled();
   });
+
+  it('delegates to ReminderRepository.createReminderJobsForOccurrence during recurring occurrence generation', async () => {
+    const mockClient = {
+      query: vi.fn().mockImplementation((sql: string) => {
+        if (sql === 'BEGIN' || sql === 'COMMIT' || sql === 'ROLLBACK') {
+          return Promise.resolve({ command: sql });
+        }
+        return Promise.resolve({ rows: [], rowCount: 1 });
+      }),
+      release: vi.fn(),
+    };
+
+    const mockPool = {
+      connect: vi.fn().mockResolvedValue(mockClient),
+    };
+
+    const baseEvent = {
+      id: 'evt-rec-1',
+      guild_id: 'guild-1',
+      title: 'Weekly Lecture',
+      is_recurring: true,
+      recurrence_rule: {
+        frequency: 'weekly' as const,
+        daysOfWeek: [new Date().getUTCDay()],
+        interval: 1,
+        time: '10:00',
+        durationMinutes: 60,
+      },
+      start_time: new Date(),
+      end_time: new Date(Date.now() + 60 * 60 * 1000),
+      lead_time_minutes: [1440, 60],
+      is_active: true,
+      created_by: 'user-1',
+      created_at: new Date(),
+      updated_at: new Date(),
+    };
+
+    const mockScheduleRepo = {
+      createEvent: vi.fn().mockResolvedValue(baseEvent),
+      createOccurrenceIfNotExists: vi
+        .fn()
+        .mockResolvedValue({ id: 'occ-1', occurrence_date: '2026-10-15' }),
+      getActiveEvents: vi.fn().mockResolvedValue([baseEvent]),
+    };
+
+    const mockReminderRepo = {
+      createReminderJobsForOccurrence: vi.fn().mockResolvedValue(1),
+    };
+
+    const scheduleService = new ScheduleService(
+      mockPool as unknown as Pool,
+      mockScheduleRepo as unknown as ScheduleRepository,
+      mockReminderRepo as unknown as ReminderRepository,
+    );
+
+    // Test createEvent calls createReminderJobsForOccurrence
+    const createRes = await scheduleService.createEvent({
+      guild_id: 'guild-1',
+      title: 'Weekly Lecture',
+      is_recurring: true,
+      start_time: new Date(),
+      end_time: new Date(Date.now() + 60 * 60 * 1000),
+      created_by: 'user-1',
+      event_type: 'lecture',
+    });
+
+    expect(createRes.event.id).toBe('evt-rec-1');
+    expect(mockReminderRepo.createReminderJobsForOccurrence).toHaveBeenCalled();
+
+    // Test projectRollingOccurrences also calls createReminderJobsForOccurrence
+    mockReminderRepo.createReminderJobsForOccurrence.mockClear();
+    await scheduleService.projectRollingOccurrences('guild-1', 28);
+    expect(mockReminderRepo.createReminderJobsForOccurrence).toHaveBeenCalled();
+  });
 });

@@ -7,6 +7,8 @@ export class ReminderRepository {
   /**
    * Creates reminder jobs for an occurrence based on lead times.
    * Uses ON CONFLICT DO NOTHING to guarantee idempotency.
+   * Missed-reminder policy: Only schedules reminders whose calculated scheduled_for time
+   * is in the future (scheduled_for > NOW() in PostgreSQL), preventing bursts of stale reminders.
    */
   async createReminderJobsForOccurrence(
     occurrence: {
@@ -34,7 +36,8 @@ export class ReminderRepository {
           status,
           channel_delivery_status
         )
-        VALUES ($1, $2, $3, $4, $5, 'pending', 'pending')
+        SELECT $1, $2, $3, $4, $5, 'pending', 'pending'
+        WHERE $5 > NOW()
         ON CONFLICT (occurrence_id, lead_time_minutes) DO NOTHING
         RETURNING id;
       `;

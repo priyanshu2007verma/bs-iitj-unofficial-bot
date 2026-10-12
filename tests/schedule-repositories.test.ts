@@ -185,4 +185,131 @@ describe('Schedule and Reminder Repositories (Parameterized SQL)', () => {
       ['guild-1', 'user-123', false],
     );
   });
+
+  describe('Missed-Reminder Policy & Overdue Prevention', () => {
+    it('executes parameterized INSERT with WHERE $5 > NOW() to skip past reminders', async () => {
+      const mockPool = {
+        query: vi.fn().mockResolvedValue({ rowCount: 1 }),
+      };
+
+      const reminderRepo = new ReminderRepository(mockPool as unknown as Pool);
+      const startTime = new Date(Date.now() + 48 * 60 * 60 * 1000); // 48 hours in future
+
+      const insertedCount = await reminderRepo.createReminderJobsForOccurrence({
+        guild_id: 'guild-1',
+        event_id: 'evt-1',
+        occurrence_id: 'occ-1',
+        start_time: startTime,
+        lead_time_minutes: [1440, 60],
+      });
+
+      expect(insertedCount).toBe(2);
+      expect(mockPool.query).toHaveBeenCalledTimes(2);
+
+      // Verify the query enforces the WHERE condition against database NOW()
+      const firstCallSql = mockPool.query.mock.calls[0][0];
+      expect(firstCallSql).toContain("SELECT $1, $2, $3, $4, $5, 'pending', 'pending'");
+      expect(firstCallSql).toContain('WHERE $5 > NOW()');
+      expect(firstCallSql).toContain('ON CONFLICT (occurrence_id, lead_time_minutes) DO NOTHING');
+    });
+
+    it('correctly calculates scheduled_for for lead times and preserves future while skipping past', async () => {
+      const queryMock = vi.fn();
+      // For an event 70 minutes from now:
+      // Lead 1440m: scheduled_for is ~1370m in the PAST -> database evaluates WHERE $5 > NOW() as false -> rowCount = 0
+      queryMock.mockResolvedValueOnce({ rowCount: 0 });
+      // Lead 60m: scheduled_for is 10m in the FUTURE -> database evaluates WHERE $5 > NOW() as true -> rowCount = 1
+      queryMock.mockResolvedValueOnce({ rowCount: 1 });
+
+      const mockPool = { query: queryMock };
+      const reminderRepo = new ReminderRepository(mockPool as unknown as Pool);
+
+      const baseNow = Date.now();
+      const startTime = new Date(baseNow + 70 * 60 * 1000); // 70 minutes in future
+
+      const insertedCount = await reminderRepo.createReminderJobsForOccurrence({
+        guild_id: 'guild-1',
+        event_id: 'evt-1',
+        occurrence_id: 'occ-1',
+        start_time: startTime,
+        lead_time_minutes: [1440, 60],
+      });
+
+      expect(insertedCount).toBe(1);
+      expect(queryMock).toHaveBeenCalledTimes(2);
+
+      // Check first query: 1440 min lead time scheduled_for is in past
+      const call1Params = queryMock.mock.calls[0][1];
+      expect(call1Params[3]).toBe(1440);
+      const scheduledFor1 = call1Params[4] as Date;
+      expect(scheduledFor1.getTime()).toBeLessThan(baseNow);
+
+      // Check second query: 60 min lead time scheduled_for is in future
+      const call2Params = queryMock.mock.calls[1][1];
+      expect(call2Params[3]).toBe(60);
+      const scheduledFor2 = call2Params[4] as Date;
+      expect(scheduledFor2.getTime()).toBeGreaterThan(baseNow);
+    });
+
+    it('skips both reminders for an event less than one hour in the future', async () => {
+      const queryMock = vi.fn();
+      // Both queries evaluate WHERE $5 > NOW() as false in DB -> rowCount = 0
+      queryMock.mockResolvedValueOnce({ rowCount: 0 });
+      queryMock.mockResolvedValueOnce({ rowCount: 0 });
+
+      const mockPool = { query: queryMock };
+      const reminderRepo = new ReminderRepository(mockPool as unknown as Pool);
+
+      const baseNow = Date.now();
+      const startTime = new Date(baseNow + 30 * 60 * 1000); // 30 minutes in future
+
+      const insertedCount = await reminderRepo.createReminderJobsForOccurrence({
+        guild_id: 'guild-1',
+        event_id: 'evt-1',
+        occurrence_id: 'occ-1',
+        start_time: startTime,
+        lead_time_minutes: [1440, 60],
+      });
+
+      expect(insertedCount).toBe(0);
+      expect(queryMock).toHaveBeenCalledTimes(2);
+
+      // Both scheduled_for timestamps were in the past
+      const scheduledFor1 = queryMock.mock.calls[0][1][4] as Date;
+      const scheduledFor2 = queryMock.mock.calls[1][1][4] as Date;
+      expect(scheduledFor1.getTime()).toBeLessThan(baseNow);
+      expect(scheduledFor2.getTime()).toBeLessThan(baseNow);
+    });
+
+    it('handles idempotent duplicate generation via ON CONFLICT DO NOTHING without inserting duplicates', async () => {
+      const queryMock = vi.fn();
+      // First generation: 1 inserted
+      queryMock.mockResolvedValueOnce({ rowCount: 1 });
+      // Second duplicate generation: conflict occurs in PostgreSQL -> rowCount = 0
+      queryMock.mockResolvedValueOnce({ rowCount: 0 });
+
+      const mockPool = { query: queryMock };
+      const reminderRepo = new ReminderRepository(mockPool as unknown as Pool);
+
+      const startTime = new Date(Date.now() + 120 * 60 * 1000); // 2 hours in future
+
+      const firstRun = await reminderRepo.createReminderJobsForOccurrence({
+        guild_id: 'guild-1',
+        event_id: 'evt-1',
+        occurrence_id: 'occ-1',
+        start_time: startTime,
+        lead_time_minutes: [60],
+      });
+      expect(firstRun).toBe(1);
+
+      const secondRun = await reminderRepo.createReminderJobsForOccurrence({
+        guild_id: 'guild-1',
+        event_id: 'evt-1',
+        occurrence_id: 'occ-1',
+        start_time: startTime,
+        lead_time_minutes: [60],
+      });
+      expect(secondRun).toBe(0);
+    });
+  });
 });
