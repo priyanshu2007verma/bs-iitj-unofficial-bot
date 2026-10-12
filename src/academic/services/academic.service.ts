@@ -19,6 +19,7 @@ import {
   RESOURCE_CATEGORIES,
   OFFICIAL_SUBJECTS,
   getOfficialSubjectName,
+  normalizeResourceUrl,
   serializeDashboardCustomId,
 } from '../types.js';
 
@@ -69,10 +70,12 @@ export class AcademicService {
   }
 
   /**
-   * Adds a new resource with input validation and subject resolution.
+   * Adds a new resource with input validation, subject resolution, URL normalization,
+   * and application-level duplicate check.
    */
   async addResource(input: CreateResourceInput): Promise<Resource> {
     const validated = createResourceSchema.parse(input);
+    const normalizedUrl = normalizeResourceUrl(validated.url);
 
     const subject = await this.subjectRepo.getSubjectByCodeOrId(
       validated.guildId,
@@ -84,12 +87,24 @@ export class AcademicService {
       );
     }
 
+    // Application-level duplicate check (within same guild and subject)
+    const existing = await this.resourceRepo.getActiveResourceBySubjectAndUrl(
+      validated.guildId,
+      subject.id,
+      normalizedUrl,
+    );
+    if (existing) {
+      throw new Error(
+        `A resource with this URL already exists under ${subject.code} (${subject.name}): "${existing.title}".`,
+      );
+    }
+
     return this.resourceRepo.createResource({
       guildId: validated.guildId,
       subjectId: subject.id,
       title: validated.title,
       description: validated.description,
-      url: validated.url,
+      url: normalizedUrl,
       category: validated.category,
       contributorId: validated.contributorId,
     });

@@ -7,6 +7,7 @@ import {
 } from 'discord.js';
 import type { Command, CommandDefinition, CommandHandler } from './types.js';
 import { AcademicService } from '../academic/services/academic.service.js';
+import { resourceIdSchema } from '../academic/types.js';
 import { checkStaffAuthorization } from '../shared/permissions.js';
 
 export const resourceRemoveDefinition: CommandDefinition = new SlashCommandBuilder()
@@ -37,7 +38,17 @@ export const handleResourceRemove: CommandHandler = async (
   // Acknowledge promptly as ephemeral response before database operations
   await interaction.deferReply({ flags: MessageFlags.Ephemeral });
 
-  const resourceId = interaction.options.getString('resource_id', true);
+  const rawResourceId = interaction.options.getString('resource_id', true).trim();
+  const uuidValidation = resourceIdSchema.safeParse(rawResourceId);
+  if (!uuidValidation.success) {
+    await interaction.editReply({
+      content:
+        '❌ Invalid resource ID format. Please provide a valid resource UUID (e.g. `123e4567-e89b-12d3-a456-426614174000`).',
+    });
+    return;
+  }
+  const resourceId = uuidValidation.data;
+
   const academicService = new AcademicService();
 
   const deactivated = await academicService.deactivateResource(interaction.guildId, resourceId);

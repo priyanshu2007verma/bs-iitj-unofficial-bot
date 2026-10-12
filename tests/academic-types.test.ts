@@ -5,6 +5,8 @@ import {
   createSubjectSchema,
   serializeDashboardCustomId,
   parseDashboardCustomId,
+  resourceIdSchema,
+  normalizeResourceUrl,
 } from '../src/academic/types.js';
 
 describe('Academic Domain Validation (Zod Schemas)', () => {
@@ -186,6 +188,65 @@ describe('Academic Domain Validation (Zod Schemas)', () => {
       expect(getOfficialSubjectName('ata')).toBe('Algorithmic Thinking and its Applications');
       expect(getOfficialSubjectName('UNKNOWN')).toBe('UNKNOWN');
       expect(getOfficialSubjectName(undefined)).toBeUndefined();
+    });
+  });
+
+  describe('Resource UUID Validation', () => {
+    it('accepts valid RFC 4122 UUID strings', () => {
+      const validUuids = [
+        '123e4567-e89b-12d3-a456-426614174000',
+        'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11',
+        '00000000-0000-0000-0000-000000000000',
+      ];
+      for (const id of validUuids) {
+        expect(resourceIdSchema.safeParse(id).success).toBe(true);
+      }
+    });
+
+    it('rejects non-UUID and malformed inputs', () => {
+      const invalid = ['123', 'bda', 'not-a-uuid', '123e4567-e89b-12d3-a456', ''];
+      for (const id of invalid) {
+        expect(resourceIdSchema.safeParse(id).success).toBe(false);
+      }
+    });
+  });
+
+  describe('Resource URL Normalization', () => {
+    it('lowercases protocol and hostname', () => {
+      expect(normalizeResourceUrl('HTTPS://Drive.Google.Com/file/d/123')).toBe(
+        'https://drive.google.com/file/d/123',
+      );
+    });
+
+    it('strips default HTTP and HTTPS ports', () => {
+      expect(normalizeResourceUrl('https://example.com:443/notes')).toBe(
+        'https://example.com/notes',
+      );
+      expect(normalizeResourceUrl('http://example.com:80/notes')).toBe('http://example.com/notes');
+      expect(normalizeResourceUrl('https://example.com:8443/notes')).toBe(
+        'https://example.com:8443/notes',
+      );
+    });
+
+    it('strips trailing slashes on non-root paths while preserving root path slash', () => {
+      expect(normalizeResourceUrl('https://example.com/notes/')).toBe('https://example.com/notes');
+      expect(normalizeResourceUrl('https://example.com/')).toBe('https://example.com/');
+    });
+
+    it('preserves query parameters and hashes', () => {
+      expect(
+        normalizeResourceUrl('https://drive.google.com/file/d/123/view?usp=sharing#heading1'),
+      ).toBe('https://drive.google.com/file/d/123/view?usp=sharing#heading1');
+    });
+
+    it('trims leading and trailing whitespace', () => {
+      expect(normalizeResourceUrl('  https://example.com/notes  ')).toBe(
+        'https://example.com/notes',
+      );
+    });
+
+    it('returns trimmed string if URL parsing fails', () => {
+      expect(normalizeResourceUrl('  not-a-url  ')).toBe('not-a-url');
     });
   });
 });

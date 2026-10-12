@@ -1,6 +1,10 @@
 import { z } from 'zod';
 import { snowflakeSchema } from '../database/repositories/guild-config.repository.js';
 
+export const resourceIdSchema = z
+  .string()
+  .uuid('Invalid resource ID format. Please provide a valid resource UUID.');
+
 /**
  * Validates URLs ensuring only safe http/https schemes.
  * Rejects javascript:, file:, data:, and empty links.
@@ -21,6 +25,38 @@ export const resourceUrlSchema = z
     },
     { message: 'URL must use HTTP or HTTPS protocol (e.g. https://drive.google.com/...)' },
   );
+
+/**
+ * Normalizes a URL string for consistent comparison and storage.
+ * Trims whitespace, lowercases protocol and hostname, removes default ports,
+ * strips trailing slashes for path-only URLs, and preserves queries and fragments.
+ */
+export function normalizeResourceUrl(rawUrl: string): string {
+  const trimmed = rawUrl.trim();
+  try {
+    const parsed = new URL(trimmed);
+    // Normalize protocol & host to lowercase
+    parsed.protocol = parsed.protocol.toLowerCase();
+    parsed.hostname = parsed.hostname.toLowerCase();
+
+    // Remove default ports if present
+    if (
+      (parsed.protocol === 'http:' && parsed.port === '80') ||
+      (parsed.protocol === 'https:' && parsed.port === '443')
+    ) {
+      parsed.port = '';
+    }
+
+    // Remove trailing slash from pathname if path is more than just '/'
+    if (parsed.pathname.length > 1 && parsed.pathname.endsWith('/')) {
+      parsed.pathname = parsed.pathname.slice(0, -1);
+    }
+
+    return parsed.toString();
+  } catch {
+    return trimmed;
+  }
+}
 
 export const createSubjectSchema = z.object({
   guildId: snowflakeSchema,

@@ -97,6 +97,42 @@ describe('ResourceRepository (Mocked Unit Tests)', () => {
       const deactivated = await repository.deactivateResource(sampleGuildId, 'missing-id');
       expect(deactivated).toBeNull();
     });
+
+    it('queries active resource by subject and URL for duplicate prevention', async () => {
+      const fakeRow = {
+        id: 'res-uuid-1',
+        guild_id: sampleGuildId,
+        subject_id: sampleSubjectId,
+        title: 'Existing Notes',
+        description: null,
+        url: 'https://drive.google.com/file/d/xyz',
+        category: 'Notes',
+        contributor_id: sampleUserId,
+        is_published: true,
+        is_active: true,
+        created_at: new Date(),
+        updated_at: new Date(),
+      };
+      queryMock.mockResolvedValueOnce({ rows: [fakeRow] });
+
+      const found = await repository.getActiveResourceBySubjectAndUrl(
+        sampleGuildId,
+        sampleSubjectId,
+        'https://drive.google.com/file/d/xyz',
+      );
+
+      expect(found).not.toBeNull();
+      expect(found?.id).toBe('res-uuid-1');
+      const [sql, params] = queryMock.mock.calls[0] as [string, unknown[]];
+      expect(sql).toContain(
+        'WHERE guild_id = $1 AND subject_id = $2 AND url = $3 AND is_active = TRUE',
+      );
+      expect(params).toEqual([
+        sampleGuildId,
+        sampleSubjectId,
+        'https://drive.google.com/file/d/xyz',
+      ]);
+    });
   });
 
   describe('Search, Filters, Pagination & Guild Isolation', () => {

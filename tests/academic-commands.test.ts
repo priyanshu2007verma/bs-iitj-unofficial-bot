@@ -208,14 +208,38 @@ describe('Academic Slash Command Handlers', () => {
       );
       expect(interaction.deferReply).not.toHaveBeenCalled();
     });
+
+    it('rejects duplicate resource URL under the same subject with a friendly error', async () => {
+      const interaction = createMockInteraction(
+        {
+          title: 'Duplicate Slides',
+          url: 'https://drive.google.com/file/d/ata-practice',
+          subject: 'ATA',
+          category: 'Slides',
+        },
+        true,
+      );
+
+      vi.spyOn(AcademicService.prototype, 'addResource').mockRejectedValueOnce(
+        new Error(
+          'A resource with this URL already exists under ATA (Algorithmic Thinking and its Applications): "ATA Practice Problems".',
+        ),
+      );
+
+      await expect(handleResourceAdd(interaction)).rejects.toThrow(
+        /A resource with this URL already exists under ATA/,
+      );
+    });
   });
 
   describe('/resource-remove command', () => {
+    const validUuid = '123e4567-e89b-12d3-a456-426614174000';
+
     it('defers reply ephemerally and deactivates resource via editReply for authorized staff', async () => {
-      const interaction = createMockInteraction({ resource_id: 'res-to-remove' }, true);
+      const interaction = createMockInteraction({ resource_id: validUuid }, true);
 
       vi.spyOn(AcademicService.prototype, 'deactivateResource').mockResolvedValueOnce({
-        id: 'res-to-remove',
+        id: validUuid,
         guildId: sampleGuildId,
         subjectId: 'sub-1',
         title: 'Outdated Resource',
@@ -241,8 +265,37 @@ describe('Academic Slash Command Handlers', () => {
       );
     });
 
+    it('rejects invalid UUID formats such as "123" and "bda" without accessing database', async () => {
+      const invalidIds = ['123', 'bda', 'not-a-valid-uuid-string'];
+      const deactivateSpy = vi.spyOn(AcademicService.prototype, 'deactivateResource');
+
+      for (const invalidId of invalidIds) {
+        const interaction = createMockInteraction({ resource_id: invalidId }, true);
+        await handleResourceRemove(interaction);
+
+        expect(interaction.deferReply).toHaveBeenCalledWith({
+          flags: MessageFlags.Ephemeral,
+        });
+        expect(interaction.editReply).toHaveBeenCalledWith({
+          content: expect.stringContaining('Invalid resource ID format'),
+        });
+      }
+
+      expect(deactivateSpy).not.toHaveBeenCalled();
+    });
+
+    it('retains safe error behavior when a valid UUID for a non-existent resource is provided', async () => {
+      const interaction = createMockInteraction({ resource_id: validUuid }, true);
+
+      vi.spyOn(AcademicService.prototype, 'deactivateResource').mockRejectedValueOnce(
+        new Error(`Active resource with ID "${validUuid}" not found in this server.`),
+      );
+
+      await expect(handleResourceRemove(interaction)).rejects.toThrow(/not found in this server/);
+    });
+
     it('rejects /resource-remove when unauthorized member invokes it without deferring', async () => {
-      const interaction = createMockInteraction({ resource_id: 'res-to-remove' }, false);
+      const interaction = createMockInteraction({ resource_id: validUuid }, false);
 
       await expect(handleResourceRemove(interaction)).rejects.toThrowError(
         /You do not have permission to execute this staff command/,

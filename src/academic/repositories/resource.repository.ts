@@ -128,6 +128,42 @@ export class ResourceRepository {
   }
 
   /**
+   * Retrieves an active resource by subject and URL scoped to the guild.
+   * Used for application-level duplicate resource checks.
+   */
+  async getActiveResourceBySubjectAndUrl(
+    guildId: string,
+    subjectId: string,
+    url: string,
+  ): Promise<Resource | null> {
+    const query = `
+      SELECT
+        id, guild_id, subject_id, title, description, url,
+        category, contributor_id, is_published, is_active, created_at, updated_at
+      FROM resources
+      WHERE guild_id = $1 AND subject_id = $2 AND url = $3 AND is_active = TRUE
+      LIMIT 1;
+    `;
+    const res = await this.pool.query<RawResourceRow>(query, [guildId, subjectId, url]);
+    const row = res.rows[0];
+    if (!row) return null;
+    return {
+      id: row.id,
+      guildId: row.guild_id,
+      subjectId: row.subject_id,
+      title: row.title,
+      description: row.description,
+      url: row.url,
+      category: row.category,
+      contributorId: row.contributor_id,
+      isPublished: row.is_published,
+      isActive: row.is_active,
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+    };
+  }
+
+  /**
    * Soft-deactivates a resource by ID. Preserves auditability.
    */
   async deactivateResource(guildId: string, resourceId: string): Promise<Resource | null> {
