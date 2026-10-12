@@ -50,9 +50,124 @@ describe('Schedule and Reminder Repositories (Parameterized SQL)', () => {
     const queryParams = mockClient.query.mock.calls[0][1];
 
     expect(queryText).toContain('INSERT INTO academic_events');
+    expect(queryText).toContain('creator_id');
+    expect(queryText).toContain('created_by');
     expect(queryParams[0]).toBe('guild-1');
     expect(queryParams[2]).toBe('Linear Algebra Lecture');
+    expect(queryParams[12]).toBe('user-1'); // mapped to both $13
+    expect(event.created_by).toBe('user-1');
     expect(event.lead_time_minutes).toEqual([1440, 60]);
+  });
+
+  it('creates an event occurrence with title and venue populated, using ON CONFLICT DO UPDATE', async () => {
+    const mockClient = {
+      query: vi.fn().mockResolvedValue({
+        rows: [
+          {
+            id: 'mock-occ-1',
+            event_id: 'mock-evt-1',
+            guild_id: 'guild-1',
+            occurrence_date: '2026-10-15',
+            start_time: '2026-10-15T04:30:00.000Z',
+            end_time: '2026-10-15T05:30:00.000Z',
+            title: 'Linear Algebra Lecture',
+            description: 'Week 1',
+            location: 'Hall A',
+            meet_url: null,
+            status: 'scheduled',
+            created_at: '2026-10-11T00:00:00.000Z',
+            updated_at: '2026-10-11T00:00:00.000Z',
+          },
+        ],
+        rowCount: 1,
+      }),
+    };
+
+    const repo = new ScheduleRepository(mockClient as unknown as Pool);
+    const occ = await repo.createOccurrenceIfNotExists({
+      event_id: 'mock-evt-1',
+      guild_id: 'guild-1',
+      occurrence_date: '2026-10-15',
+      start_time: new Date('2026-10-15T04:30:00.000Z'),
+      end_time: new Date('2026-10-15T05:30:00.000Z'),
+      title: 'Linear Algebra Lecture',
+      description: 'Week 1',
+      location: 'Hall A',
+      meet_url: null,
+    });
+
+    expect(mockClient.query).toHaveBeenCalledTimes(1);
+    const queryText = mockClient.query.mock.calls[0][0];
+    const queryParams = mockClient.query.mock.calls[0][1];
+
+    expect(queryText).toContain('INSERT INTO event_occurrences');
+    expect(queryText).toContain('title');
+    expect(queryText).toContain('venue');
+    expect(queryText).toContain('COALESCE($6, (SELECT title FROM academic_events WHERE id = $1))');
+    expect(queryText).toContain('ON CONFLICT (event_id, occurrence_date)');
+
+    // Explicit verification of all 10 positional parameters:
+    expect(queryParams.length).toBe(10);
+    expect(queryParams[0]).toBe('mock-evt-1'); // $1: event_id
+    expect(queryParams[1]).toBe('guild-1'); // $2: guild_id
+    expect(queryParams[2]).toBe('2026-10-15'); // $3: occurrence_date
+    expect(queryParams[3]).toEqual(new Date('2026-10-15T04:30:00.000Z')); // $4: start_time
+    expect(queryParams[4]).toEqual(new Date('2026-10-15T05:30:00.000Z')); // $5: end_time
+    expect(queryParams[5]).toBe('Linear Algebra Lecture'); // $6: title
+    expect(queryParams[6]).toBe('Week 1'); // $7: description
+    expect(queryParams[7]).toBe('Hall A'); // $8: venue
+    expect(queryParams[8]).toBe('Hall A'); // $9: location
+    expect(queryParams[9]).toBeNull(); // $10: meet_url
+
+    expect(occ.title).toBe('Linear Algebra Lecture');
+  });
+
+  it('correctly maps null title parameter to allow SQL fallback to parent academic_events title', async () => {
+    const mockClient = {
+      query: vi.fn().mockResolvedValue({
+        rows: [
+          {
+            id: 'mock-occ-2',
+            event_id: 'mock-evt-1',
+            guild_id: 'guild-1',
+            occurrence_date: '2026-10-16',
+            start_time: '2026-10-16T04:30:00.000Z',
+            end_time: '2026-10-16T05:30:00.000Z',
+            title: 'Parent Event Title',
+            description: null,
+            location: 'Room 202',
+            meet_url: 'https://meet.google.com/abc',
+            status: 'scheduled',
+            created_at: '2026-10-11T00:00:00.000Z',
+            updated_at: '2026-10-11T00:00:00.000Z',
+          },
+        ],
+        rowCount: 1,
+      }),
+    };
+
+    const repo = new ScheduleRepository(mockClient as unknown as Pool);
+    const occ = await repo.createOccurrenceIfNotExists({
+      event_id: 'mock-evt-1',
+      guild_id: 'guild-1',
+      occurrence_date: '2026-10-16',
+      start_time: new Date('2026-10-16T04:30:00.000Z'),
+      end_time: new Date('2026-10-16T05:30:00.000Z'),
+      // title omitted/undefined
+      location: 'Room 202',
+      meet_url: 'https://meet.google.com/abc',
+    });
+
+    expect(mockClient.query).toHaveBeenCalledTimes(1);
+    const queryParams = mockClient.query.mock.calls[0][1];
+    expect(queryParams.length).toBe(10);
+    expect(queryParams[0]).toBe('mock-evt-1'); // $1: event_id for subquery
+    expect(queryParams[5]).toBeNull(); // $6: title is null, allowing subquery fallback
+    expect(queryParams[6]).toBeNull(); // $7: description
+    expect(queryParams[7]).toBe('Room 202'); // $8: venue
+    expect(queryParams[8]).toBe('Room 202'); // $9: location
+    expect(queryParams[9]).toBe('https://meet.google.com/abc'); // $10: meet_url
+    expect(occ.title).toBe('Parent Event Title');
   });
 
   it('claims pending jobs within a transaction with FOR UPDATE SKIP LOCKED', async () => {
@@ -186,6 +301,83 @@ describe('Schedule and Reminder Repositories (Parameterized SQL)', () => {
     );
   });
 
+  describe('recordMemberDmDelivery (Canonical sent_at Schema Compatibility)', () => {
+    it('uses canonical sent_at column and sets sent_at on delivered status', async () => {
+      const mockPool = {
+        query: vi.fn().mockResolvedValue({ rowCount: 1 }),
+      };
+
+      const reminderRepo = new ReminderRepository(mockPool as unknown as Pool);
+      await reminderRepo.recordMemberDmDelivery({
+        job_id: 'job-123',
+        guild_id: 'guild-456',
+        user_id: 'user-789',
+        status: 'delivered',
+      });
+
+      expect(mockPool.query).toHaveBeenCalledTimes(1);
+      const [sql, params] = mockPool.query.mock.calls[0];
+
+      // Verifies canonical sent_at is used and delivered_at is NOT used
+      expect(sql).toContain('sent_at');
+      expect(sql).not.toContain('delivered_at');
+      expect(sql).toContain("CASE WHEN $4 IN ('delivered', 'sent') THEN NOW() ELSE NULL END");
+      expect(sql).toContain('ON CONFLICT (job_id, user_id)');
+      expect(sql).toContain('sent_at = EXCLUDED.sent_at');
+      expect(sql).toContain('attempts = reminder_dm_deliveries.attempts + 1');
+      expect(sql).toContain('updated_at = NOW()');
+
+      expect(params).toEqual(['job-123', 'guild-456', 'user-789', 'delivered', null]);
+    });
+
+    it('records failed DM delivery without setting sent_at', async () => {
+      const mockPool = {
+        query: vi.fn().mockResolvedValue({ rowCount: 1 }),
+      };
+
+      const reminderRepo = new ReminderRepository(mockPool as unknown as Pool);
+      await reminderRepo.recordMemberDmDelivery({
+        job_id: 'job-123',
+        guild_id: 'guild-456',
+        user_id: 'user-789',
+        status: 'failed',
+        error_message: 'Cannot send messages to this user (50007)',
+      });
+
+      expect(mockPool.query).toHaveBeenCalledTimes(1);
+      const [sql, params] = mockPool.query.mock.calls[0];
+
+      expect(sql).toContain('sent_at');
+      expect(sql).not.toContain('delivered_at');
+      expect(params).toEqual([
+        'job-123',
+        'guild-456',
+        'user-789',
+        'failed',
+        'Cannot send messages to this user (50007)',
+      ]);
+    });
+
+    it('handles repeated upserts via ON CONFLICT (job_id, user_id)', async () => {
+      const mockPool = {
+        query: vi.fn().mockResolvedValue({ rowCount: 1 }),
+      };
+
+      const reminderRepo = new ReminderRepository(mockPool as unknown as Pool);
+      await reminderRepo.recordMemberDmDelivery({
+        job_id: 'job-123',
+        guild_id: 'guild-456',
+        user_id: 'user-789',
+        status: 'opted_out',
+      });
+
+      const [sql] = mockPool.query.mock.calls[0];
+      expect(sql).toContain('DO UPDATE SET');
+      expect(sql).toContain('status = EXCLUDED.status');
+      expect(sql).toContain('attempts = reminder_dm_deliveries.attempts + 1');
+    });
+  });
+
   describe('Missed-Reminder Policy & Overdue Prevention', () => {
     it('executes parameterized INSERT with WHERE $5 > NOW() to skip past reminders', async () => {
       const mockPool = {
@@ -310,6 +502,92 @@ describe('Schedule and Reminder Repositories (Parameterized SQL)', () => {
         lead_time_minutes: [60],
       });
       expect(secondRun).toBe(0);
+    });
+  });
+
+  describe('claimDueJobs SQL structure and alias safety', () => {
+    it('executes atomic FOR UPDATE SKIP LOCKED query with correct event_occurrences joins and column aliases', async () => {
+      const clientQueryMock = vi.fn();
+
+      // BEGIN transaction
+      clientQueryMock.mockResolvedValueOnce({ rowCount: 0 });
+      // SELECT query
+      clientQueryMock.mockResolvedValueOnce({
+        rows: [
+          {
+            id: 'job-1',
+            guild_id: 'guild-1',
+            event_id: 'evt-1',
+            occurrence_id: 'occ-1',
+            lead_time_minutes: 60,
+            scheduled_for: '2026-10-15T09:00:00.000Z',
+            status: 'pending',
+            attempts: 0,
+            max_attempts: 3,
+            channel_delivery_status: 'pending',
+            channel_message_id: null,
+            error_message: null,
+            locked_at: null,
+            processed_at: null,
+            created_at: '2026-10-15T08:00:00.000Z',
+            updated_at: '2026-10-15T08:00:00.000Z',
+            event_title: 'Mathematics I',
+            event_type: 'lecture',
+            subject_code: 'MATH101',
+            subject_name: 'Calculus',
+            occurrence_start_time: '2026-10-15T10:00:00.000Z',
+            occurrence_end_time: '2026-10-15T11:00:00.000Z',
+            occurrence_location: 'Hall B',
+            occurrence_meet_url: null,
+            occurrence_status: 'scheduled',
+          },
+        ],
+        rowCount: 1,
+      });
+      // UPDATE locked_at
+      clientQueryMock.mockResolvedValueOnce({ rowCount: 1 });
+      // COMMIT
+      clientQueryMock.mockResolvedValueOnce({ rowCount: 0 });
+
+      const mockClient = {
+        query: clientQueryMock,
+        release: vi.fn(),
+      };
+
+      const mockPool = {
+        connect: vi.fn().mockResolvedValue(mockClient),
+      };
+
+      const repo = new ReminderRepository(mockPool as unknown as Pool);
+      const jobs = await repo.claimDueJobs(10);
+
+      expect(jobs.length).toBe(1);
+      expect(jobs[0].id).toBe('job-1');
+      expect(jobs[0].event_title).toBe('Mathematics I');
+      expect(jobs[0].occurrence_location).toBe('Hall B');
+
+      // Verify the SELECT query SQL structure
+      const selectCall = clientQueryMock.mock.calls[1];
+      const selectSql = selectCall[0] as string;
+
+      // 1. Table aliases
+      expect(selectSql).toContain('FROM reminder_jobs j');
+      expect(selectSql).toContain('JOIN event_occurrences o ON o.id = j.occurrence_id');
+      expect(selectSql).toContain('JOIN academic_events e ON e.id = j.event_id');
+      expect(selectSql).toContain('LEFT JOIN subjects s ON s.id = e.subject_id');
+
+      // 2. Safe occurrence aliases (avoiding non-existent column errors like o.location alone)
+      expect(selectSql).toContain(
+        'COALESCE(o.location, o.venue, e.location, e.venue) as occurrence_location',
+      );
+      expect(selectSql).toContain('COALESCE(o.meet_url, e.meet_url) as occurrence_meet_url');
+
+      // 3. Selection filters and concurrency safety
+      expect(selectSql).toContain("j.status = 'pending'");
+      expect(selectSql).toContain('j.scheduled_for <= NOW()');
+      expect(selectSql).toContain('e.is_active = TRUE');
+      expect(selectSql).toContain("o.status != 'cancelled'");
+      expect(selectSql).toContain('FOR UPDATE OF j SKIP LOCKED');
     });
   });
 });

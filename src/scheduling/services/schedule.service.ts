@@ -38,7 +38,10 @@ export class ScheduleService {
             occurrence_date: cand.occurrence_date,
             start_time: cand.start_time,
             end_time: cand.end_time,
+            title: event.title,
+            description: event.description,
             location: event.location,
+            venue: event.location,
             meet_url: event.meet_url,
           },
           client,
@@ -86,7 +89,10 @@ export class ScheduleService {
           occurrence_date: cand.occurrence_date,
           start_time: cand.start_time,
           end_time: cand.end_time,
+          title: event.title,
+          description: event.description,
           location: event.location,
+          venue: event.location,
           meet_url: event.meet_url,
         });
 

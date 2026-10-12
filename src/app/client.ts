@@ -1,6 +1,7 @@
 import { Client, GatewayIntentBits } from 'discord.js';
 import type { Config } from '../config/index.js';
 import { registerEvents } from '../events/index.js';
+import { runStartupGuildDiagnostics } from '../events/ready.js';
 import { logger } from '../shared/logger.js';
 import { getPool, isPoolInitialized, closeDatabasePool } from '../database/pool.js';
 import { ReminderRepository } from '../scheduling/repositories/reminder.repository.js';
@@ -85,6 +86,11 @@ export async function startBot(config: Config): Promise<Client> {
     const guildConfigRepo = new GuildConfigRepository(pool);
     const scheduleService = new ScheduleService(pool, scheduleRepo, reminderRepo);
     const notificationService = new NotificationService(client, reminderRepo, guildConfigRepo);
+
+    // Run startup diagnostics on configured development guild
+    if (config.DISCORD_DEVELOPMENT_GUILD_ID) {
+      await runStartupGuildDiagnostics(guildConfigRepo, config.DISCORD_DEVELOPMENT_GUILD_ID);
+    }
 
     activeWorker = new SchedulerWorker(reminderRepo, scheduleService, notificationService, {
       pollIntervalMs: 30000,

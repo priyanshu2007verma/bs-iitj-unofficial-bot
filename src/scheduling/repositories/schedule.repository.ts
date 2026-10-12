@@ -33,9 +33,10 @@ export class ScheduleRepository {
         location,
         meet_url,
         lead_time_minutes,
+        creator_id,
         created_by
       )
-      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $13)
       RETURNING *;
     `;
 
@@ -115,6 +116,7 @@ export class ScheduleRepository {
   /**
    * Materializes an occurrence in event_occurrences table if it does not already exist.
    * If it already exists, returns existing row.
+   * Ensures title and venue are populated from occurrence or derived from parent event.
    */
   async createOccurrenceIfNotExists(
     occurrence: {
@@ -126,6 +128,7 @@ export class ScheduleRepository {
       title?: string | null;
       description?: string | null;
       location?: string | null;
+      venue?: string | null;
       meet_url?: string | null;
     },
     client?: PoolClient,
@@ -140,11 +143,24 @@ export class ScheduleRepository {
         end_time,
         title,
         description,
+        venue,
         location,
         meet_url,
         status
       )
-      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'scheduled')
+      VALUES (
+        $1,
+        $2,
+        $3,
+        $4,
+        $5,
+        COALESCE($6, (SELECT title FROM academic_events WHERE id = $1)),
+        $7,
+        COALESCE($8, $9),
+        COALESCE($9, $8),
+        $10,
+        'scheduled'
+      )
       ON CONFLICT (event_id, occurrence_date)
       DO UPDATE SET
         -- keep status unchanged if already rescheduled or cancelled
@@ -159,7 +175,8 @@ export class ScheduleRepository {
       occurrence.end_time,
       occurrence.title ?? null,
       occurrence.description ?? null,
-      occurrence.location ?? null,
+      occurrence.venue ?? occurrence.location ?? null,
+      occurrence.location ?? occurrence.venue ?? null,
       occurrence.meet_url ?? null,
     ];
     const res = await executor.query(query, values);
@@ -323,7 +340,7 @@ export class ScheduleRepository {
       meet_url: row.meet_url ? String(row.meet_url) : null,
       lead_time_minutes: (row.lead_time_minutes as number[]) || [1440, 60],
       is_active: Boolean(row.is_active),
-      created_by: String(row.created_by),
+      created_by: String(row.created_by ?? row.creator_id),
       created_at: new Date(row.created_at as string | Date),
       updated_at: new Date(row.updated_at as string | Date),
     };

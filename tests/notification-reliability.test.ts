@@ -84,9 +84,9 @@ describe('Notification Queue Reliability & Independent Delivery', () => {
     // Channel succeeds
     const mockChannel = {
       isTextBased: () => true,
+      isSendable: () => true,
       send: vi.fn().mockResolvedValue({ id: 'msg-channel-1' }),
     };
-    Object.setPrototypeOf(mockChannel, (await import('discord.js')).TextChannel.prototype);
     mockClient.channels.fetch.mockResolvedValue(mockChannel);
 
     // Guild members
@@ -170,9 +170,10 @@ describe('Notification Queue Reliability & Independent Delivery', () => {
 
   it('respects member DM opt-out at dispatch time and records opted_out status without sending DM', async () => {
     const mockChannel = {
+      isTextBased: () => true,
+      isSendable: () => true,
       send: vi.fn().mockResolvedValue({ id: 'msg-channel-1' }),
     };
-    Object.setPrototypeOf(mockChannel, (await import('discord.js')).TextChannel.prototype);
     mockClient.channels.fetch.mockResolvedValue(mockChannel);
 
     const memberAlice = { id: 'user-alice', user: { bot: false }, send: vi.fn() };
@@ -201,9 +202,10 @@ describe('Notification Queue Reliability & Independent Delivery', () => {
 
   it('handles member closed DMs (50007) gracefully without throwing or crashing job', async () => {
     const mockChannel = {
+      isTextBased: () => true,
+      isSendable: () => true,
       send: vi.fn().mockResolvedValue({ id: 'msg-channel-1' }),
     };
-    Object.setPrototypeOf(mockChannel, (await import('discord.js')).TextChannel.prototype);
     mockClient.channels.fetch.mockResolvedValue(mockChannel);
 
     const dmError = Object.assign(new Error('Cannot send messages to this user'), { code: 50007 });
@@ -251,5 +253,228 @@ describe('Notification Queue Reliability & Independent Delivery', () => {
         retryBackoffSeconds: expect.any(Number),
       }),
     );
+  });
+
+  it('marks channel delivery as skipped when guild_config does not exist', async () => {
+    mockGuildConfigRepo.getGuildConfig.mockResolvedValue(null);
+
+    mockClient.guilds.fetch.mockResolvedValue({
+      members: { fetch: vi.fn().mockResolvedValue(new Map()) },
+    });
+
+    await notificationService.processJob(sampleJob);
+
+    expect(mockReminderRepo.finalizeJob).toHaveBeenCalledWith(
+      'job-uuid-1',
+      expect.objectContaining({
+        status: 'completed',
+        channelDeliveryStatus: 'skipped',
+        channelMessageId: null,
+      }),
+    );
+  });
+
+  it('marks channel delivery as skipped when channel IDs are not configured in guild_config', async () => {
+    mockGuildConfigRepo.getGuildConfig.mockResolvedValue({
+      guildId: sampleJob.guild_id,
+      classesChannelId: null,
+      testsChannelId: null,
+      announcementsChannelId: null,
+    });
+
+    mockClient.guilds.fetch.mockResolvedValue({
+      members: { fetch: vi.fn().mockResolvedValue(new Map()) },
+    });
+
+    await notificationService.processJob(sampleJob);
+
+    expect(mockReminderRepo.finalizeJob).toHaveBeenCalledWith(
+      'job-uuid-1',
+      expect.objectContaining({
+        status: 'completed',
+        channelDeliveryStatus: 'skipped',
+        channelMessageId: null,
+      }),
+    );
+  });
+
+  it('isolates DM database tracking errors so successful Discord Gateway DMs are not retried or failed', async () => {
+    const mockChannel = {
+      isTextBased: () => true,
+      isSendable: () => true,
+      send: vi.fn().mockResolvedValue({ id: 'msg-channel-1' }),
+    };
+    mockClient.channels.fetch.mockResolvedValue(mockChannel);
+
+    const memberAlice = {
+      id: 'user-alice',
+      user: { bot: false },
+      send: vi.fn().mockResolvedValue({}),
+    };
+    const membersMap = new Map([['user-alice', memberAlice]]);
+    mockClient.guilds.fetch.mockResolvedValue({
+      members: {
+        fetch: vi.fn().mockResolvedValue(membersMap),
+      },
+    });
+
+    // Simulating database error when recording the successful DM delivery
+    mockReminderRepo.recordMemberDmDelivery.mockRejectedValue(
+      new Error('column "delivered_at" of relation "reminder_dm_deliveries" does not exist'),
+    );
+
+    // Should not throw or crash
+    await expect(notificationService.processJob(sampleJob)).resolves.not.toThrow();
+
+    // The member DID receive the DM from Discord Gateway
+    expect(memberAlice.send).toHaveBeenCalledTimes(1);
+
+    // Job completes cleanly rather than entering a retry loop that would spam DMs
+    expect(mockReminderRepo.finalizeJob).toHaveBeenCalledWith(
+      'job-uuid-1',
+      expect.objectContaining({
+        status: 'completed',
+        channelDeliveryStatus: 'delivered',
+      }),
+    );
+  });
+
+  describe('Channel Validation Regression Tests', () => {
+    it('successfully delivers to a standard guild text channel', async () => {
+      const mockTextChannel = {
+        id: 'channel-classes-123',
+        isTextBased: () => true,
+        isSendable: () => true,
+        send: vi.fn().mockResolvedValue({ id: 'msg-standard-text-1' }),
+      };
+      mockClient.channels.fetch.mockResolvedValue(mockTextChannel);
+      mockClient.guilds.fetch.mockResolvedValue({
+        members: { fetch: vi.fn().mockResolvedValue(new Map()) },
+      });
+
+      await notificationService.processJob(sampleJob);
+
+      expect(mockTextChannel.send).toHaveBeenCalledTimes(1);
+      expect(mockReminderRepo.finalizeJob).toHaveBeenCalledWith(
+        'job-uuid-1',
+        expect.objectContaining({
+          status: 'completed',
+          channelDeliveryStatus: 'delivered',
+          channelMessageId: 'msg-standard-text-1',
+        }),
+      );
+    });
+
+    it('successfully delivers to a guild announcement/news channel (NewsChannel, type 5)', async () => {
+      const mockNewsChannel = {
+        id: '1538622874586321037',
+        isTextBased: () => true,
+        isSendable: () => true,
+        send: vi.fn().mockResolvedValue({ id: 'msg-announcement-1' }),
+      };
+      mockClient.channels.fetch.mockResolvedValue(mockNewsChannel);
+      mockClient.guilds.fetch.mockResolvedValue({
+        members: { fetch: vi.fn().mockResolvedValue(new Map()) },
+      });
+
+      await notificationService.processJob(sampleJob);
+
+      expect(mockNewsChannel.send).toHaveBeenCalledTimes(1);
+      expect(mockReminderRepo.finalizeJob).toHaveBeenCalledWith(
+        'job-uuid-1',
+        expect.objectContaining({
+          status: 'completed',
+          channelDeliveryStatus: 'delivered',
+          channelMessageId: 'msg-announcement-1',
+        }),
+      );
+    });
+
+    it('handles a null channel fetch and records non-transient channel failure', async () => {
+      mockClient.channels.fetch.mockResolvedValue(null);
+      mockClient.guilds.fetch.mockResolvedValue({
+        members: { fetch: vi.fn().mockResolvedValue(new Map()) },
+      });
+
+      await notificationService.processJob(sampleJob);
+
+      expect(mockReminderRepo.finalizeJob).toHaveBeenCalledWith(
+        'job-uuid-1',
+        expect.objectContaining({
+          channelDeliveryStatus: 'failed',
+          channelMessageId: null,
+          errorMessage: 'Target channel was not found or is not a sendable text-based channel',
+        }),
+      );
+    });
+
+    it('handles a non-text or non-sendable channel (e.g. voice, category, forum) without throwing', async () => {
+      const mockVoiceChannel = {
+        id: 'voice-channel-123',
+        isTextBased: () => false,
+        isSendable: () => false,
+      };
+      mockClient.channels.fetch.mockResolvedValue(mockVoiceChannel);
+      mockClient.guilds.fetch.mockResolvedValue({
+        members: { fetch: vi.fn().mockResolvedValue(new Map()) },
+      });
+
+      await notificationService.processJob(sampleJob);
+
+      expect(mockReminderRepo.finalizeJob).toHaveBeenCalledWith(
+        'job-uuid-1',
+        expect.objectContaining({
+          channelDeliveryStatus: 'failed',
+          channelMessageId: null,
+          errorMessage: 'Target channel was not found or is not a sendable text-based channel',
+        }),
+      );
+    });
+
+    it('handles an object channel missing isTextBased or isSendable methods gracefully', async () => {
+      const brokenChannel = {
+        id: 'broken-channel-123',
+      };
+      mockClient.channels.fetch.mockResolvedValue(brokenChannel);
+      mockClient.guilds.fetch.mockResolvedValue({
+        members: { fetch: vi.fn().mockResolvedValue(new Map()) },
+      });
+
+      await notificationService.processJob(sampleJob);
+
+      expect(mockReminderRepo.finalizeJob).toHaveBeenCalledWith(
+        'job-uuid-1',
+        expect.objectContaining({
+          channelDeliveryStatus: 'failed',
+          channelMessageId: null,
+          errorMessage: 'Target channel was not found or is not a sendable text-based channel',
+        }),
+      );
+    });
+
+    it('handles Discord channel.send failure and tracks permanent failure properly', async () => {
+      const permError = Object.assign(new Error('Missing Access to channel'), { code: 50001 });
+      const mockChannel = {
+        id: 'channel-classes-123',
+        isTextBased: () => true,
+        isSendable: () => true,
+        send: vi.fn().mockRejectedValue(permError),
+      };
+      mockClient.channels.fetch.mockResolvedValue(mockChannel);
+      mockClient.guilds.fetch.mockResolvedValue({
+        members: { fetch: vi.fn().mockResolvedValue(new Map()) },
+      });
+
+      await notificationService.processJob(sampleJob);
+
+      expect(mockReminderRepo.finalizeJob).toHaveBeenCalledWith(
+        'job-uuid-1',
+        expect.objectContaining({
+          channelDeliveryStatus: 'failed',
+          channelMessageId: null,
+          errorMessage: 'Missing Access to channel',
+        }),
+      );
+    });
   });
 });

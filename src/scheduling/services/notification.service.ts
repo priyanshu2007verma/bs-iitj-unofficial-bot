@@ -1,4 +1,4 @@
-import { Client, EmbedBuilder, TextChannel } from 'discord.js';
+import { Client, EmbedBuilder } from 'discord.js';
 import { ReminderRepository } from '../repositories/reminder.repository.js';
 import { GuildConfigRepository } from '../../database/repositories/guild-config.repository.js';
 import { ReminderJobWithDetails } from '../types.js';
@@ -64,9 +64,11 @@ export class NotificationService {
         const channelResult = await this.deliverToChannel(job);
         channelDeliveryStatus = channelResult.status;
         channelMessageId = channelResult.messageId;
-        if (channelResult.status === 'failed' && channelResult.isTransient) {
-          isChannelTransientFailure = true;
-          errorMessage = channelResult.error ?? 'Channel delivery failed (transient)';
+        if (channelResult.status === 'failed') {
+          if (channelResult.isTransient) {
+            isChannelTransientFailure = true;
+          }
+          errorMessage = channelResult.error ?? 'Channel delivery failed';
         }
       } catch (chErr) {
         channelDeliveryStatus = 'failed';
@@ -130,41 +132,68 @@ export class NotificationService {
   }> {
     const config = await this.guildConfigRepo.getGuildConfig(job.guild_id);
     if (!config) {
-      logger.warn('No guild config found, skipping channel delivery', { guildId: job.guild_id });
-      return { status: 'skipped', messageId: null };
+      logger.warn(
+        `Guild configuration missing for guild ${job.guild_id}. Channel announcements cannot be dispatched until a guild_config row is initialized.`,
+        { guildId: job.guild_id, jobId: job.id },
+      );
+      return { status: 'skipped', messageId: null, error: 'Guild configuration not found' };
     }
 
     // Determine target channel
     let targetChannelId: string | null = null;
-    if (
+    const isExamOrDeadline =
       job.event_type === 'exam' ||
       job.event_type === 'quiz' ||
-      job.event_type === 'assignment_deadline'
-    ) {
+      job.event_type === 'assignment_deadline';
+
+    if (isExamOrDeadline) {
       targetChannelId = config.testsChannelId || config.announcementsChannelId;
     } else {
       targetChannelId = config.classesChannelId || config.announcementsChannelId;
     }
 
     if (!targetChannelId) {
-      logger.info('No configured notification channel found', { guildId: job.guild_id });
-      return { status: 'skipped', messageId: null };
+      logger.warn(
+        `No notification channel configured for ${isExamOrDeadline ? 'tests/deadlines' : 'classes'} in guild ${job.guild_id}. Please configure classes_channel_id, tests_channel_id, or announcements_channel_id in guild_config.`,
+        {
+          guildId: job.guild_id,
+          jobId: job.id,
+          eventType: job.event_type,
+        },
+      );
+      return {
+        status: 'skipped',
+        messageId: null,
+        error: 'No target notification channel configured',
+      };
     }
 
     try {
       const channel = await this.client.channels.fetch(targetChannelId);
-      if (!channel || !(channel instanceof TextChannel)) {
-        logger.warn('Target notification channel is not a valid TextChannel', { targetChannelId });
+      if (
+        !channel ||
+        typeof channel.isTextBased !== 'function' ||
+        !channel.isTextBased() ||
+        typeof (channel as { isSendable?: () => boolean }).isSendable !== 'function' ||
+        !(channel as { isSendable: () => boolean }).isSendable() ||
+        typeof (channel as { send?: unknown }).send !== 'function'
+      ) {
+        logger.warn(
+          'Target notification channel was not found or is not a sendable text-based channel',
+          { targetChannelId },
+        );
         return {
           status: 'failed',
           messageId: null,
           isTransient: false,
-          error: 'Target channel is not a TextChannel',
+          error: 'Target channel was not found or is not a sendable text-based channel',
         };
       }
 
       const embed = this.buildNotificationEmbed(job, false);
-      const message = await channel.send({ embeds: [embed] });
+      const message = await (
+        channel as { send: (opts: { embeds: EmbedBuilder[] }) => Promise<{ id: string }> }
+      ).send({ embeds: [embed] });
       return { status: 'delivered', messageId: message.id };
     } catch (err) {
       const isPermanent = this.isPermanentDiscordError(err);
@@ -228,23 +257,43 @@ export class NotificationService {
           const embed = this.buildNotificationEmbed(job, true);
           await member.send({ embeds: [embed] });
 
-          await this.reminderRepo.recordMemberDmDelivery({
-            job_id: job.id,
-            guild_id: job.guild_id,
-            user_id: member.id,
-            status: 'delivered',
-          });
+          // DM was successfully accepted by Discord Gateway. Record delivery persistence.
+          try {
+            await this.reminderRepo.recordMemberDmDelivery({
+              job_id: job.id,
+              guild_id: job.guild_id,
+              user_id: member.id,
+              status: 'delivered',
+            });
+          } catch (trackingErr) {
+            // Persistence failed AFTER successful DM dispatch.
+            // Log as an isolated tracking error; never resend the DM to prevent duplicates.
+            logger.error(
+              'DM delivered successfully to recipient, but recording delivery status in database failed',
+              {
+                jobId: job.id,
+                err: trackingErr,
+              },
+            );
+          }
         } catch (dmErr: unknown) {
           // If member has DMs closed or blocked bot (DiscordAPIError 50007: Cannot send messages to this user)
           const isPerm = this.isPermanentDiscordError(dmErr);
-          logger.debug('Could not deliver DM to user', { err: dmErr, userId: member.id, isPerm });
-          await this.reminderRepo.recordMemberDmDelivery({
-            job_id: job.id,
-            guild_id: job.guild_id,
-            user_id: member.id,
-            status: 'failed',
-            error_message: dmErr instanceof Error ? dmErr.message : String(dmErr),
-          });
+          logger.debug('Could not deliver DM to user', { err: dmErr, isPerm });
+          try {
+            await this.reminderRepo.recordMemberDmDelivery({
+              job_id: job.id,
+              guild_id: job.guild_id,
+              user_id: member.id,
+              status: 'failed',
+              error_message: dmErr instanceof Error ? dmErr.message : String(dmErr),
+            });
+          } catch (recordErr) {
+            logger.warn('Failed to record failed DM delivery attempt', {
+              jobId: job.id,
+              err: recordErr,
+            });
+          }
         }
       }
     } catch (err) {

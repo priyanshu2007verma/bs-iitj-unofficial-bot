@@ -9,6 +9,7 @@
     "start": "node dist/src/index.js",
     "dev": "tsx watch src/index.ts",
     "register:commands": "tsx scripts/register-commands.ts",
+    "configure:channels": "tsx scripts/configure-guild-channels.ts",
     "db:migrate": "tsx scripts/migrate.ts",
     "db:seed": "tsx scripts/seed-subjects.ts",
     "lint": "eslint .",

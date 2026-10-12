@@ -4,7 +4,6 @@ import {
   MessageFlags,
   PermissionFlagsBits,
   SlashCommandBuilder,
-  TextChannel,
 } from 'discord.js';
 import type { Command, CommandDefinition, CommandHandler } from './types.js';
 import { getPool } from '../database/pool.js';
@@ -124,11 +123,18 @@ export const handleReminderTest: CommandHandler = async (
   } else {
     try {
       const channel = await interaction.client.channels.fetch(targetChannelId);
-      if (!channel || !(channel instanceof TextChannel)) {
+      if (
+        !channel ||
+        typeof channel.isTextBased !== 'function' ||
+        !channel.isTextBased() ||
+        typeof (channel as { isSendable?: () => boolean }).isSendable !== 'function' ||
+        !(channel as { isSendable: () => boolean }).isSendable() ||
+        typeof (channel as { send?: unknown }).send !== 'function'
+      ) {
         channelOutcome = {
           status: 'failed',
           channelId: targetChannelId,
-          error: 'Target channel was not found or is not a text channel.',
+          error: 'Target channel was not found or is not a sendable text-based channel.',
         };
       } else {
         const channelEmbed = new EmbedBuilder()
@@ -154,7 +160,9 @@ export const handleReminderTest: CommandHandler = async (
           .setFooter({ text: 'BS IITJ Unofficial • Reminder Pipeline Test' })
           .setTimestamp();
 
-        const sentMsg = await channel.send({ embeds: [channelEmbed] });
+        const sentMsg = await (
+          channel as { send: (opts: { embeds: EmbedBuilder[] }) => Promise<{ id: string }> }
+        ).send({ embeds: [channelEmbed] });
         channelOutcome = {
           status: 'delivered',
           channelId: channel.id,

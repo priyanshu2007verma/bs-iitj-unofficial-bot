@@ -1,8 +1,60 @@
 import { Client, Events } from 'discord.js';
+import { GuildConfigRepository } from '../database/repositories/guild-config.repository.js';
 import { logger } from '../shared/logger.js';
 
-export function registerReadyEvent(client: Client): void {
-  client.once(Events.ClientReady, (readyClient) => {
+export async function runStartupGuildDiagnostics(
+  guildConfigRepo: GuildConfigRepository,
+  guildId?: string,
+): Promise<void> {
+  if (!guildId) {
+    logger.info('No development guild configured for startup diagnostics.');
+    return;
+  }
+
+  try {
+    const config = await guildConfigRepo.getGuildConfig(guildId);
+    if (!config) {
+      logger.warn(
+        `Guild configuration does not exist in guild_config for guild ${guildId}. Channel announcements will be skipped until configured.`,
+        { guildId },
+      );
+      return;
+    }
+
+    const channelStatus = {
+      classesChannelConfigured: Boolean(config.classesChannelId),
+      testsChannelConfigured: Boolean(config.testsChannelId),
+      announcementsChannelConfigured: Boolean(config.announcementsChannelId),
+    };
+
+    logger.info(`Startup guild channel configuration diagnostic for guild ${guildId}:`, {
+      guildId,
+      classesChannel: config.classesChannelId ?? 'MISSING',
+      testsChannel: config.testsChannelId ?? 'MISSING',
+      announcementsChannel: config.announcementsChannelId ?? 'MISSING',
+      ...channelStatus,
+    });
+
+    if (!config.classesChannelId && !config.testsChannelId && !config.announcementsChannelId) {
+      logger.warn(
+        `No notification channels configured for guild ${guildId}. Please configure classes_channel_id, tests_channel_id, or announcements_channel_id using configure-guild-channels.`,
+        { guildId },
+      );
+    }
+  } catch (err) {
+    logger.error('Failed to query guild configuration during startup diagnostics', {
+      guildId,
+      err: err instanceof Error ? err.message : String(err),
+    });
+  }
+}
+
+export function registerReadyEvent(
+  client: Client,
+  guildConfigRepo?: GuildConfigRepository,
+  devGuildId?: string,
+): void {
+  client.once(Events.ClientReady, async (readyClient) => {
     const hasMembersIntent = readyClient.options.intents.has('GuildMembers');
     logger.info(`Logged in and ready as ${readyClient.user.tag}`, {
       userId: readyClient.user.id,
@@ -13,6 +65,10 @@ export function registerReadyEvent(client: Client): void {
       logger.warn(
         'Privileged GuildMembers intent is not enabled on Discord client. DM reminder broadcasts may not reach uncached members.',
       );
+    }
+
+    if (guildConfigRepo && devGuildId) {
+      await runStartupGuildDiagnostics(guildConfigRepo, devGuildId);
     }
   });
 }

@@ -144,4 +144,61 @@ describe('Schedule Cancellation and Job Reconciliation', () => {
     await scheduleService.projectRollingOccurrences('guild-1', 28);
     expect(mockReminderRepo.createReminderJobsForOccurrence).toHaveBeenCalled();
   });
+
+  it('rolls back transaction cleanly when event creation fails, preventing partial records', async () => {
+    const mockClient = {
+      query: vi.fn().mockImplementation((sql: string) => {
+        if (sql === 'BEGIN' || sql === 'ROLLBACK') {
+          return Promise.resolve({ command: sql });
+        }
+        if (sql.includes('INSERT INTO academic_events')) {
+          return Promise.reject(
+            new Error('null value in column "creator_id" violates not-null constraint'),
+          );
+        }
+        return Promise.resolve({ rows: [], rowCount: 1 });
+      }),
+      release: vi.fn(),
+    };
+
+    const mockPool = {
+      connect: vi.fn().mockResolvedValue(mockClient),
+    };
+
+    const mockScheduleRepo = {
+      createEvent: vi
+        .fn()
+        .mockRejectedValue(
+          new Error('null value in column "creator_id" violates not-null constraint'),
+        ),
+      createOccurrenceIfNotExists: vi.fn(),
+    };
+
+    const mockReminderRepo = {
+      createReminderJobsForOccurrence: vi.fn(),
+    };
+
+    const scheduleService = new ScheduleService(
+      mockPool as unknown as Pool,
+      mockScheduleRepo as unknown as ScheduleRepository,
+      mockReminderRepo as unknown as ReminderRepository,
+    );
+
+    await expect(
+      scheduleService.createEvent({
+        guild_id: 'guild-1',
+        title: 'Failing Lecture',
+        is_recurring: false,
+        start_time: new Date(),
+        end_time: new Date(Date.now() + 60 * 60 * 1000),
+        created_by: 'user-1',
+        event_type: 'lecture',
+      }),
+    ).rejects.toThrowError(/creator_id/);
+
+    expect(mockScheduleRepo.createOccurrenceIfNotExists).not.toHaveBeenCalled();
+    expect(mockReminderRepo.createReminderJobsForOccurrence).not.toHaveBeenCalled();
+    expect(mockClient.query).toHaveBeenCalledWith('ROLLBACK');
+    expect(mockClient.release).toHaveBeenCalled();
+  });
 });

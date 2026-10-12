@@ -243,7 +243,7 @@ export class ReminderRepository {
   }
 
   /**
-   * Records a member DM delivery attempt.
+   * Records a member DM delivery attempt using canonical sent_at column.
    */
   async recordMemberDmDelivery(delivery: {
     job_id: string;
@@ -258,7 +258,7 @@ export class ReminderRepository {
         guild_id,
         user_id,
         status,
-        delivered_at,
+        sent_at,
         error_message
       )
       VALUES (
@@ -266,15 +266,16 @@ export class ReminderRepository {
         $2,
         $3,
         $4,
-        CASE WHEN $4 = 'delivered' THEN NOW() ELSE NULL END,
+        CASE WHEN $4 IN ('delivered', 'sent') THEN NOW() ELSE NULL END,
         $5
       )
       ON CONFLICT (job_id, user_id)
       DO UPDATE SET
         status = EXCLUDED.status,
-        delivered_at = EXCLUDED.delivered_at,
+        sent_at = EXCLUDED.sent_at,
         error_message = EXCLUDED.error_message,
-        attempts = reminder_dm_deliveries.attempts + 1;
+        attempts = reminder_dm_deliveries.attempts + 1,
+        updated_at = NOW();
     `;
     await this.pool.query(query, [
       delivery.job_id,
