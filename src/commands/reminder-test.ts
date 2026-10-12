@@ -48,7 +48,8 @@ export const handleReminderTest: CommandHandler = async (
 
   // 1. Enforce development-only safety gate
   const isDev = process.env.NODE_ENV === 'development';
-  const isEnabled = process.env.ENABLE_REMINDER_TEST_COMMAND === 'true';
+  const isEnabled =
+    String(process.env.ENABLE_REMINDER_TEST_COMMAND).trim().toLowerCase() === 'true';
 
   if (!isDev || !isEnabled) {
     await interaction.reply({

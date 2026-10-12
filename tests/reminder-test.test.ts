@@ -355,6 +355,9 @@ describe('/reminder-test Command (Development-Only Diagnostic)', () => {
       process.env.ENABLE_REMINDER_TEST_COMMAND = 'true';
       expect(getCommandDefinitions().some((c) => c.name === 'reminder-test')).toBe(true);
 
+      process.env.ENABLE_REMINDER_TEST_COMMAND = 'TRUE';
+      expect(getCommandDefinitions().some((c) => c.name === 'reminder-test')).toBe(true);
+
       process.env.NODE_ENV = 'production';
       process.env.ENABLE_REMINDER_TEST_COMMAND = 'true';
       expect(getCommandDefinitions().some((c) => c.name === 'reminder-test')).toBe(false);
@@ -363,6 +366,33 @@ describe('/reminder-test Command (Development-Only Diagnostic)', () => {
       process.env.ENABLE_REMINDER_TEST_COMMAND = 'false';
       expect(getCommandDefinitions().some((c) => c.name === 'reminder-test')).toBe(false);
       expect(getCommandDefinitions()).toEqual(baseCommandDefinitions);
+    });
+
+    it('respects Config object passed into getCommandDefinitions(config)', () => {
+      const mockDevEnabled = {
+        NODE_ENV: 'development',
+        ENABLE_REMINDER_TEST_COMMAND: true,
+      } as unknown as import('../src/config/index.js').Config;
+
+      const mockDevDisabled = {
+        NODE_ENV: 'development',
+        ENABLE_REMINDER_TEST_COMMAND: false,
+      } as unknown as import('../src/config/index.js').Config;
+
+      const mockProdEnabled = {
+        NODE_ENV: 'production',
+        ENABLE_REMINDER_TEST_COMMAND: true,
+      } as unknown as import('../src/config/index.js').Config;
+
+      expect(getCommandDefinitions(mockDevEnabled).some((c) => c.name === 'reminder-test')).toBe(
+        true,
+      );
+      expect(getCommandDefinitions(mockDevDisabled).some((c) => c.name === 'reminder-test')).toBe(
+        false,
+      );
+      expect(getCommandDefinitions(mockProdEnabled).some((c) => c.name === 'reminder-test')).toBe(
+        false,
+      );
     });
   });
 });

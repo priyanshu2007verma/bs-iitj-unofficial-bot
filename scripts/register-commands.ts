@@ -7,7 +7,7 @@ export async function registerCommands(): Promise<void> {
   const config = loadConfig();
   setLogLevel(config.LOG_LEVEL);
 
-  const commandsPayload = getCommandDefinitions().map((cmd) => cmd.toJSON());
+  const commandsPayload = getCommandDefinitions(config).map((cmd) => cmd.toJSON());
 
   logger.info(
     `Started refreshing ${commandsPayload.length} application (/) commands for development guild.`,

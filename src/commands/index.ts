@@ -34,9 +34,15 @@ export * from './schedule.js';
 export * from './reminders.js';
 export * from './reminder-test.js';
 
-export function isReminderTestEnabled(): boolean {
+import type { Config } from '../config/index.js';
+
+export function isReminderTestEnabled(config?: Config): boolean {
+  if (config) {
+    return config.NODE_ENV === 'development' && Boolean(config.ENABLE_REMINDER_TEST_COMMAND);
+  }
   return (
-    process.env.NODE_ENV === 'development' && process.env.ENABLE_REMINDER_TEST_COMMAND === 'true'
+    process.env.NODE_ENV === 'development' &&
+    String(process.env.ENABLE_REMINDER_TEST_COMMAND).trim().toLowerCase() === 'true'
   );
 }
 
@@ -77,8 +83,8 @@ export const baseCommandDefinitions: CommandDefinition[] = [
   remindersDefinition,
 ];
 
-export function getCommandDefinitions(): CommandDefinition[] {
-  return isReminderTestEnabled()
+export function getCommandDefinitions(config?: Config): CommandDefinition[] {
+  return isReminderTestEnabled(config)
     ? [...baseCommandDefinitions, reminderTestDefinition]
     : baseCommandDefinitions;
 }
