@@ -1,5 +1,12 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { ChatInputCommandInteraction, MessageFlags, StringSelectMenuInteraction } from 'discord.js';
+import {
+  ButtonInteraction,
+  ChatInputCommandInteraction,
+  Client,
+  MessageFlags,
+  ModalSubmitInteraction,
+  StringSelectMenuInteraction,
+} from 'discord.js';
 import { handleSubjects } from '../src/commands/subjects.js';
 import {
   isDiscordInteractionTimeoutError,
@@ -217,6 +224,160 @@ describe('Interaction Lifecycle and Timeout Prevention', () => {
       } as unknown as StringSelectMenuInteraction;
 
       expect(selectInteraction.values[0]).toBe('BDA');
+    });
+
+    it('enforces session lock rejecting unauthorized users on interactive buttons', async () => {
+      const { registerInteractionCreateEvent } = await import('../src/events/interactionCreate.js');
+      const listeners: Record<string, (interaction: unknown) => Promise<void>> = {};
+      const mockClient = {
+        on: vi.fn((event: string, handler: (interaction: unknown) => Promise<void>) => {
+          listeners[event] = handler;
+        }),
+      } as unknown as Client;
+
+      registerInteractionCreateEvent(mockClient);
+      const handler = listeners['interactionCreate'];
+      expect(handler).toBeDefined();
+
+      const replyMock = vi.fn().mockResolvedValue(undefined);
+      const buttonInteraction = {
+        isButton: () => true,
+        isStringSelectMenu: () => false,
+        isModalSubmit: () => false,
+        isChatInputCommand: () => false,
+        guildId: '123456789012345678',
+        user: { id: 'unauthorized_user_999' },
+        customId: 'rhub:cat:LANA:Notes:1:original_user_111',
+        reply: replyMock,
+      } as unknown as ButtonInteraction;
+
+      await handler!(buttonInteraction);
+
+      expect(replyMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          content: expect.stringContaining('opened by another user'),
+          flags: MessageFlags.Ephemeral,
+        }),
+      );
+    });
+
+    it('processes authorized dashboard button navigation with in-place deferUpdate and editReply', async () => {
+      const { registerInteractionCreateEvent } = await import('../src/events/interactionCreate.js');
+      const listeners: Record<string, (interaction: unknown) => Promise<void>> = {};
+      const mockClient = {
+        on: vi.fn((event: string, handler: (interaction: unknown) => Promise<void>) => {
+          listeners[event] = handler;
+        }),
+      } as unknown as Client;
+
+      registerInteractionCreateEvent(mockClient);
+      const handler = listeners['interactionCreate'];
+
+      const deferUpdateMock = vi.fn().mockResolvedValue(undefined);
+      const editReplyMock = vi.fn().mockResolvedValue(undefined);
+
+      vi.spyOn(AcademicService.prototype, 'searchResources').mockResolvedValueOnce({
+        items: [],
+        total: 0,
+        page: 2,
+        pageSize: 5,
+        totalPages: 2,
+      });
+      vi.spyOn(AcademicService.prototype, 'listSubjects').mockResolvedValueOnce([]);
+
+      const buttonInteraction = {
+        isButton: () => true,
+        isStringSelectMenu: () => false,
+        isModalSubmit: () => false,
+        isChatInputCommand: () => false,
+        guildId: '123456789012345678',
+        user: { id: 'original_user_111' },
+        customId: 'rhub:nav:LANA:Notes:2:original_user_111',
+        deferUpdate: deferUpdateMock,
+        editReply: editReplyMock,
+      } as unknown as ButtonInteraction;
+
+      await handler!(buttonInteraction);
+
+      expect(deferUpdateMock).toHaveBeenCalledTimes(1);
+      expect(editReplyMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('opens search modal on search button click without premature defer', async () => {
+      const { registerInteractionCreateEvent } = await import('../src/events/interactionCreate.js');
+      const listeners: Record<string, (interaction: unknown) => Promise<void>> = {};
+      const mockClient = {
+        on: vi.fn((event: string, handler: (interaction: unknown) => Promise<void>) => {
+          listeners[event] = handler;
+        }),
+      } as unknown as Client;
+
+      registerInteractionCreateEvent(mockClient);
+      const handler = listeners['interactionCreate'];
+
+      const showModalMock = vi.fn().mockResolvedValue(undefined);
+
+      const buttonInteraction = {
+        isButton: () => true,
+        isStringSelectMenu: () => false,
+        isModalSubmit: () => false,
+        isChatInputCommand: () => false,
+        guildId: '123456789012345678',
+        user: { id: 'original_user_111' },
+        customId: 'rhub:search:LANA:Notes:1:original_user_111',
+        showModal: showModalMock,
+      } as unknown as ButtonInteraction;
+
+      await handler!(buttonInteraction);
+
+      expect(showModalMock).toHaveBeenCalledTimes(1);
+      const modalPassed = showModalMock.mock.calls[0]?.[0];
+      expect(modalPassed.data.custom_id).toContain('rhub_modal_search');
+    });
+
+    it('processes search modal submission and updates dashboard in-place', async () => {
+      const { registerInteractionCreateEvent } = await import('../src/events/interactionCreate.js');
+      const listeners: Record<string, (interaction: unknown) => Promise<void>> = {};
+      const mockClient = {
+        on: vi.fn((event: string, handler: (interaction: unknown) => Promise<void>) => {
+          listeners[event] = handler;
+        }),
+      } as unknown as Client;
+
+      registerInteractionCreateEvent(mockClient);
+      const handler = listeners['interactionCreate'];
+
+      const deferUpdateMock = vi.fn().mockResolvedValue(undefined);
+      const editReplyMock = vi.fn().mockResolvedValue(undefined);
+
+      vi.spyOn(AcademicService.prototype, 'searchResources').mockResolvedValueOnce({
+        items: [],
+        total: 0,
+        page: 1,
+        pageSize: 5,
+        totalPages: 1,
+      });
+      vi.spyOn(AcademicService.prototype, 'listSubjects').mockResolvedValueOnce([]);
+
+      const modalInteraction = {
+        isButton: () => false,
+        isStringSelectMenu: () => false,
+        isModalSubmit: () => true,
+        isChatInputCommand: () => false,
+        guildId: '123456789012345678',
+        user: { id: 'original_user_111' },
+        customId: 'rhub_modal_search:LANA:Notes:original_user_111',
+        fields: {
+          getTextInputValue: vi.fn().mockReturnValue('eigenvalues'),
+        },
+        deferUpdate: deferUpdateMock,
+        editReply: editReplyMock,
+      } as unknown as ModalSubmitInteraction;
+
+      await handler!(modalInteraction);
+
+      expect(deferUpdateMock).toHaveBeenCalledTimes(1);
+      expect(editReplyMock).toHaveBeenCalledTimes(1);
     });
   });
 });

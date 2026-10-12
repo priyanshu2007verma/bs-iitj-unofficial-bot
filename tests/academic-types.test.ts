@@ -3,6 +3,8 @@ import {
   resourceUrlSchema,
   createResourceSchema,
   createSubjectSchema,
+  serializeDashboardCustomId,
+  parseDashboardCustomId,
 } from '../src/academic/types.js';
 
 describe('Academic Domain Validation (Zod Schemas)', () => {
@@ -102,6 +104,55 @@ describe('Academic Domain Validation (Zod Schemas)', () => {
         name: 'BDA',
       });
       expect(invalidThirteen.success).toBe(false);
+    });
+  });
+
+  describe('Resource Dashboard State and Component ID Encoding', () => {
+    it('serializes and parses state accurately within 100 character limits', () => {
+      const state = {
+        action: 'nav' as const,
+        subject: 'LANA',
+        category: 'Notes',
+        page: 2,
+        userId: '1538571109430075432',
+      };
+
+      const customId = serializeDashboardCustomId(state);
+      expect(customId.length).toBeLessThanOrEqual(100);
+      expect(customId.startsWith('rhub:')).toBe(true);
+
+      const parsed = parseDashboardCustomId(customId);
+      expect(parsed).not.toBeNull();
+      expect(parsed?.action).toBe('nav');
+      expect(parsed?.subject).toBe('LANA');
+      expect(parsed?.category).toBe('Notes');
+      expect(parsed?.page).toBe(2);
+      expect(parsed?.userId).toBe('1538571109430075432');
+    });
+
+    it('handles omitted optional filters and formats defaults cleanly', () => {
+      const state = {
+        action: 'reset' as const,
+        page: 1,
+      };
+
+      const customId = serializeDashboardCustomId(state);
+      expect(customId).toBe('rhub:reset:_:_:1:_');
+
+      const parsed = parseDashboardCustomId(customId);
+      expect(parsed).toEqual({
+        action: 'reset',
+        subject: undefined,
+        category: undefined,
+        page: 1,
+        userId: undefined,
+      });
+    });
+
+    it('rejects malformed or invalid customIds', () => {
+      expect(parseDashboardCustomId('unknown_id')).toBeNull();
+      expect(parseDashboardCustomId('rhub:invalid_action:_:_:1:_')).toBeNull();
+      expect(parseDashboardCustomId('rhub:nav:short')).toBeNull();
     });
   });
 });

@@ -48,17 +48,22 @@ export const handleResources: CommandHandler = async (
   const page = interaction.options.getInteger('page') ?? 1;
 
   const academicService = new AcademicService();
-  const result = await academicService.searchResources({
-    guildId: interaction.guildId,
-    subjectCode,
-    category,
-    page,
-    limit: 5,
-  });
+  const [result, subjects] = await Promise.all([
+    academicService.searchResources({
+      guildId: interaction.guildId,
+      subjectCode,
+      category,
+      page,
+      limit: 5,
+    }),
+    academicService.listSubjects(interaction.guildId, 1),
+  ]);
 
-  const view = academicService.renderResourcesPage(result, '📚 Academic Resource Hub — Resources', {
+  const view = academicService.renderDashboardPage(result, subjects, {
     subject: subjectCode,
     category,
+    page,
+    userId: interaction.user?.id,
   });
 
   await interaction.editReply({

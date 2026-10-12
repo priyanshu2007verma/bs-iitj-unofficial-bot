@@ -66,7 +66,7 @@ export const handleSearch: CommandHandler = async (
   const view = academicService.renderResourcesPage(
     result,
     '🔍 Search Results — Academic Resource Hub',
-    { query, subject: subjectCode, category },
+    { query, subject: subjectCode, category, userId: interaction.user?.id },
   );
 
   await interaction.editReply({

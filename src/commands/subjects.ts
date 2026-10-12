@@ -32,7 +32,7 @@ export const handleSubjects: CommandHandler = async (
   const academicService = new AcademicService();
 
   const subjects = await academicService.listSubjects(interaction.guildId, semester);
-  const view = academicService.renderSubjectsView(subjects);
+  const view = academicService.renderSubjectsView(subjects, interaction.user?.id);
 
   await interaction.editReply({
     embeds: [view.embed],

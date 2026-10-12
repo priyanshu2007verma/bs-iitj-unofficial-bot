@@ -385,4 +385,118 @@ describe('Academic Slash Command Handlers', () => {
       );
     });
   });
+
+  describe('Interactive Resource Dashboard UI Rendering', () => {
+    it('renders descriptive button labels and respects Discord row limits', () => {
+      const service = new AcademicService();
+      const mockSubjects = [
+        {
+          id: 'sub-1',
+          guildId: sampleGuildId,
+          semester: 1,
+          code: 'BDA',
+          name: 'Big Data Analytics',
+          description: null,
+          isActive: true,
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        },
+        {
+          id: 'sub-2',
+          guildId: sampleGuildId,
+          semester: 1,
+          code: 'LANA',
+          name: 'Linear Algebra',
+          description: null,
+          isActive: true,
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        },
+      ];
+
+      const mockResult = {
+        items: [
+          {
+            id: 'res-1',
+            guildId: sampleGuildId,
+            subjectId: 'sub-1',
+            title: 'BDA Lecture 1 Slides',
+            description: 'Introduction',
+            url: 'https://drive.google.com/file/d/12345',
+            category: 'Slides',
+            contributorId: sampleUserId,
+            isPublished: true,
+            isActive: true,
+            createdAt: new Date(),
+            updatedAt: new Date(),
+            subjectCode: 'BDA',
+            subjectName: 'Big Data Analytics',
+          },
+          {
+            id: 'res-2',
+            guildId: sampleGuildId,
+            subjectId: 'sub-2',
+            title: 'LANA Practice Problem Sheet',
+            description: 'Week 1 problems',
+            url: 'https://drive.google.com/file/d/67890',
+            category: 'Notes',
+            contributorId: sampleUserId,
+            isPublished: true,
+            isActive: true,
+            createdAt: new Date(),
+            updatedAt: new Date(),
+            subjectCode: 'LANA',
+            subjectName: 'Linear Algebra',
+          },
+        ],
+        total: 2,
+        page: 1,
+        pageSize: 5,
+        totalPages: 1,
+      };
+
+      const view = service.renderDashboardPage(mockResult, mockSubjects, {
+        subject: 'BDA',
+        category: 'Slides',
+        page: 1,
+        userId: sampleUserId,
+      });
+
+      // Check Discord action rows constraint (<= 5)
+      expect(view.components.length).toBeLessThanOrEqual(5);
+
+      // Check link buttons row has descriptive labels
+      const linkRow = view.components[2] as ActionRowBuilder<ButtonBuilder>;
+      expect(linkRow).toBeDefined();
+      expect(linkRow.components.length).toBe(2);
+      expect(
+        linkRow.components[0]?.data && 'label' in linkRow.components[0].data
+          ? linkRow.components[0].data.label
+          : '',
+      ).toBe('1. [Slides]');
+      expect(
+        linkRow.components[1]?.data && 'label' in linkRow.components[1].data
+          ? linkRow.components[1].data.label
+          : '',
+      ).toBe('2. [Notes]');
+    });
+
+    it('renders empty state cleanly when zero items match', () => {
+      const service = new AcademicService();
+      const mockResult = {
+        items: [],
+        total: 0,
+        page: 1,
+        pageSize: 5,
+        totalPages: 1,
+      };
+
+      const view = service.renderDashboardPage(mockResult, [], {
+        page: 1,
+      });
+
+      expect(view.embed.data.fields?.[0]?.name).toBe('No resources found');
+      expect(view.components.length).toBeLessThanOrEqual(5);
+    });
+  });
 });

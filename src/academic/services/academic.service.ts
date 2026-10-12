@@ -16,6 +16,8 @@ import {
   ResourceWithSubject,
   SearchResourcesFilter,
   Subject,
+  RESOURCE_CATEGORIES,
+  serializeDashboardCustomId,
 } from '../types.js';
 
 // The canonical Semester 1 subjects defined by product decisions
@@ -113,18 +115,23 @@ export class AcademicService {
 
   // --- UI Formatting Helpers ---
 
+  // --- UI Formatting Helpers ---
+
   /**
-   * Renders the /subjects catalog overview embed with a selection menu.
+   * Renders the /subjects catalog overview embed with a selection menu and Return to Dashboard option.
    */
-  renderSubjectsView(subjects: Subject[]): {
+  renderSubjectsView(
+    subjects: Subject[],
+    userId?: string,
+  ): {
     embed: EmbedBuilder;
-    components: ActionRowBuilder<StringSelectMenuBuilder>[];
+    components: (ActionRowBuilder<StringSelectMenuBuilder> | ActionRowBuilder<ButtonBuilder>)[];
   } {
     const embed = new EmbedBuilder()
       .setTitle('📚 Academic Resource Hub — Subjects')
       .setDescription(
         subjects.length > 0
-          ? 'Browse subjects for **Semester 1**. Select a subject below to view its available study resources.'
+          ? 'Browse Semester 1 subjects for BS IIT Jodhpur. Select a subject below to explore notes, lecture slides, assignments, and videos.'
           : 'No active subjects found in this server. Contact staff to seed initial subjects.',
       )
       .setColor(0x5865f2)
@@ -133,43 +140,269 @@ export class AcademicService {
     if (subjects.length > 0) {
       for (const sub of subjects) {
         embed.addFields({
-          name: `📌 ${sub.code}`,
+          name: `📌 ${sub.code} — ${sub.name}`,
           value: `Semester ${sub.semester}${sub.description ? ` • ${sub.description}` : ''}`,
           inline: true,
         });
       }
     }
 
-    const components: ActionRowBuilder<StringSelectMenuBuilder>[] = [];
+    const components: (
+      ActionRowBuilder<StringSelectMenuBuilder> | ActionRowBuilder<ButtonBuilder>
+    )[] = [];
     if (subjects.length > 0) {
+      // Row 1: Subject Selection Menu with user tag in customId
+      const selectMenuCustomId = serializeDashboardCustomId({
+        action: 'sub',
+        page: 1,
+        userId,
+      });
+
       const selectMenu = new StringSelectMenuBuilder()
-        .setCustomId('select_subject_resources')
+        .setCustomId(selectMenuCustomId)
         .setPlaceholder('Select a subject to view resources...')
         .addOptions(
           subjects.map((sub) =>
             new StringSelectMenuOptionBuilder()
-              .setLabel(sub.code)
-              .setDescription(`Semester ${sub.semester} study materials`)
+              .setLabel(`${sub.code} (${sub.name})`)
+              .setDescription(`Semester ${sub.semester} resources`)
               .setValue(sub.code),
           ),
         );
 
       components.push(new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(selectMenu));
+
+      // Row 2: Direct button to view All Resources
+      const allBtnCustomId = serializeDashboardCustomId({
+        action: 'reset',
+        page: 1,
+        userId,
+      });
+
+      const searchBtnCustomId = serializeDashboardCustomId({
+        action: 'search',
+        page: 1,
+        userId,
+      });
+
+      const btnRow = new ActionRowBuilder<ButtonBuilder>().addComponents(
+        new ButtonBuilder()
+          .setCustomId(allBtnCustomId)
+          .setLabel('📚 View All Resources')
+          .setStyle(ButtonStyle.Primary),
+        new ButtonBuilder()
+          .setCustomId(searchBtnCustomId)
+          .setLabel('🔍 Search')
+          .setStyle(ButtonStyle.Secondary),
+      );
+
+      components.push(btnRow);
     }
 
     return { embed, components };
   }
 
   /**
-   * Renders a page of resources with formatted cards and link buttons.
+   * Renders the comprehensive, interactive Resource Hub Dashboard.
+   * Constraints checked:
+   * - Max 4 ActionRows (Discord limit is 5)
+   * - Max 5 link buttons (Discord limit is 5 per row)
+   * - Short custom IDs (<= 100 chars)
+   */
+  renderDashboardPage(
+    result: PaginatedResult<ResourceWithSubject>,
+    subjects: Subject[],
+    state: {
+      subject?: string;
+      category?: string;
+      page: number;
+      userId?: string;
+      query?: string;
+    },
+  ): {
+    embed: EmbedBuilder;
+    components: (ActionRowBuilder<StringSelectMenuBuilder> | ActionRowBuilder<ButtonBuilder>)[];
+  } {
+    const embed = new EmbedBuilder()
+      .setTitle('📚 Academic Resource Hub')
+      .setColor(0x5865f2)
+      .setFooter({
+        text: `Page ${result.page} of ${result.totalPages} • Total: ${result.total} resource${result.total === 1 ? '' : 's'}`,
+      })
+      .setTimestamp();
+
+    const filterTags: string[] = [];
+    if (state.subject) filterTags.push(`Subject: **${state.subject}**`);
+    else filterTags.push('Subject: **All**');
+
+    if (state.category) filterTags.push(`Category: **${state.category}**`);
+    else filterTags.push('Category: **All**');
+
+    if (state.query) filterTags.push(`Query: "*${state.query}*"`);
+
+    embed.setDescription(`Active Filters: ${filterTags.join(' • ')}`);
+
+    if (result.items.length === 0) {
+      embed.addFields({
+        name: 'No resources found',
+        value:
+          'No active resources match your current selection. Try switching subject, choosing "All Categories", or searching with different keywords.',
+      });
+    } else {
+      for (let i = 0; i < result.items.length; i++) {
+        const res = result.items[i]!;
+        const desc = res.description
+          ? `\n${res.description.slice(0, 200)}${res.description.length > 200 ? '...' : ''}`
+          : '';
+        embed.addFields({
+          name: `${i + 1}. [${res.subjectCode}] ${res.title}`,
+          value: `📁 **${res.category}** • [🔗 Direct Link](${res.url})${desc}\n\`ID: ${res.id}\``,
+        });
+      }
+    }
+
+    const components: (
+      ActionRowBuilder<StringSelectMenuBuilder> | ActionRowBuilder<ButtonBuilder>
+    )[] = [];
+
+    // Row 1: Subject Select Menu (switch subject in-place)
+    if (subjects.length > 0) {
+      const selectMenuCustomId = serializeDashboardCustomId({
+        action: 'sub',
+        category: state.category,
+        page: 1,
+        userId: state.userId,
+      });
+
+      const options = [
+        new StringSelectMenuOptionBuilder()
+          .setLabel('All Subjects')
+          .setDescription('View resources across all subjects')
+          .setValue('ALL')
+          .setDefault(!state.subject),
+        ...subjects.map((s) =>
+          new StringSelectMenuOptionBuilder()
+            .setLabel(`${s.code} (${s.name})`)
+            .setDescription(`Semester ${s.semester} materials`)
+            .setValue(s.code)
+            .setDefault(state.subject?.toUpperCase() === s.code.toUpperCase()),
+        ),
+      ];
+
+      const selectMenu = new StringSelectMenuBuilder()
+        .setCustomId(selectMenuCustomId)
+        .setPlaceholder('Filter by subject...')
+        .addOptions(options);
+
+      components.push(new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(selectMenu));
+    }
+
+    // Row 2: Category Filter Buttons (All, Notes, Slides, Assignments, Videos)
+    const catRow = new ActionRowBuilder<ButtonBuilder>();
+    const currentCat = state.category?.toLowerCase();
+
+    for (const cat of RESOURCE_CATEGORIES) {
+      const isSelected = (!currentCat && cat === 'All') || currentCat === cat.toLowerCase();
+      const customId = serializeDashboardCustomId({
+        action: 'cat',
+        subject: state.subject,
+        category: cat === 'All' ? undefined : cat,
+        page: 1,
+        userId: state.userId,
+      });
+
+      catRow.addComponents(
+        new ButtonBuilder()
+          .setCustomId(customId)
+          .setLabel(cat)
+          .setStyle(isSelected ? ButtonStyle.Primary : ButtonStyle.Secondary),
+      );
+    }
+    components.push(catRow);
+
+    // Row 3: Link buttons for resources (up to 5 buttons in one row, descriptive labels)
+    if (result.items.length > 0) {
+      const linkRow = new ActionRowBuilder<ButtonBuilder>();
+      for (let i = 0; i < Math.min(5, result.items.length); i++) {
+        const res = result.items[i]!;
+        // Descriptive label: e.g. "1. [Slides]" or "2. [Notes]"
+        const label = `${i + 1}. [${res.category.slice(0, 15)}]`;
+        linkRow.addComponents(
+          new ButtonBuilder().setStyle(ButtonStyle.Link).setURL(res.url).setLabel(label),
+        );
+      }
+      components.push(linkRow);
+    }
+
+    // Row 4: Navigation controls (Previous, Next, Search, Reset / Back to Subjects)
+    const navRow = new ActionRowBuilder<ButtonBuilder>();
+
+    const prevCustomId = serializeDashboardCustomId({
+      action: 'nav',
+      subject: state.subject,
+      category: state.category,
+      page: Math.max(1, result.page - 1),
+      userId: state.userId,
+    });
+
+    const nextCustomId = serializeDashboardCustomId({
+      action: 'nav',
+      subject: state.subject,
+      category: state.category,
+      page: result.page + 1,
+      userId: state.userId,
+    });
+
+    const searchCustomId = serializeDashboardCustomId({
+      action: 'search',
+      subject: state.subject,
+      category: state.category,
+      page: 1,
+      userId: state.userId,
+    });
+
+    const subjectsViewCustomId = serializeDashboardCustomId({
+      action: 'view_subs',
+      page: 1,
+      userId: state.userId,
+    });
+
+    navRow.addComponents(
+      new ButtonBuilder()
+        .setCustomId(prevCustomId)
+        .setLabel('◀ Prev')
+        .setStyle(ButtonStyle.Secondary)
+        .setDisabled(result.page <= 1),
+      new ButtonBuilder()
+        .setCustomId(nextCustomId)
+        .setLabel('Next ▶')
+        .setStyle(ButtonStyle.Secondary)
+        .setDisabled(result.page >= result.totalPages),
+      new ButtonBuilder()
+        .setCustomId(searchCustomId)
+        .setLabel('🔍 Search')
+        .setStyle(ButtonStyle.Secondary),
+      new ButtonBuilder()
+        .setCustomId(subjectsViewCustomId)
+        .setLabel('📋 Subjects')
+        .setStyle(ButtonStyle.Secondary),
+    );
+
+    components.push(navRow);
+
+    return { embed, components };
+  }
+
+  /**
+   * Backwards-compatible wrapper for renderResourcesPage used by tests and existing commands.
    */
   renderResourcesPage(
     result: PaginatedResult<ResourceWithSubject>,
     title: string,
-    filterMeta?: { subject?: string; category?: string; query?: string },
+    filterMeta?: { subject?: string; category?: string; query?: string; userId?: string },
   ): {
     embed: EmbedBuilder;
-    components: ActionRowBuilder<ButtonBuilder>[];
+    components: (ActionRowBuilder<ButtonBuilder> | ActionRowBuilder<StringSelectMenuBuilder>)[];
   } {
     const embed = new EmbedBuilder()
       .setTitle(title)
@@ -214,14 +447,30 @@ export class AcademicService {
     if (result.totalPages > 1) {
       const navRow = new ActionRowBuilder<ButtonBuilder>();
 
+      const prevCustomId = serializeDashboardCustomId({
+        action: 'nav',
+        subject: filterMeta?.subject,
+        category: filterMeta?.category,
+        page: Math.max(1, result.page - 1),
+        userId: filterMeta?.userId,
+      });
+
+      const nextCustomId = serializeDashboardCustomId({
+        action: 'nav',
+        subject: filterMeta?.subject,
+        category: filterMeta?.category,
+        page: result.page + 1,
+        userId: filterMeta?.userId,
+      });
+
       navRow.addComponents(
         new ButtonBuilder()
-          .setCustomId(`page_prev:${result.page - 1}`)
+          .setCustomId(prevCustomId)
           .setLabel('◀ Previous')
           .setStyle(ButtonStyle.Secondary)
           .setDisabled(result.page <= 1),
         new ButtonBuilder()
-          .setCustomId(`page_next:${result.page + 1}`)
+          .setCustomId(nextCustomId)
           .setLabel('Next ▶')
           .setStyle(ButtonStyle.Secondary)
           .setDisabled(result.page >= result.totalPages),
@@ -230,7 +479,7 @@ export class AcademicService {
       components.push(navRow);
     }
 
-    // Direct link buttons for resources (up to 5 buttons in one ActionRow)
+    // Direct link buttons for resources (up to 5 buttons in one ActionRow) with descriptive labels
     const linkRow = new ActionRowBuilder<ButtonBuilder>();
     for (let i = 0; i < Math.min(5, result.items.length); i++) {
       const res = result.items[i]!;
@@ -238,7 +487,7 @@ export class AcademicService {
         new ButtonBuilder()
           .setStyle(ButtonStyle.Link)
           .setURL(res.url)
-          .setLabel(`${i + 1}. Open`),
+          .setLabel(`${i + 1}. [${res.category.slice(0, 15)}]`),
       );
     }
     if (linkRow.components.length > 0) {
