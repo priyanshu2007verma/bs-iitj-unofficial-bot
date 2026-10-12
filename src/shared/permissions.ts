@@ -8,13 +8,18 @@ import { logger } from './logger.js';
  * 2. The member has Administrator or ManageGuild permissions, OR
  * 3. The member possesses a configured staff role.
  */
-export function isAuthorizedStaff(interaction: ChatInputCommandInteraction): boolean {
+export function isAuthorizedStaff(
+  interaction:
+    | ChatInputCommandInteraction
+    | import('discord.js').ButtonInteraction
+    | import('discord.js').Interaction,
+): boolean {
   if (!interaction.guild || !interaction.member) {
     return false;
   }
 
   // Guild Owner check
-  if (interaction.guild.ownerId === interaction.user.id) {
+  if (interaction.guild.ownerId === interaction.user?.id) {
     return true;
   }
 
@@ -56,12 +61,23 @@ export function isAuthorizedStaff(interaction: ChatInputCommandInteraction): boo
 /**
  * Throws an explicit error or logs an unauthorized attempt.
  */
-export function checkStaffAuthorization(interaction: ChatInputCommandInteraction): void {
+export function checkStaffAuthorization(
+  interaction:
+    | ChatInputCommandInteraction
+    | import('discord.js').ButtonInteraction
+    | import('discord.js').Interaction,
+): void {
   if (!isAuthorizedStaff(interaction)) {
+    const commandName =
+      'commandName' in interaction
+        ? interaction.commandName
+        : 'customId' in interaction
+          ? (interaction as { customId: string }).customId
+          : 'unknown';
     logger.warn('Unauthorized staff command execution attempt', {
-      userId: interaction.user.id,
+      userId: interaction.user?.id,
       guildId: interaction.guildId ?? 'DM',
-      commandName: interaction.commandName,
+      commandName,
     });
     throw new Error(
       'You do not have permission to execute this staff command. Administrator or Manage Server permission required.',

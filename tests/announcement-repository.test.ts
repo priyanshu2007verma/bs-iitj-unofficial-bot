@@ -588,5 +588,160 @@ describe('AnnouncementRepository (Parameterized SQL & State Transitions)', () =>
         'worker-test-token',
       ]);
     });
+
+    it('transitions draft status conditionally only when status is draft', async () => {
+      const mockPool = {
+        query: vi.fn().mockResolvedValue({ rowCount: 1 }),
+      };
+
+      const repo = new AnnouncementRepository(mockPool as unknown as Pool);
+      const transitioned = await repo.transitionDraftStatus('guild-1', 'ann-draft-1', 'queued');
+
+      expect(transitioned).toBe(true);
+      expect(mockPool.query).toHaveBeenCalledTimes(1);
+      const [sql, params] = mockPool.query.mock.calls[0];
+      expect(sql).toContain("status = 'draft'");
+      expect(sql).toContain('guild_id = $4');
+      expect(params).toEqual(['queued', false, 'ann-draft-1', 'guild-1']);
+    });
+
+    it('returns false when transitioning draft if announcement is not in draft status', async () => {
+      const mockPool = {
+        query: vi.fn().mockResolvedValue({ rowCount: 0 }),
+      };
+
+      const repo = new AnnouncementRepository(mockPool as unknown as Pool);
+      const transitioned = await repo.transitionDraftStatus('guild-1', 'ann-queued-1', 'queued');
+
+      expect(transitioned).toBe(false);
+    });
+
+    it('resetAnnouncementForRetry atomically resets failed recipients and transitions status to queued', async () => {
+      const mockClient = {
+        query: vi
+          .fn()
+          .mockResolvedValueOnce({}) // BEGIN
+          .mockResolvedValueOnce({
+            rows: [
+              {
+                id: 'ann-retry-1',
+                guild_id: 'guild-1',
+                status: 'failed',
+                channel_status: 'failed',
+                channel_error: 'Timeout',
+              },
+            ],
+            rowCount: 1,
+          }) // SELECT FOR UPDATE
+          .mockResolvedValueOnce({ rowCount: 3 }) // UPDATE deliveries SET status = 'pending'
+          .mockResolvedValueOnce({ rowCount: 1 }) // UPDATE announcements SET status = 'queued'
+          .mockResolvedValueOnce({}), // COMMIT
+        release: vi.fn(),
+      };
+
+      const mockPool = {
+        connect: vi.fn().mockResolvedValue(mockClient),
+      };
+
+      const repo = new AnnouncementRepository(mockPool as unknown as Pool);
+      const result = await repo.resetAnnouncementForRetry('guild-1', 'ann-retry-1', true);
+
+      expect(result.resetRecipientsCount).toBe(3);
+      expect(result.channelReset).toBe(true);
+      expect(mockClient.query).toHaveBeenCalledWith('BEGIN');
+      expect(mockClient.query).toHaveBeenCalledWith('COMMIT');
+      expect(mockClient.release).toHaveBeenCalled();
+
+      // Verify row lock and guild scoping
+      const lockCall = mockClient.query.mock.calls[1];
+      expect(lockCall[0]).toContain('FOR UPDATE');
+      expect(lockCall[0]).toContain('guild_id = $1');
+
+      // Verify update call resets failed_count and scopes by guild
+      const updateCall = mockClient.query.mock.calls[3];
+      expect(updateCall[0]).toContain("status = 'queued'");
+      expect(updateCall[0]).toContain('failed_count = 0');
+      expect(updateCall[0]).toContain('guild_id = $4');
+    });
+
+    it('resetAnnouncementForRetry throws error and rolls back when announcement is in processing status', async () => {
+      const mockClient = {
+        query: vi
+          .fn()
+          .mockResolvedValueOnce({}) // BEGIN
+          .mockResolvedValueOnce({
+            rows: [
+              {
+                id: 'ann-processing-1',
+                guild_id: 'guild-1',
+                status: 'processing',
+                channel_status: 'delivered',
+              },
+            ],
+            rowCount: 1,
+          }) // SELECT FOR UPDATE
+          .mockResolvedValueOnce({}), // ROLLBACK
+        release: vi.fn(),
+      };
+
+      const mockPool = {
+        connect: vi.fn().mockResolvedValue(mockClient),
+      };
+
+      const repo = new AnnouncementRepository(mockPool as unknown as Pool);
+      await expect(
+        repo.resetAnnouncementForRetry('guild-1', 'ann-processing-1', true),
+      ).rejects.toThrow('Cannot retry announcement while active dispatch is in progress');
+
+      expect(mockClient.query).toHaveBeenCalledWith('BEGIN');
+      expect(mockClient.query).toHaveBeenCalledWith('ROLLBACK');
+      expect(mockClient.release).toHaveBeenCalled();
+    });
+
+    it('transitionDraftStatus rejects invalid transition status at runtime', async () => {
+      const mockPool = {
+        query: vi.fn(),
+      };
+
+      const repo = new AnnouncementRepository(mockPool as unknown as Pool);
+      await expect(
+        repo.transitionDraftStatus('guild-1', 'ann-draft-1', 'processing' as unknown as 'queued'),
+      ).rejects.toThrow("Invalid draft status transition: cannot transition draft to 'processing'");
+    });
+
+    it('resetAnnouncementForRetry throws error and rolls back when no failed recipients or channel exist', async () => {
+      const mockClient = {
+        query: vi
+          .fn()
+          .mockResolvedValueOnce({}) // BEGIN
+          .mockResolvedValueOnce({
+            rows: [
+              {
+                id: 'ann-clean-1',
+                guild_id: 'guild-1',
+                status: 'completed',
+                channel_status: 'delivered', // Not failed
+              },
+            ],
+            rowCount: 1,
+          }) // SELECT FOR UPDATE
+          .mockResolvedValueOnce({ rowCount: 0 }) // UPDATE deliveries (0 failed)
+          .mockResolvedValueOnce({}), // ROLLBACK
+        release: vi.fn(),
+      };
+
+      const mockPool = {
+        connect: vi.fn().mockResolvedValue(mockClient),
+      };
+
+      const repo = new AnnouncementRepository(mockPool as unknown as Pool);
+      await expect(repo.resetAnnouncementForRetry('guild-1', 'ann-clean-1', true)).rejects.toThrow(
+        'No eligible failed recipients or failed channel publications to retry',
+      );
+
+      expect(mockClient.query).toHaveBeenCalledWith('BEGIN');
+      expect(mockClient.query).toHaveBeenCalledWith('ROLLBACK');
+      expect(mockClient.release).toHaveBeenCalled();
+    });
   });
 });

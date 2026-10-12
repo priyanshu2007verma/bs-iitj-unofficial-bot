@@ -382,6 +382,151 @@ export function registerInteractionCreateEvent(client: Client): void {
           return;
         }
 
+        // Announcement Confirmation & Cancellation Actions
+        if (
+          interaction.customId.startsWith('ann_confirm:') ||
+          interaction.customId.startsWith('ann_cancel:')
+        ) {
+          const parts = interaction.customId.split(':');
+          const action = parts[0]; // 'ann_confirm' or 'ann_cancel'
+          const announcementId = parts[1];
+          const creatorStaffId = parts[2];
+
+          if (!interaction.guildId || !announcementId) {
+            await interaction.reply({
+              content: '❌ Invalid announcement interaction context.',
+              flags: MessageFlags.Ephemeral,
+            });
+            return;
+          }
+
+          // 1. Enforce creator matching: only the staff member who prepared the draft can confirm/cancel
+          if (!creatorStaffId || creatorStaffId !== interaction.user.id) {
+            await interaction.reply({
+              content:
+                '❌ You cannot confirm or cancel this announcement. Only the staff member who composed this draft can submit it.',
+              flags: MessageFlags.Ephemeral,
+            });
+            return;
+          }
+
+          // 2. Centralized staff authorization check for current interaction
+          const { checkStaffAuthorization } = await import('../shared/permissions.js');
+          checkStaffAuthorization(
+            interaction as unknown as import('discord.js').ChatInputCommandInteraction,
+          );
+
+          // Acknowledge update immediately
+          await interaction.deferUpdate();
+
+          const { getPool } = await import('../database/pool.js');
+          const { AnnouncementRepository } =
+            await import('../announcements/repositories/announcement.repository.js');
+          const pool = getPool();
+          const repo = new AnnouncementRepository(pool);
+
+          // 3. Guild-scoped lookup and creator verification from database
+          const announcement = await repo.getById(interaction.guildId, announcementId);
+          if (!announcement) {
+            await interaction.editReply({
+              content: `❌ Announcement with ID \`${announcementId}\` was not found in this server.`,
+              components: [],
+            });
+            return;
+          }
+
+          // Defense-in-depth: Enforce that database record creator matches interaction caller
+          if (announcement.creatorId !== interaction.user.id) {
+            await interaction.editReply({
+              content:
+                '❌ You cannot confirm or cancel this announcement. Only the staff member who composed this draft can submit it.',
+              components: [],
+            });
+            return;
+          }
+
+          if (announcement.status !== 'draft') {
+            await interaction.editReply({
+              content: `⚠️ This announcement is no longer a draft (current status: \`${announcement.status}\`). Action ignored.`,
+              components: [],
+            });
+            return;
+          }
+
+          if (action === 'ann_confirm') {
+            // Conditionally and atomically transition status from draft -> queued in SQL
+            const updated = await repo.transitionDraftStatus(
+              interaction.guildId,
+              announcement.id,
+              'queued',
+            );
+            if (!updated) {
+              await interaction.editReply({
+                content:
+                  '⚠️ This announcement is no longer a draft or was already updated by another interaction. Action ignored.',
+                components: [],
+              });
+              return;
+            }
+
+            const { EmbedBuilder } = await import('discord.js');
+            const confirmedEmbed = new EmbedBuilder()
+              .setTitle('📢 Announcement Queued for Broadcast')
+              .setColor(0x2ecc71)
+              .setDescription(
+                `Announcement **${announcement.title}** has been confirmed and placed in the broadcast queue.\nThe background dispatcher will deliver it to <#${announcement.targetChannelId}>${
+                  announcement.dmBroadcast ? ' and eligible member DMs' : ''
+                }.`,
+              )
+              .addFields(
+                { name: 'Announcement ID', value: `\`${announcement.id}\``, inline: true },
+                { name: 'Status', value: '📥 `queued`', inline: true },
+              )
+              .setFooter({ text: `Confirmed by ${interaction.user.tag}` })
+              .setTimestamp();
+
+            await interaction.editReply({
+              embeds: [confirmedEmbed],
+              components: [],
+            });
+            return;
+          }
+
+          if (action === 'ann_cancel') {
+            // Conditionally and atomically transition status from draft -> cancelled in SQL
+            const updated = await repo.transitionDraftStatus(
+              interaction.guildId,
+              announcement.id,
+              'cancelled',
+            );
+            if (!updated) {
+              await interaction.editReply({
+                content:
+                  '⚠️ This announcement is no longer a draft or was already updated by another interaction. Action ignored.',
+                components: [],
+              });
+              return;
+            }
+
+            const { EmbedBuilder } = await import('discord.js');
+            const cancelledEmbed = new EmbedBuilder()
+              .setTitle('🚫 Announcement Draft Cancelled')
+              .setColor(0xed4245)
+              .setDescription(
+                `Draft **${announcement.title}** has been discarded. No messages will be sent.`,
+              )
+              .addFields({ name: 'Draft ID', value: `\`${announcement.id}\``, inline: true })
+              .setFooter({ text: `Cancelled by ${interaction.user.tag}` })
+              .setTimestamp();
+
+            await interaction.editReply({
+              embeds: [cancelledEmbed],
+              components: [],
+            });
+            return;
+          }
+        }
+
         // Backward compatibility for old page_ buttons
         if (interaction.customId.startsWith('page_')) {
           await interaction.reply({

@@ -207,6 +207,36 @@ export class AnnouncementRepository {
   }
 
   /**
+   * Transitions an announcement from 'draft' to either 'queued' or 'cancelled'.
+   * Strictly conditioned on status = 'draft' and scoped to the guild.
+   * Guarantees that duplicate or stale button clicks cannot queue or cancel twice.
+   */
+  async transitionDraftStatus(
+    guildId: string,
+    announcementId: string,
+    newStatus: 'queued' | 'cancelled',
+  ): Promise<boolean> {
+    if (newStatus !== 'queued' && newStatus !== 'cancelled') {
+      throw new Error(`Invalid draft status transition: cannot transition draft to '${newStatus}'`);
+    }
+
+    const isTerminal = newStatus === 'cancelled';
+    const query = `
+      UPDATE announcements
+      SET status = $1,
+          locked_by = CASE WHEN $2 = TRUE THEN NULL ELSE locked_by END,
+          locked_at = CASE WHEN $2 = TRUE THEN NULL ELSE locked_at END,
+          lease_expires_at = CASE WHEN $2 = TRUE THEN NULL ELSE lease_expires_at END,
+          updated_at = NOW()
+      WHERE id = $3 
+        AND guild_id = $4 
+        AND status = 'draft';
+    `;
+    const res = await this.pool.query(query, [newStatus, isTerminal, announcementId, guildId]);
+    return (res.rowCount ?? 0) > 0;
+  }
+
+  /**
    * Updates the public channel announcement publication outcome.
    * Optionally fenced by ownerToken.
    */
@@ -602,6 +632,95 @@ export class AnnouncementRepository {
 
     const res = await this.pool.query(query, params);
     return res.rowCount ?? 0;
+  }
+
+  /**
+   * Safely and atomically prepares an announcement for retry in a single database transaction:
+   * 1. Verifies that the announcement is NOT actively processing and belongs to the guild.
+   * 2. Resets eligible 'failed' recipient deliveries to 'pending' (if any exist).
+   * 3. Resets 'failed' channel publication to 'pending' if retryChannel is true.
+   * 4. Transitions announcement status to 'queued' and clears lease fields.
+   * Returns the count of reset recipient deliveries, or throws an error if the announcement is actively processing or invalid.
+   */
+  async resetAnnouncementForRetry(
+    guildId: string,
+    announcementId: string,
+    retryChannel: boolean = true,
+  ): Promise<{ resetRecipientsCount: number; channelReset: boolean }> {
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+
+      // 1. Lock the parent announcement row FOR UPDATE to prevent race with dispatcher
+      const selectRes = await client.query<RawAnnouncementRow>(
+        `
+        SELECT *
+        FROM announcements
+        WHERE guild_id = $1 AND id = $2
+        FOR UPDATE;
+        `,
+        [guildId, announcementId],
+      );
+
+      const announcement = selectRes.rows[0];
+      if (!announcement) {
+        throw new Error('Announcement not found');
+      }
+
+      if (announcement.status === 'processing') {
+        throw new Error('Cannot retry announcement while active dispatch is in progress');
+      }
+
+      // 2. Reset failed recipient records
+      const resetDeliveriesRes = await client.query(
+        `
+        UPDATE announcement_deliveries
+        SET status = 'pending', updated_at = NOW()
+        WHERE announcement_id = $1 AND status = 'failed';
+        `,
+        [announcementId],
+      );
+      const resetRecipientsCount = resetDeliveriesRes.rowCount ?? 0;
+
+      // 3. Reset failed channel publication if requested
+      let channelReset = false;
+      if (retryChannel && announcement.channel_status === 'failed') {
+        channelReset = true;
+      }
+
+      // 4. Verify eligibility within transaction under row lock
+      if (resetRecipientsCount === 0 && !channelReset) {
+        throw new Error('No eligible failed recipients or failed channel publications to retry');
+      }
+
+      const newChannelStatus = channelReset ? 'pending' : announcement.channel_status;
+      const newChannelError = channelReset ? null : announcement.channel_error;
+
+      // 5. Update parent announcement row to queued
+      await client.query(
+        `
+        UPDATE announcements
+        SET status = 'queued',
+            channel_status = $1,
+            channel_error = $2,
+            failed_count = 0,
+            locked_by = NULL,
+            locked_at = NULL,
+            lease_expires_at = NULL,
+            updated_at = NOW()
+        WHERE id = $3 AND guild_id = $4;
+        `,
+        [newChannelStatus, newChannelError, announcementId, guildId],
+      );
+
+      await client.query('COMMIT');
+      return { resetRecipientsCount, channelReset };
+    } catch (err) {
+      await client.query('ROLLBACK');
+      throw err;
+    } finally {
+      client.release();
+    }
   }
 
   /**

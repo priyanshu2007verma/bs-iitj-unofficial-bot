@@ -16,6 +16,9 @@ import { testsCommand, testsDefinition } from './tests.js';
 import { scheduleCommand, scheduleDefinition } from './schedule.js';
 import { remindersCommand, remindersDefinition } from './reminders.js';
 import { reminderTestCommand, reminderTestDefinition } from './reminder-test.js';
+import { announcementCreateCommand, announcementCreateDefinition } from './announcement-create.js';
+import { announcementStatusCommand, announcementStatusDefinition } from './announcement-status.js';
+import { announcementRetryCommand, announcementRetryDefinition } from './announcement-retry.js';
 
 export * from './types.js';
 export * from './ping.js';
@@ -35,6 +38,9 @@ export * from './tests.js';
 export * from './schedule.js';
 export * from './reminders.js';
 export * from './reminder-test.js';
+export * from './announcement-create.js';
+export * from './announcement-status.js';
+export * from './announcement-retry.js';
 
 import type { Config } from '../config/index.js';
 
@@ -66,6 +72,9 @@ export const commands: Command[] = [
   scheduleCommand,
   remindersCommand,
   reminderTestCommand,
+  announcementCreateCommand,
+  announcementStatusCommand,
+  announcementRetryCommand,
 ];
 
 export const baseCommandDefinitions: CommandDefinition[] = [
@@ -85,6 +94,9 @@ export const baseCommandDefinitions: CommandDefinition[] = [
   testsDefinition,
   scheduleDefinition,
   remindersDefinition,
+  announcementCreateDefinition,
+  announcementStatusDefinition,
+  announcementRetryDefinition,
 ];
 
 export function getCommandDefinitions(config?: Config): CommandDefinition[] {

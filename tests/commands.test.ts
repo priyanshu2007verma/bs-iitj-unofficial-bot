@@ -35,7 +35,10 @@ describe('Slash Commands', () => {
       expect(commandMap.has('tests')).toBe(true);
       expect(commandMap.has('schedule')).toBe(true);
       expect(commandMap.has('reminders')).toBe(true);
-      expect(commandDefinitions).toHaveLength(16);
+      expect(commandMap.has('announcement-create')).toBe(true);
+      expect(commandMap.has('announcement-status')).toBe(true);
+      expect(commandMap.has('announcement-retry')).toBe(true);
+      expect(commandDefinitions).toHaveLength(19);
       expect(commandDefinitions.map((c) => c.name)).toEqual([
         'ping',
         'help',
@@ -53,6 +56,9 @@ describe('Slash Commands', () => {
         'tests',
         'schedule',
         'reminders',
+        'announcement-create',
+        'announcement-status',
+        'announcement-retry',
       ]);
     });
   });
