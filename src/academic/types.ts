@@ -104,7 +104,17 @@ export interface PaginatedResult<T> {
  * State representation for the interactive Resource Hub dashboard.
  */
 export interface ResourceDashboardState {
-  action: 'nav' | 'sub' | 'cat' | 'search' | 'reset' | 'view_subs';
+  action:
+    | 'nav'
+    | 'sub'
+    | 'cat'
+    | 'search'
+    | 'reset'
+    | 'view_subs'
+    | 'panel_sub'
+    | 'panel_all'
+    | 'panel_search'
+    | 'home';
   subject?: string;
   category?: string;
   page: number;
@@ -155,7 +165,18 @@ export function parseDashboardCustomId(customId: string): ResourceDashboardState
   }
 
   const [, actionStr, subjStr, catStr, pageStr, userIdStr] = parts;
-  const validActions = ['nav', 'sub', 'cat', 'search', 'reset', 'view_subs'] as const;
+  const validActions = [
+    'nav',
+    'sub',
+    'cat',
+    'search',
+    'reset',
+    'view_subs',
+    'panel_sub',
+    'panel_all',
+    'panel_search',
+    'home',
+  ] as const;
   if (!validActions.includes(actionStr as (typeof validActions)[number])) {
     return null;
   }

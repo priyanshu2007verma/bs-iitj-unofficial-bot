@@ -194,8 +194,12 @@ export function registerInteractionCreateEvent(client: Client): void {
             return;
           }
 
-          // Acknowledge update to modify the message that opened the modal
-          await interaction.deferUpdate();
+          // Acknowledge: if opened from ephemeral session or dashboard message, deferReply/deferUpdate accordingly
+          try {
+            await interaction.deferUpdate();
+          } catch {
+            await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+          }
 
           const academicService = new AcademicService();
           const [result, subjects] = await Promise.all([
@@ -214,7 +218,7 @@ export function registerInteractionCreateEvent(client: Client): void {
             subject: subjFilter,
             category: catFilter,
             page: 1,
-            userId: ownerId,
+            userId: ownerId ?? interaction.user.id,
             query: query.length > 0 ? query : undefined,
           });
 
@@ -256,6 +260,52 @@ export function registerInteractionCreateEvent(client: Client): void {
 
           const academicService = new AcademicService();
 
+          // Permanent Panel Entry Actions (launches private ephemeral session without touching permanent shared message)
+          if (state.action === 'panel_search') {
+            const modal = new ModalBuilder()
+              .setCustomId(`rhub_modal_search:_:${state.category ?? '_'}:${interaction.user.id}`)
+              .setTitle('Search Academic Resources');
+
+            const queryInput = new TextInputBuilder()
+              .setCustomId('search_query')
+              .setLabel('Keywords (Title or Description)')
+              .setPlaceholder('e.g. Linear Algebra, Lecture 3, Quiz, Midterm')
+              .setStyle(TextInputStyle.Short)
+              .setMaxLength(100)
+              .setRequired(true);
+
+            modal.addComponents(new ActionRowBuilder<TextInputBuilder>().addComponents(queryInput));
+            await interaction.showModal(modal);
+            return;
+          }
+
+          if (state.action === 'panel_sub' || state.action === 'panel_all') {
+            await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+
+            const targetSub = state.action === 'panel_all' ? undefined : state.subject;
+            const [result, subjects] = await Promise.all([
+              academicService.searchResources({
+                guildId: interaction.guildId,
+                subjectCode: targetSub,
+                page: 1,
+                limit: 5,
+              }),
+              academicService.listSubjects(interaction.guildId, 1),
+            ]);
+
+            const view = academicService.renderDashboardPage(result, subjects, {
+              subject: targetSub,
+              page: 1,
+              userId: interaction.user.id,
+            });
+
+            await interaction.editReply({
+              embeds: [view.embed],
+              components: view.components,
+            });
+            return;
+          }
+
           // Action: search -> show modal (cannot defer before showModal!)
           if (state.action === 'search') {
             const modal = new ModalBuilder()
@@ -274,6 +324,17 @@ export function registerInteractionCreateEvent(client: Client): void {
 
             modal.addComponents(new ActionRowBuilder<TextInputBuilder>().addComponents(queryInput));
             await interaction.showModal(modal);
+            return;
+          }
+
+          // Action: home -> return to student's private home view (renderPermanentHomePanel rendered privately)
+          if (state.action === 'home') {
+            await interaction.deferUpdate();
+            const view = academicService.renderPermanentHomePanel();
+            await interaction.editReply({
+              embeds: [view.embed],
+              components: view.components,
+            });
             return;
           }
 

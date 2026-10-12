@@ -6,6 +6,7 @@ import { resourcesCommand, resourcesDefinition } from './resources.js';
 import { searchCommand, searchDefinition } from './search.js';
 import { resourceAddCommand, resourceAddDefinition } from './resource-add.js';
 import { resourceRemoveCommand, resourceRemoveDefinition } from './resource-remove.js';
+import { resourcePanelSetupCommand, resourcePanelSetupDefinition } from './resource-panel-setup.js';
 import { classAddCommand, classAddDefinition } from './class-add.js';
 import { testAddCommand, testAddDefinition } from './test-add.js';
 import { scheduleRemoveCommand, scheduleRemoveDefinition } from './schedule-remove.js';
@@ -24,6 +25,7 @@ export * from './resources.js';
 export * from './search.js';
 export * from './resource-add.js';
 export * from './resource-remove.js';
+export * from './resource-panel-setup.js';
 export * from './class-add.js';
 export * from './test-add.js';
 export * from './schedule-remove.js';
@@ -54,6 +56,7 @@ export const commands: Command[] = [
   searchCommand,
   resourceAddCommand,
   resourceRemoveCommand,
+  resourcePanelSetupCommand,
   classAddCommand,
   testAddCommand,
   scheduleRemoveCommand,
@@ -73,6 +76,7 @@ export const baseCommandDefinitions: CommandDefinition[] = [
   searchDefinition,
   resourceAddDefinition,
   resourceRemoveDefinition,
+  resourcePanelSetupDefinition,
   classAddDefinition,
   testAddDefinition,
   scheduleRemoveDefinition,

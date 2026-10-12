@@ -115,7 +115,74 @@ export class AcademicService {
 
   // --- UI Formatting Helpers ---
 
-  // --- UI Formatting Helpers ---
+  /**
+   * Renders the permanent, channel-pinned Resource Hub Home Panel.
+   * This message is static and shared; clicking components launches private student sessions.
+   * Row 1: Subject buttons (BDA, LANA, ATA, FSP)
+   * Row 2: Browse All & Search buttons
+   */
+  renderPermanentHomePanel(): {
+    embed: EmbedBuilder;
+    components: ActionRowBuilder<ButtonBuilder>[];
+  } {
+    const embed = new EmbedBuilder()
+      .setTitle('📚 BS IIT Jodhpur — Academic Resource Hub')
+      .setDescription(
+        'Welcome to the official study materials hub for **Semester 1** (BS in Data Science & Applications).\n\n' +
+          'Access lecture slides, textbook notes, practice sets, past quizzes, and reference videos curated for your courses.\n\n' +
+          '📌 **Quick Actions:** Click any subject below, browse all resources, or search by keyword to open your interactive browser.',
+      )
+      .setColor(0x5865f2)
+      .addFields(
+        { name: '📊 BDA', value: 'Big Data Analytics', inline: true },
+        { name: '📐 LANA', value: 'Linear Algebra', inline: true },
+        { name: '💻 ATA', value: 'Algorithms & Tools for AI', inline: true },
+        { name: '⚡ FSP', value: 'Foundational Systems & Programming', inline: true },
+      )
+      .setFooter({ text: 'BS IIT Jodhpur • Academic Resource Catalog' })
+      .setTimestamp();
+
+    // Row 1: Subject buttons (unlocked, userId = '_')
+    const subjRow = new ActionRowBuilder<ButtonBuilder>();
+    for (const sub of SEMESTER_1_INITIAL_SUBJECTS) {
+      subjRow.addComponents(
+        new ButtonBuilder()
+          .setCustomId(
+            serializeDashboardCustomId({
+              action: 'panel_sub',
+              subject: sub.code,
+              page: 1,
+            }),
+          )
+          .setLabel(sub.code)
+          .setStyle(ButtonStyle.Primary),
+      );
+    }
+
+    // Row 2: Browse All & Search actions (unlocked, userId = '_')
+    const actionRow = new ActionRowBuilder<ButtonBuilder>().addComponents(
+      new ButtonBuilder()
+        .setCustomId(
+          serializeDashboardCustomId({
+            action: 'panel_all',
+            page: 1,
+          }),
+        )
+        .setLabel('📚 Browse All Resources')
+        .setStyle(ButtonStyle.Success),
+      new ButtonBuilder()
+        .setCustomId(
+          serializeDashboardCustomId({
+            action: 'panel_search',
+            page: 1,
+          }),
+        )
+        .setLabel('🔍 Search Catalog')
+        .setStyle(ButtonStyle.Secondary),
+    );
+
+    return { embed, components: [subjRow, actionRow] };
+  }
 
   /**
    * Renders the /subjects catalog overview embed with a selection menu and Return to Dashboard option.
@@ -185,6 +252,12 @@ export class AcademicService {
         userId,
       });
 
+      const homeBtnCustomId = serializeDashboardCustomId({
+        action: 'home',
+        page: 1,
+        userId,
+      });
+
       const btnRow = new ActionRowBuilder<ButtonBuilder>().addComponents(
         new ButtonBuilder()
           .setCustomId(allBtnCustomId)
@@ -193,6 +266,10 @@ export class AcademicService {
         new ButtonBuilder()
           .setCustomId(searchBtnCustomId)
           .setLabel('🔍 Search')
+          .setStyle(ButtonStyle.Secondary),
+        new ButtonBuilder()
+          .setCustomId(homeBtnCustomId)
+          .setLabel('🏠 Home')
           .setStyle(ButtonStyle.Secondary),
       );
 
@@ -367,6 +444,12 @@ export class AcademicService {
       userId: state.userId,
     });
 
+    const homeCustomId = serializeDashboardCustomId({
+      action: 'home',
+      page: 1,
+      userId: state.userId,
+    });
+
     navRow.addComponents(
       new ButtonBuilder()
         .setCustomId(prevCustomId)
@@ -385,6 +468,10 @@ export class AcademicService {
       new ButtonBuilder()
         .setCustomId(subjectsViewCustomId)
         .setLabel('📋 Subjects')
+        .setStyle(ButtonStyle.Secondary),
+      new ButtonBuilder()
+        .setCustomId(homeCustomId)
+        .setLabel('🏠 Home')
         .setStyle(ButtonStyle.Secondary),
     );
 

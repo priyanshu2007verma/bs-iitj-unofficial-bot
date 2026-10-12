@@ -30,11 +30,12 @@ describe('Slash Commands', () => {
       expect(commandMap.has('test-add')).toBe(true);
       expect(commandMap.has('schedule-remove')).toBe(true);
       expect(commandMap.has('schedule-status')).toBe(true);
+      expect(commandMap.has('resource-panel-setup')).toBe(true);
       expect(commandMap.has('classes')).toBe(true);
       expect(commandMap.has('tests')).toBe(true);
       expect(commandMap.has('schedule')).toBe(true);
       expect(commandMap.has('reminders')).toBe(true);
-      expect(commandDefinitions).toHaveLength(15);
+      expect(commandDefinitions).toHaveLength(16);
       expect(commandDefinitions.map((c) => c.name)).toEqual([
         'ping',
         'help',
@@ -43,6 +44,7 @@ describe('Slash Commands', () => {
         'search',
         'resource-add',
         'resource-remove',
+        'resource-panel-setup',
         'class-add',
         'test-add',
         'schedule-remove',

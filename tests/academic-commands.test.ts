@@ -46,6 +46,7 @@ describe('Academic Slash Command Handlers', () => {
       options: {
         getString: vi.fn((key: string) => (options[key] as string) ?? null),
         getInteger: vi.fn((key: string) => (options[key] as number) ?? null),
+        getChannel: vi.fn((key: string) => (options[key] as unknown) ?? null),
       },
       reply: replyMock,
       deferReply: deferReplyMock,
@@ -497,6 +498,171 @@ describe('Academic Slash Command Handlers', () => {
 
       expect(view.embed.data.fields?.[0]?.name).toBe('No resources found');
       expect(view.components.length).toBeLessThanOrEqual(5);
+    });
+
+    it('renders the permanent home panel with subject buttons and browse/search actions', () => {
+      const service = new AcademicService();
+      const panel = service.renderPermanentHomePanel();
+
+      expect(panel.embed.data.title).toContain('Academic Resource Hub');
+      expect(panel.components).toHaveLength(2);
+
+      // Row 1: BDA, LANA, ATA, FSP buttons
+      const subjRow = panel.components[0] as ActionRowBuilder<ButtonBuilder>;
+      expect(subjRow.components).toHaveLength(4);
+      expect((subjRow.components[0]?.data as { label?: string }).label).toBe('BDA');
+      expect((subjRow.components[1]?.data as { label?: string }).label).toBe('LANA');
+      expect((subjRow.components[2]?.data as { label?: string }).label).toBe('ATA');
+      expect((subjRow.components[3]?.data as { label?: string }).label).toBe('FSP');
+
+      // Row 2: Browse All & Search actions
+      const actionRow = panel.components[1] as ActionRowBuilder<ButtonBuilder>;
+      expect(actionRow.components).toHaveLength(2);
+      expect((actionRow.components[0]?.data as { label?: string }).label).toBe(
+        '📚 Browse All Resources',
+      );
+      expect((actionRow.components[1]?.data as { label?: string }).label).toBe('🔍 Search Catalog');
+    });
+  });
+
+  describe('/resource-panel-setup command', () => {
+    it('rejects execution by non-staff users', async () => {
+      const { handleResourcePanelSetup } = await import('../src/commands/resource-panel-setup.js');
+      const interaction = createMockInteraction({}, false);
+
+      await expect(handleResourcePanelSetup(interaction)).rejects.toThrow(/permission/i);
+    });
+
+    it('defers reply promptly and posts/pins panel message idempotently', async () => {
+      const { handleResourcePanelSetup } = await import('../src/commands/resource-panel-setup.js');
+      const { GuildConfigRepository } =
+        await import('../src/database/repositories/guild-config.repository.js');
+
+      vi.spyOn(GuildConfigRepository.prototype, 'getGuildConfig').mockResolvedValueOnce({
+        guildId: sampleGuildId,
+        announcementsChannelId: null,
+        resourcesChannelId: 'channel-res-123',
+        classesChannelId: null,
+        testsChannelId: null,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      });
+      vi.spyOn(GuildConfigRepository.prototype, 'upsertGuildConfig').mockResolvedValueOnce({
+        guildId: sampleGuildId,
+        announcementsChannelId: null,
+        resourcesChannelId: 'channel-res-123',
+        classesChannelId: null,
+        testsChannelId: null,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      });
+
+      const pinMock = vi.fn().mockResolvedValue(undefined);
+      const fakeCreatedMsg = {
+        id: 'msg-panel-1',
+        url: 'https://discord.com/channels/123/456/msg-panel-1',
+        pinned: true,
+        pin: pinMock,
+      };
+
+      const sendMock = vi.fn().mockResolvedValue(fakeCreatedMsg);
+      const permissionsMock = {
+        has: vi.fn((_perm: bigint) => true),
+      };
+
+      const mockTextChannel = {
+        id: 'channel-res-123',
+        type: 0, // GuildText
+        permissionsFor: vi.fn().mockReturnValue(permissionsMock),
+        messages: {
+          fetchPinned: vi.fn().mockResolvedValue(new Map()),
+          fetch: vi.fn().mockResolvedValue(new Map()),
+        },
+        send: sendMock,
+      };
+
+      const interaction = createMockInteraction();
+      const mockGuild = interaction.guild as unknown as Record<string, unknown>;
+      mockGuild.channels = {
+        fetch: vi.fn().mockResolvedValue(mockTextChannel),
+      };
+      mockGuild.members = {
+        me: { id: 'bot-id-123' },
+      };
+
+      await handleResourcePanelSetup(interaction);
+
+      expect(interaction.deferReply).toHaveBeenCalledWith(
+        expect.objectContaining({ flags: MessageFlags.Ephemeral }),
+      );
+      expect(sendMock).toHaveBeenCalledTimes(1);
+      expect(pinMock).toHaveBeenCalledTimes(1);
+      expect(interaction.editReply).toHaveBeenCalledWith(
+        expect.objectContaining({
+          embeds: expect.any(Array),
+        }),
+      );
+    });
+
+    it('updates existing discovered panel message rather than sending a new message', async () => {
+      const { handleResourcePanelSetup } = await import('../src/commands/resource-panel-setup.js');
+      const { GuildConfigRepository } =
+        await import('../src/database/repositories/guild-config.repository.js');
+
+      vi.spyOn(GuildConfigRepository.prototype, 'getGuildConfig').mockResolvedValueOnce({
+        guildId: sampleGuildId,
+        announcementsChannelId: null,
+        resourcesChannelId: 'channel-res-123',
+        classesChannelId: null,
+        testsChannelId: null,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      });
+
+      const existingMsg = {
+        id: 'existing-panel-id',
+        url: 'https://discord.com/channels/123/456/existing-panel-id',
+        pinned: true,
+        author: { id: 'bot-id-123' },
+        embeds: [{ title: '📚 BS IIT Jodhpur — Academic Resource Hub' }],
+        edit: vi.fn().mockResolvedValue(undefined),
+      };
+
+      const pinnedMap = new Map([['existing-panel-id', existingMsg]]);
+      const sendMock = vi.fn();
+      const permissionsMock = {
+        has: vi.fn((_perm: bigint) => true),
+      };
+
+      const mockTextChannel = {
+        id: 'channel-res-123',
+        type: 0,
+        permissionsFor: vi.fn().mockReturnValue(permissionsMock),
+        messages: {
+          fetchPinned: vi.fn().mockResolvedValue(pinnedMap),
+          fetch: vi.fn().mockResolvedValue(new Map()),
+        },
+        send: sendMock,
+      };
+
+      const interaction = createMockInteraction();
+      const mockGuild = interaction.guild as unknown as Record<string, unknown>;
+      mockGuild.channels = {
+        fetch: vi.fn().mockResolvedValue(mockTextChannel),
+      };
+      mockGuild.members = {
+        me: { id: 'bot-id-123' },
+      };
+
+      await handleResourcePanelSetup(interaction);
+
+      expect(existingMsg.edit).toHaveBeenCalledTimes(1);
+      expect(sendMock).not.toHaveBeenCalled();
+      expect(interaction.editReply).toHaveBeenCalledWith(
+        expect.objectContaining({
+          embeds: expect.any(Array),
+        }),
+      );
     });
   });
 });

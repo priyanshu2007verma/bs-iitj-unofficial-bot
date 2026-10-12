@@ -149,10 +149,25 @@ describe('Academic Domain Validation (Zod Schemas)', () => {
       });
     });
 
+    it('validates and parses newly supported Phase 5B actions (panel_sub, panel_all, panel_search, home)', () => {
+      const actions = ['panel_sub', 'panel_all', 'panel_search', 'home'] as const;
+      for (const act of actions) {
+        const id = serializeDashboardCustomId({
+          action: act,
+          subject: act === 'panel_sub' ? 'BDA' : undefined,
+          page: 1,
+        });
+        const parsed = parseDashboardCustomId(id);
+        expect(parsed).not.toBeNull();
+        expect(parsed?.action).toBe(act);
+      }
+    });
+
     it('rejects malformed or invalid customIds', () => {
       expect(parseDashboardCustomId('unknown_id')).toBeNull();
       expect(parseDashboardCustomId('rhub:invalid_action:_:_:1:_')).toBeNull();
       expect(parseDashboardCustomId('rhub:nav:short')).toBeNull();
+      expect(parseDashboardCustomId('rhub:nav:_:_:notanumber:_')?.page).toBe(1);
     });
   });
 });

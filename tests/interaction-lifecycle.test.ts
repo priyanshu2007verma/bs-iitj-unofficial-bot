@@ -379,5 +379,117 @@ describe('Interaction Lifecycle and Timeout Prevention', () => {
       expect(deferUpdateMock).toHaveBeenCalledTimes(1);
       expect(editReplyMock).toHaveBeenCalledTimes(1);
     });
+
+    it('launches private ephemeral dashboard from permanent panel button without modifying shared message', async () => {
+      const { registerInteractionCreateEvent } = await import('../src/events/interactionCreate.js');
+      const listeners: Record<string, (interaction: unknown) => Promise<void>> = {};
+      const mockClient = {
+        on: vi.fn((event: string, handler: (interaction: unknown) => Promise<void>) => {
+          listeners[event] = handler;
+        }),
+      } as unknown as Client;
+
+      registerInteractionCreateEvent(mockClient);
+      const handler = listeners['interactionCreate'];
+
+      const deferReplyMock = vi.fn().mockResolvedValue(undefined);
+      const editReplyMock = vi.fn().mockResolvedValue(undefined);
+
+      vi.spyOn(AcademicService.prototype, 'searchResources').mockResolvedValueOnce({
+        items: [],
+        total: 0,
+        page: 1,
+        pageSize: 5,
+        totalPages: 1,
+      });
+      vi.spyOn(AcademicService.prototype, 'listSubjects').mockResolvedValueOnce([]);
+
+      // Shared button from permanent panel has userId = '_'
+      const panelButtonInteraction = {
+        isButton: () => true,
+        isStringSelectMenu: () => false,
+        isModalSubmit: () => false,
+        isChatInputCommand: () => false,
+        guildId: '123456789012345678',
+        user: { id: 'student_user_456' },
+        customId: 'rhub:panel_sub:BDA:_:1:_',
+        deferReply: deferReplyMock,
+        editReply: editReplyMock,
+      } as unknown as ButtonInteraction;
+
+      await handler!(panelButtonInteraction);
+
+      // Verifies ephemeral reply (never deferUpdate on shared message)
+      expect(deferReplyMock).toHaveBeenCalledWith(
+        expect.objectContaining({ flags: MessageFlags.Ephemeral }),
+      );
+      expect(editReplyMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('returns student to private home view on Home button click in ephemeral session', async () => {
+      const { registerInteractionCreateEvent } = await import('../src/events/interactionCreate.js');
+      const listeners: Record<string, (interaction: unknown) => Promise<void>> = {};
+      const mockClient = {
+        on: vi.fn((event: string, handler: (interaction: unknown) => Promise<void>) => {
+          listeners[event] = handler;
+        }),
+      } as unknown as Client;
+
+      registerInteractionCreateEvent(mockClient);
+      const handler = listeners['interactionCreate'];
+
+      const deferUpdateMock = vi.fn().mockResolvedValue(undefined);
+      const editReplyMock = vi.fn().mockResolvedValue(undefined);
+
+      const homeButtonInteraction = {
+        isButton: () => true,
+        isStringSelectMenu: () => false,
+        isModalSubmit: () => false,
+        isChatInputCommand: () => false,
+        guildId: '123456789012345678',
+        user: { id: 'student_user_456' },
+        customId: 'rhub:home:_:_:1:student_user_456',
+        deferUpdate: deferUpdateMock,
+        editReply: editReplyMock,
+      } as unknown as ButtonInteraction;
+
+      await handler!(homeButtonInteraction);
+
+      expect(deferUpdateMock).toHaveBeenCalledTimes(1);
+      expect(editReplyMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('opens search modal directly when panel_search button is clicked', async () => {
+      const { registerInteractionCreateEvent } = await import('../src/events/interactionCreate.js');
+      const listeners: Record<string, (interaction: unknown) => Promise<void>> = {};
+      const mockClient = {
+        on: vi.fn((event: string, handler: (interaction: unknown) => Promise<void>) => {
+          listeners[event] = handler;
+        }),
+      } as unknown as Client;
+
+      registerInteractionCreateEvent(mockClient);
+      const handler = listeners['interactionCreate'];
+
+      const showModalMock = vi.fn().mockResolvedValue(undefined);
+      const deferReplyMock = vi.fn().mockResolvedValue(undefined);
+
+      const panelSearchButtonInteraction = {
+        isButton: () => true,
+        isStringSelectMenu: () => false,
+        isModalSubmit: () => false,
+        isChatInputCommand: () => false,
+        guildId: '123456789012345678',
+        user: { id: 'student_user_789' },
+        customId: 'rhub:panel_search:_:_:1:_',
+        showModal: showModalMock,
+        deferReply: deferReplyMock,
+      } as unknown as ButtonInteraction;
+
+      await handler!(panelSearchButtonInteraction);
+
+      expect(showModalMock).toHaveBeenCalledTimes(1);
+      expect(deferReplyMock).not.toHaveBeenCalled();
+    });
   });
 });
