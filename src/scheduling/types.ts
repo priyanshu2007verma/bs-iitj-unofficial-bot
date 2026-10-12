@@ -73,6 +73,7 @@ export interface AcademicEvent {
   location: string | null;
   meet_url: string | null;
   lead_time_minutes: number[];
+  target_role_id?: string | null;
   is_active: boolean;
   created_by: string;
   created_at: Date;
@@ -124,6 +125,7 @@ export interface ReminderJobWithDetails extends ReminderJob {
   event_type: EventType;
   subject_code: string | null;
   subject_name: string | null;
+  target_role_id?: string | null;
   occurrence_start_time: Date;
   occurrence_end_time: Date;
   occurrence_location: string | null;
@@ -152,6 +154,7 @@ export interface CreateEventInput {
   location?: string | null;
   meet_url?: string | null;
   lead_time_minutes?: number[];
+  target_role_id?: string | null;
   created_by: string;
 }
 

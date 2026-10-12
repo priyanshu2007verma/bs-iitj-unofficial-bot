@@ -106,6 +106,12 @@ export const classAddDefinition: CommandDefinition = new SlashCommandBuilder()
       .setDescription('Optional description or agenda')
       .setMaxLength(1000)
       .setRequired(false),
+  )
+  .addRoleOption((opt) =>
+    opt
+      .setName('role')
+      .setDescription('Optional role to mention in reminder announcements')
+      .setRequired(false),
   );
 
 export const handleClassAdd: CommandHandler = async (
@@ -132,6 +138,7 @@ export const handleClassAdd: CommandHandler = async (
   const meetUrl = interaction.options.getString('meet_url') ?? null;
   const location = interaction.options.getString('location') ?? null;
   const description = interaction.options.getString('description') ?? null;
+  const targetRole = interaction.options.getRole('role') ?? null;
 
   if (!isValidDateString(startDateStr)) {
     await interaction.editReply({
@@ -189,6 +196,7 @@ export const handleClassAdd: CommandHandler = async (
     location,
     meet_url: meetUrl,
     lead_time_minutes: [1440, 60], // 24h and 1h
+    target_role_id: targetRole?.id ?? null,
     created_by: interaction.user.id,
   });
 
@@ -207,6 +215,11 @@ export const handleClassAdd: CommandHandler = async (
         inline: true,
       },
       { name: 'Occurrences Generated', value: `${occurrencesCount} (next 28 days)`, inline: true },
+      {
+        name: 'Target Role',
+        value: targetRole ? `<@&${targetRole.id}>` : 'None (No role ping)',
+        inline: true,
+      },
       { name: 'Event ID', value: `\`${event.id}\``, inline: false },
     )
     .setFooter({ text: `Created by ${interaction.user.tag} • Lead time alerts: 24h & 1h prior` })

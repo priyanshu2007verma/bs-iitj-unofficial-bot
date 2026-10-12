@@ -86,6 +86,12 @@ export const testAddDefinition: CommandDefinition = new SlashCommandBuilder()
       .setDescription('Syllabus or submission guidelines')
       .setMaxLength(1000)
       .setRequired(false),
+  )
+  .addRoleOption((opt) =>
+    opt
+      .setName('role')
+      .setDescription('Optional role to mention in reminder announcements')
+      .setRequired(false),
   );
 
 export const handleTestAdd: CommandHandler = async (
@@ -110,6 +116,7 @@ export const handleTestAdd: CommandHandler = async (
   const durationMinutes = interaction.options.getInteger('duration', true);
   const location = interaction.options.getString('location') ?? null;
   const description = interaction.options.getString('description') ?? null;
+  const targetRole = interaction.options.getRole('role') ?? null;
 
   if (!isValidDateString(dateStr)) {
     await interaction.editReply({
@@ -152,6 +159,7 @@ export const handleTestAdd: CommandHandler = async (
     end_time: endTime,
     location,
     lead_time_minutes: [1440, 60], // 24h and 1h prior
+    target_role_id: targetRole?.id ?? null,
     created_by: interaction.user.id,
   });
 
@@ -164,6 +172,11 @@ export const handleTestAdd: CommandHandler = async (
       { name: 'Type', value: event.event_type.replace('_', ' ').toUpperCase(), inline: true },
       { name: 'Date & Time (IST)', value: formatIstDateTime(event.start_time), inline: false },
       { name: 'Duration', value: `${durationMinutes} minutes`, inline: true },
+      {
+        name: 'Target Role',
+        value: targetRole ? `<@&${targetRole.id}>` : 'None (No role ping)',
+        inline: true,
+      },
       { name: 'Event ID', value: `\`${event.id}\``, inline: false },
     )
     .setFooter({ text: `Scheduled by ${interaction.user.tag} • Alerts will fire 24h & 1h prior` })

@@ -33,10 +33,11 @@ export class ScheduleRepository {
         location,
         meet_url,
         lead_time_minutes,
+        target_role_id,
         creator_id,
         created_by
       )
-      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $13)
+      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $14)
       RETURNING *;
     `;
 
@@ -53,6 +54,7 @@ export class ScheduleRepository {
       input.location ?? null,
       input.meet_url ?? null,
       leadTimeArray,
+      input.target_role_id ?? null,
       input.created_by,
     ];
 
@@ -260,6 +262,7 @@ export class ScheduleRepository {
         e.location as e_location,
         e.meet_url as e_meet_url,
         e.lead_time_minutes as e_lead_time_minutes,
+        e.target_role_id as e_target_role_id,
         e.is_active as e_is_active,
         e.created_by as e_created_by,
         s.code as subject_code,
@@ -322,6 +325,7 @@ export class ScheduleRepository {
         location: row.e_location,
         meet_url: row.e_meet_url,
         lead_time_minutes: row.e_lead_time_minutes,
+        target_role_id: row.e_target_role_id ? String(row.e_target_role_id) : null,
         is_active: row.e_is_active,
         created_by: row.e_created_by,
         created_at: new Date(row.created_at),
@@ -353,6 +357,7 @@ export class ScheduleRepository {
       location: row.location ? String(row.location) : null,
       meet_url: row.meet_url ? String(row.meet_url) : null,
       lead_time_minutes: (row.lead_time_minutes as number[]) || [1440, 60],
+      target_role_id: row.target_role_id ? String(row.target_role_id) : null,
       is_active: Boolean(row.is_active),
       created_by: String(row.created_by ?? row.creator_id),
       created_at: new Date(row.created_at as string | Date),

@@ -49,6 +49,7 @@ describe('Academic Slash Command Handlers', () => {
         getString: vi.fn((key: string) => (options[key] as string) ?? null),
         getInteger: vi.fn((key: string) => (options[key] as number) ?? null),
         getChannel: vi.fn((key: string) => (options[key] as unknown) ?? null),
+        getRole: vi.fn((key: string) => (options[key] as unknown) ?? null),
       },
       reply: replyMock,
       deferReply: deferReplyMock,
@@ -439,6 +440,134 @@ describe('Academic Slash Command Handlers', () => {
           embeds: expect.any(Array),
         }),
       );
+    });
+
+    it('passes target role ID to ScheduleService.createEvent when role option is provided in /class-add', async () => {
+      const { handleClassAdd } = await import('../src/commands/class-add.js');
+      const { SubjectRepository } =
+        await import('../src/academic/repositories/subject.repository.js');
+      const { ScheduleService } = await import('../src/scheduling/services/schedule.service.js');
+
+      const interaction = createMockInteraction(
+        {
+          subject: 'BDA',
+          title: 'Algorithms Lecture',
+          start_date: '2026-10-15',
+          time: '10:00',
+          duration: 60,
+          recurring: 'none',
+          role: { id: 'role-123456789' },
+        },
+        true,
+      );
+
+      vi.spyOn(SubjectRepository.prototype, 'getSubjectByCodeOrId').mockResolvedValueOnce({
+        id: 'sub-bda-1',
+        guildId: sampleGuildId,
+        semester: 1,
+        code: 'BDA',
+        name: 'Big Data Analytics',
+        description: null,
+        isActive: true,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      });
+
+      const createEventSpy = vi
+        .spyOn(ScheduleService.prototype, 'createEvent')
+        .mockResolvedValueOnce({
+          event: {
+            id: 'evt-1',
+            guild_id: sampleGuildId,
+            subject_id: 'sub-bda-1',
+            title: 'Algorithms Lecture',
+            description: null,
+            event_type: 'lecture',
+            is_recurring: false,
+            recurrence_rule: null,
+            start_time: new Date('2026-10-15T04:30:00.000Z'),
+            end_time: new Date('2026-10-15T05:30:00.000Z'),
+            location: null,
+            meet_url: null,
+            lead_time_minutes: [1440, 60],
+            target_role_id: 'role-123456789',
+            is_active: true,
+            created_by: sampleUserId,
+            created_at: new Date(),
+            updated_at: new Date(),
+          },
+          occurrencesCount: 1,
+        });
+
+      await handleClassAdd(interaction);
+
+      expect(createEventSpy).toHaveBeenCalledTimes(1);
+      const passedInput = createEventSpy.mock.calls[0][0];
+      expect(passedInput.target_role_id).toBe('role-123456789');
+    });
+
+    it('passes target role ID to ScheduleService.createEvent when role option is provided in /test-add', async () => {
+      const { handleTestAdd } = await import('../src/commands/test-add.js');
+      const { SubjectRepository } =
+        await import('../src/academic/repositories/subject.repository.js');
+      const { ScheduleService } = await import('../src/scheduling/services/schedule.service.js');
+
+      const interaction = createMockInteraction(
+        {
+          subject: 'LANA',
+          type: 'quiz',
+          title: 'Quiz 1 - Matrices',
+          date: '2026-10-20',
+          time: '14:00',
+          duration: 45,
+          role: { id: 'role-987654321' },
+        },
+        true,
+      );
+
+      vi.spyOn(SubjectRepository.prototype, 'getSubjectByCodeOrId').mockResolvedValueOnce({
+        id: 'sub-lana-1',
+        guildId: sampleGuildId,
+        semester: 1,
+        code: 'LANA',
+        name: 'Linear Algebra',
+        description: null,
+        isActive: true,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      });
+
+      const createEventSpy = vi
+        .spyOn(ScheduleService.prototype, 'createEvent')
+        .mockResolvedValueOnce({
+          event: {
+            id: 'evt-2',
+            guild_id: sampleGuildId,
+            subject_id: 'sub-lana-1',
+            title: 'Quiz 1 - Matrices',
+            description: null,
+            event_type: 'quiz',
+            is_recurring: false,
+            recurrence_rule: null,
+            start_time: new Date('2026-10-20T08:30:00.000Z'),
+            end_time: new Date('2026-10-20T09:15:00.000Z'),
+            location: null,
+            meet_url: null,
+            lead_time_minutes: [1440, 60],
+            target_role_id: 'role-987654321',
+            is_active: true,
+            created_by: sampleUserId,
+            created_at: new Date(),
+            updated_at: new Date(),
+          },
+          occurrencesCount: 1,
+        });
+
+      await handleTestAdd(interaction);
+
+      expect(createEventSpy).toHaveBeenCalledTimes(1);
+      const passedInput = createEventSpy.mock.calls[0][0];
+      expect(passedInput.target_role_id).toBe('role-987654321');
     });
   });
 

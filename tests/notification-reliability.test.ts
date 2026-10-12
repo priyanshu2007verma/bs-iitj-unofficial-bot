@@ -513,5 +513,62 @@ describe('Notification Queue Reliability & Independent Delivery', () => {
         }),
       );
     });
+
+    it('includes role mention and strictly scoped allowedMentions when target_role_id is configured', async () => {
+      const mockChannel = {
+        isTextBased: () => true,
+        isSendable: () => true,
+        send: vi.fn().mockResolvedValue({ id: 'msg-role-1' }),
+      };
+      mockClient.channels.fetch.mockResolvedValue(mockChannel);
+      mockClient.guilds.fetch.mockResolvedValue({
+        members: { fetch: vi.fn().mockResolvedValue(new Map()) },
+      });
+
+      const jobWithRole: ReminderJobWithDetails = {
+        ...sampleJob,
+        target_role_id: '123456789012345678',
+      };
+
+      await notificationService.processJob(jobWithRole);
+
+      expect(mockChannel.send).toHaveBeenCalledTimes(1);
+      const sendPayload = mockChannel.send.mock.calls[0]?.[0];
+      expect(sendPayload.content).toBe('<@&123456789012345678>');
+      expect(sendPayload.allowedMentions).toEqual({
+        roles: ['123456789012345678'],
+        parse: [],
+      });
+      // Confirm @everyone and arbitrary pings cannot be parsed
+      expect(sendPayload.allowedMentions.parse).not.toContain('everyone');
+      expect(sendPayload.allowedMentions.parse).not.toContain('users');
+    });
+
+    it('omits role mention and keeps allowedMentions empty when target_role_id is missing or null', async () => {
+      const mockChannel = {
+        isTextBased: () => true,
+        isSendable: () => true,
+        send: vi.fn().mockResolvedValue({ id: 'msg-norole-1' }),
+      };
+      mockClient.channels.fetch.mockResolvedValue(mockChannel);
+      mockClient.guilds.fetch.mockResolvedValue({
+        members: { fetch: vi.fn().mockResolvedValue(new Map()) },
+      });
+
+      const jobWithoutRole: ReminderJobWithDetails = {
+        ...sampleJob,
+        target_role_id: null,
+      };
+
+      await notificationService.processJob(jobWithoutRole);
+
+      expect(mockChannel.send).toHaveBeenCalledTimes(1);
+      const sendPayload = mockChannel.send.mock.calls[0]?.[0];
+      expect(sendPayload.content).toBeUndefined();
+      expect(sendPayload.allowedMentions).toEqual({
+        roles: [],
+        parse: [],
+      });
+    });
   });
 });

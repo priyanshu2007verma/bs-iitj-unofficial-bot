@@ -52,9 +52,11 @@ describe('Schedule and Reminder Repositories (Parameterized SQL)', () => {
     expect(queryText).toContain('INSERT INTO academic_events');
     expect(queryText).toContain('creator_id');
     expect(queryText).toContain('created_by');
+    expect(queryText).toContain('target_role_id');
     expect(queryParams[0]).toBe('guild-1');
     expect(queryParams[2]).toBe('Linear Algebra Lecture');
-    expect(queryParams[12]).toBe('user-1'); // mapped to both $13
+    expect(queryParams[12]).toBeNull(); // target_role_id defaulted to null
+    expect(queryParams[13]).toBe('user-1'); // created_by mapped to $14
     expect(event.created_by).toBe('user-1');
     expect(event.lead_time_minutes).toEqual([1440, 60]);
   });

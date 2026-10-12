@@ -191,9 +191,23 @@ export class NotificationService {
       }
 
       const embed = this.buildNotificationEmbed(job, false);
+      const roleId = job.target_role_id?.trim();
+      const sendPayload: {
+        content?: string;
+        embeds: EmbedBuilder[];
+        allowedMentions: { roles: string[]; parse: [] };
+      } = {
+        embeds: [embed],
+        allowedMentions: roleId ? { roles: [roleId], parse: [] } : { roles: [], parse: [] },
+      };
+
+      if (roleId) {
+        sendPayload.content = `<@&${roleId}>`;
+      }
+
       const message = await (
-        channel as { send: (opts: { embeds: EmbedBuilder[] }) => Promise<{ id: string }> }
-      ).send({ embeds: [embed] });
+        channel as { send: (opts: typeof sendPayload) => Promise<{ id: string }> }
+      ).send(sendPayload);
       return { status: 'delivered', messageId: message.id };
     } catch (err) {
       const isPermanent = this.isPermanentDiscordError(err);

@@ -8,12 +8,9 @@ export const pingDefinition: CommandDefinition = new SlashCommandBuilder()
 export const handlePing: CommandHandler = async (
   interaction: ChatInputCommandInteraction,
 ): Promise<void> => {
-  const sent = await interaction.reply({
-    content: 'Pinging...',
-    fetchReply: true,
-  });
-
-  const restLatency = sent.createdTimestamp - interaction.createdTimestamp;
+  const startTimestamp = Date.now();
+  await interaction.deferReply();
+  const restLatency = Math.max(0, Date.now() - startTimestamp);
   const gatewayLatency = interaction.client.ws.ping;
 
   const embed = new EmbedBuilder()
@@ -39,7 +36,6 @@ export const handlePing: CommandHandler = async (
     .setTimestamp();
 
   await interaction.editReply({
-    content: '',
     embeds: [embed],
   });
 };

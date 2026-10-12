@@ -64,32 +64,23 @@ describe('Slash Commands', () => {
   });
 
   describe('Ping Command Execution', () => {
-    it('replies with initial message, computes latencies, and edits with embed', async () => {
-      const fakeSentMessage = {
-        createdTimestamp: 1000 + 42,
-      };
-
-      const replyMock = vi.fn().mockResolvedValue(fakeSentMessage);
+    it('defers reply promptly, computes latencies, and edits with embed', async () => {
+      const deferReplyMock = vi.fn().mockResolvedValue(undefined);
       const editReplyMock = vi.fn().mockResolvedValue(undefined);
 
       const fakeInteraction = {
-        createdTimestamp: 1000,
         client: {
           ws: {
             ping: 25,
           },
         },
-        reply: replyMock,
+        deferReply: deferReplyMock,
         editReply: editReplyMock,
       } as unknown as ChatInputCommandInteraction;
 
       await handlePing(fakeInteraction);
 
-      expect(replyMock).toHaveBeenCalledWith({
-        content: 'Pinging...',
-        fetchReply: true,
-      });
-
+      expect(deferReplyMock).toHaveBeenCalledTimes(1);
       expect(editReplyMock).toHaveBeenCalledTimes(1);
       const editCallArg = editReplyMock.mock.calls[0]?.[0];
       expect(editCallArg.embeds).toBeDefined();
@@ -100,8 +91,38 @@ describe('Slash Commands', () => {
       expect(embedData.fields).toEqual(
         expect.arrayContaining([
           expect.objectContaining({ name: 'Gateway Latency', value: '25ms' }),
-          expect.objectContaining({ name: 'REST Roundtrip', value: '42ms' }),
+          expect.objectContaining({
+            name: 'REST Roundtrip',
+            value: expect.stringMatching(/^\d+ms$/),
+          }),
           expect.objectContaining({ name: 'Status', value: '🟢 Operational' }),
+        ]),
+      );
+    });
+
+    it('reports Gateway Latency as Calculating... when ws.ping is negative', async () => {
+      const deferReplyMock = vi.fn().mockResolvedValue(undefined);
+      const editReplyMock = vi.fn().mockResolvedValue(undefined);
+
+      const fakeInteraction = {
+        client: {
+          ws: {
+            ping: -1,
+          },
+        },
+        deferReply: deferReplyMock,
+        editReply: editReplyMock,
+      } as unknown as ChatInputCommandInteraction;
+
+      await handlePing(fakeInteraction);
+
+      expect(deferReplyMock).toHaveBeenCalledTimes(1);
+      expect(editReplyMock).toHaveBeenCalledTimes(1);
+      const editCallArg = editReplyMock.mock.calls[0]?.[0];
+      const embedData = editCallArg.embeds[0].data;
+      expect(embedData.fields).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ name: 'Gateway Latency', value: 'Calculating...' }),
         ]),
       );
     });
