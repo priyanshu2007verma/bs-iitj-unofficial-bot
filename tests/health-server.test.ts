@@ -126,4 +126,83 @@ describe('HTTP Health Check Server (Render & Uptime Monitoring)', () => {
     // Attempting to listen on the exact same port should reject with EADDRINUSE
     await expect(startHealthServer(boundPort)).rejects.toThrow();
   });
+
+  describe('Deep Readiness Probes (PostgreSQL & Discord Client)', () => {
+    it('returns 200 {"status":"ok"} when both DB check and Discord check pass', async () => {
+      activeServer = await startHealthServer(0, {
+        checkDiscord: () => true,
+        checkDb: async () => true,
+      });
+
+      const res = await makeRequest(activeServer.port, '/health', 'GET');
+      expect(res.statusCode).toBe(200);
+      expect(JSON.parse(res.body)).toEqual({ status: 'ok' });
+    });
+
+    it('returns 503 {"status":"unavailable"} when Discord client is not ready', async () => {
+      activeServer = await startHealthServer(0, {
+        checkDiscord: () => false,
+        checkDb: async () => true,
+      });
+
+      const res = await makeRequest(activeServer.port, '/health', 'GET');
+      expect(res.statusCode).toBe(503);
+      expect(JSON.parse(res.body)).toEqual({ status: 'unavailable' });
+      expect(res.body).not.toContain('false');
+      expect(res.body).not.toContain('discord');
+    });
+
+    it('returns 503 {"status":"unavailable"} when Discord check throws', async () => {
+      activeServer = await startHealthServer(0, {
+        checkDiscord: () => {
+          throw new Error('Discord client disconnected unexpectedly');
+        },
+        checkDb: async () => true,
+      });
+
+      const res = await makeRequest(activeServer.port, '/health', 'GET');
+      expect(res.statusCode).toBe(503);
+      expect(JSON.parse(res.body)).toEqual({ status: 'unavailable' });
+      expect(res.body).not.toContain('disconnected');
+    });
+
+    it('returns 503 {"status":"unavailable"} when database query fails', async () => {
+      activeServer = await startHealthServer(0, {
+        checkDiscord: () => true,
+        checkDb: async () => false,
+      });
+
+      const res = await makeRequest(activeServer.port, '/health', 'GET');
+      expect(res.statusCode).toBe(503);
+      expect(JSON.parse(res.body)).toEqual({ status: 'unavailable' });
+      expect(res.body).not.toContain('database');
+    });
+
+    it('returns 503 {"status":"unavailable"} when database check throws an error without leaking details', async () => {
+      activeServer = await startHealthServer(0, {
+        checkDiscord: () => true,
+        checkDb: async () => {
+          throw new Error('FATAL: password authentication failed for user postgres');
+        },
+      });
+
+      const res = await makeRequest(activeServer.port, '/health', 'GET');
+      expect(res.statusCode).toBe(503);
+      expect(JSON.parse(res.body)).toEqual({ status: 'unavailable' });
+      expect(res.body).not.toContain('password');
+      expect(res.body).not.toContain('postgres');
+    });
+
+    it('returns 503 {"status":"unavailable"} when database check times out', async () => {
+      activeServer = await startHealthServer(0, {
+        checkDiscord: () => true,
+        checkDb: () => new Promise<boolean>((resolve) => setTimeout(() => resolve(true), 500)),
+        dbTimeoutMs: 50,
+      });
+
+      const res = await makeRequest(activeServer.port, '/health', 'GET');
+      expect(res.statusCode).toBe(503);
+      expect(JSON.parse(res.body)).toEqual({ status: 'unavailable' });
+    });
+  });
 });

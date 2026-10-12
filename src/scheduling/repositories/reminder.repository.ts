@@ -57,14 +57,41 @@ export class ReminderRepository {
   }
 
   /**
+   * Cancels pending reminder jobs whose academic occurrence has already started or passed.
+   * This prevents overdue pre-event reminders from becoming stale spam after prolonged downtime.
+   */
+  async cancelOverduePendingJobs(client?: PoolClient): Promise<number> {
+    const executor = client || this.pool;
+    const res = await executor.query(
+      `
+      UPDATE reminder_jobs j
+      SET status = 'cancelled',
+          channel_delivery_status = 'cancelled',
+          error_message = 'Occurrence start time passed before delivery (stale during downtime)',
+          updated_at = NOW()
+      FROM event_occurrences o
+      WHERE j.occurrence_id = o.id
+        AND j.status = 'pending'
+        AND j.scheduled_for <= NOW()
+        AND o.start_time <= NOW();
+      `,
+    );
+    return res.rowCount ?? 0;
+  }
+
+  /**
    * Atomically claims pending jobs due for processing using FOR UPDATE SKIP LOCKED.
-   * Checks both scheduled_for <= NOW() and (retry_after IS NULL OR retry_after <= NOW()).
+   * Checks scheduled_for <= NOW(), (retry_after IS NULL OR retry_after <= NOW()),
+   * and crucially verifies o.start_time > NOW() to ensure only upcoming events are delivered.
    * Transitions their status to 'processing' and sets locked_at within the transaction.
    */
   async claimDueJobs(batchSize: number = 10): Promise<ReminderJobWithDetails[]> {
     const client = await this.pool.connect();
     try {
       await client.query('BEGIN');
+
+      // Reconcile and suppress any overdue pending jobs within transaction
+      await this.cancelOverduePendingJobs(client);
 
       const selectSql = `
         SELECT 
@@ -87,6 +114,7 @@ export class ReminderRepository {
           AND (j.retry_after IS NULL OR j.retry_after <= NOW())
           AND e.is_active = TRUE
           AND o.status != 'cancelled'
+          AND o.start_time > NOW()
         ORDER BY j.scheduled_for ASC
         LIMIT $1
         FOR UPDATE OF j SKIP LOCKED;

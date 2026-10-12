@@ -170,9 +170,10 @@ describe('Schedule and Reminder Repositories (Parameterized SQL)', () => {
     expect(occ.title).toBe('Parent Event Title');
   });
 
-  it('claims pending jobs within a transaction with FOR UPDATE SKIP LOCKED', async () => {
+  it('claims pending jobs within a transaction with FOR UPDATE SKIP LOCKED and suppresses stale overdue jobs', async () => {
     const queryMock = vi.fn();
     queryMock.mockResolvedValueOnce({ command: 'BEGIN' });
+    queryMock.mockResolvedValueOnce({ command: 'UPDATE', rowCount: 0 }); // cancelOverduePendingJobs
     queryMock.mockResolvedValueOnce({
       rows: [
         {
@@ -221,20 +222,45 @@ describe('Schedule and Reminder Repositories (Parameterized SQL)', () => {
     expect(claimed[0].id).toBe('job-1');
     expect(claimed[0].status).toBe('processing');
 
-    const selectCall = queryMock.mock.calls[1][0];
+    // cancelOverduePendingJobs reconciliation query executed first
+    const overdueCall = queryMock.mock.calls[1][0];
+    expect(overdueCall).toContain("status = 'cancelled'");
+    expect(overdueCall).toContain('o.start_time <= NOW()');
+
+    // claim query checks o.start_time > NOW()
+    const selectCall = queryMock.mock.calls[2][0];
     expect(selectCall).toContain('FOR UPDATE OF j SKIP LOCKED');
     expect(selectCall).toContain(
       'COALESCE(o.location, o.venue, e.location, e.venue) as occurrence_location',
     );
     expect(selectCall).toContain('COALESCE(o.meet_url, e.meet_url) as occurrence_meet_url');
     expect(selectCall).toContain('AND e.is_active = TRUE');
+    expect(selectCall).toContain('AND o.start_time > NOW()');
     expect(claimed[0].occurrence_location).toBe('Hall A');
 
-    const updateCall = queryMock.mock.calls[2][0];
+    const updateCall = queryMock.mock.calls[3][0];
     expect(updateCall).toContain("status = 'processing'");
     expect(updateCall).toContain('locked_at = NOW()');
     expect(updateCall).toContain('last_attempt_at = NOW()');
     expect(updateCall).toContain('attempts = attempts + 1');
+  });
+
+  it('cancelOverduePendingJobs cancels jobs whose occurrence start time has already passed', async () => {
+    const mockPool = {
+      query: vi.fn().mockResolvedValue({ rowCount: 3 }),
+    };
+
+    const reminderRepo = new ReminderRepository(mockPool as unknown as Pool);
+    const cancelledCount = await reminderRepo.cancelOverduePendingJobs();
+
+    expect(cancelledCount).toBe(3);
+    expect(mockPool.query).toHaveBeenCalledTimes(1);
+    const query = mockPool.query.mock.calls[0][0];
+    expect(query).toContain("status = 'cancelled'");
+    expect(query).toContain("channel_delivery_status = 'cancelled'");
+    expect(query).toContain('Occurrence start time passed before delivery');
+    expect(query).toContain('o.start_time <= NOW()');
+    expect(query).toContain('j.scheduled_for <= NOW()');
   });
 
   it('recovers stale jobs by resetting status, computing backoff, and clearing locked_at to NULL', async () => {
@@ -511,6 +537,8 @@ describe('Schedule and Reminder Repositories (Parameterized SQL)', () => {
 
       // BEGIN transaction
       clientQueryMock.mockResolvedValueOnce({ rowCount: 0 });
+      // cancelOverduePendingJobs reconciliation
+      clientQueryMock.mockResolvedValueOnce({ rowCount: 0 });
       // SELECT query
       clientQueryMock.mockResolvedValueOnce({
         rows: [
@@ -567,7 +595,7 @@ describe('Schedule and Reminder Repositories (Parameterized SQL)', () => {
       expect(jobs[0].occurrence_location).toBe('Hall B');
 
       // Verify the SELECT query SQL structure
-      const selectCall = clientQueryMock.mock.calls[1];
+      const selectCall = clientQueryMock.mock.calls[2];
       const selectSql = selectCall[0] as string;
 
       // 1. Table aliases
@@ -587,6 +615,7 @@ describe('Schedule and Reminder Repositories (Parameterized SQL)', () => {
       expect(selectSql).toContain('j.scheduled_for <= NOW()');
       expect(selectSql).toContain('e.is_active = TRUE');
       expect(selectSql).toContain("o.status != 'cancelled'");
+      expect(selectSql).toContain('AND o.start_time > NOW()');
       expect(selectSql).toContain('FOR UPDATE OF j SKIP LOCKED');
     });
 

@@ -82,20 +82,32 @@ export function setupGracefulShutdown(client: Client): void {
 export async function startBot(config: Config): Promise<Client> {
   setupProcessErrorHandlers();
 
-  // 1. Start HTTP health check server for Render Web Service
+  logger.info('Initializing Discord bot client...');
+  const client = createDiscordClient();
+
+  setupGracefulShutdown(client);
+
+  // 1. Start HTTP health check server for Render Web Service with deep health checks
   try {
-    activeHealthServer = await startHealthServer(config.PORT);
+    activeHealthServer = await startHealthServer(config.PORT, {
+      checkDiscord: () => client.isReady(),
+      checkDb: async () => {
+        try {
+          const pool = getPool();
+          const res = await pool.query('SELECT 1 AS health');
+          return res.rows?.[0]?.health === 1;
+        } catch {
+          return false;
+        }
+      },
+      dbTimeoutMs: 2500,
+    });
   } catch (healthErr) {
     logger.error('Failed to start HTTP health server on startup', {
       error: healthErr instanceof Error ? healthErr.message : String(healthErr),
     });
     throw healthErr;
   }
-
-  logger.info('Initializing Discord bot client...');
-  const client = createDiscordClient();
-
-  setupGracefulShutdown(client);
 
   try {
     logger.info('Logging in to Discord...');
