@@ -2,6 +2,7 @@ import { Client, GatewayIntentBits } from 'discord.js';
 import type { Config } from '../config/index.js';
 import { registerEvents } from '../events/index.js';
 import { runStartupGuildDiagnostics } from '../events/ready.js';
+import { startHealthServer, type HealthServer } from './health.js';
 import { logger } from '../shared/logger.js';
 import { getPool, isPoolInitialized, closeDatabasePool } from '../database/pool.js';
 import { ReminderRepository } from '../scheduling/repositories/reminder.repository.js';
@@ -12,6 +13,7 @@ import { GuildConfigRepository } from '../database/repositories/guild-config.rep
 import { SchedulerWorker } from '../scheduling/worker.js';
 
 let activeWorker: SchedulerWorker | null = null;
+let activeHealthServer: HealthServer | null = null;
 
 export function createDiscordClient(): Client {
   // Use minimum required Gateway intents for slash commands and member notifications
@@ -45,14 +47,23 @@ export function setupGracefulShutdown(client: Client): void {
     logger.info(`Received ${signal}. Initiating graceful shutdown...`);
 
     try {
+      // 1. Close HTTP health server to stop accepting new requests
+      if (activeHealthServer) {
+        await activeHealthServer.close();
+        activeHealthServer = null;
+      }
+
+      // 2. Stop scheduler worker gracefully
       if (activeWorker) {
         await activeWorker.stop();
         activeWorker = null;
       }
 
+      // 3. Destroy Discord client
       await client.destroy();
       logger.info('Discord client destroyed cleanly.');
 
+      // 4. Close database pool
       if (isPoolInitialized()) {
         await closeDatabasePool();
       }
@@ -71,37 +82,56 @@ export function setupGracefulShutdown(client: Client): void {
 export async function startBot(config: Config): Promise<Client> {
   setupProcessErrorHandlers();
 
+  // 1. Start HTTP health check server for Render Web Service
+  try {
+    activeHealthServer = await startHealthServer(config.PORT);
+  } catch (healthErr) {
+    logger.error('Failed to start HTTP health server on startup', {
+      error: healthErr instanceof Error ? healthErr.message : String(healthErr),
+    });
+    throw healthErr;
+  }
+
   logger.info('Initializing Discord bot client...');
   const client = createDiscordClient();
 
   setupGracefulShutdown(client);
 
-  logger.info('Logging in to Discord...');
-  await client.login(config.DISCORD_BOT_TOKEN);
-
   try {
-    const pool = getPool();
-    const reminderRepo = new ReminderRepository(pool);
-    const scheduleRepo = new ScheduleRepository(pool);
-    const guildConfigRepo = new GuildConfigRepository(pool);
-    const scheduleService = new ScheduleService(pool, scheduleRepo, reminderRepo);
-    const notificationService = new NotificationService(client, reminderRepo, guildConfigRepo);
+    logger.info('Logging in to Discord...');
+    await client.login(config.DISCORD_BOT_TOKEN);
 
-    // Run startup diagnostics on configured development guild
-    if (config.DISCORD_DEVELOPMENT_GUILD_ID) {
-      await runStartupGuildDiagnostics(guildConfigRepo, config.DISCORD_DEVELOPMENT_GUILD_ID);
+    try {
+      const pool = getPool();
+      const reminderRepo = new ReminderRepository(pool);
+      const scheduleRepo = new ScheduleRepository(pool);
+      const guildConfigRepo = new GuildConfigRepository(pool);
+      const scheduleService = new ScheduleService(pool, scheduleRepo, reminderRepo);
+      const notificationService = new NotificationService(client, reminderRepo, guildConfigRepo);
+
+      // Run startup diagnostics on configured development guild
+      if (config.DISCORD_DEVELOPMENT_GUILD_ID) {
+        await runStartupGuildDiagnostics(guildConfigRepo, config.DISCORD_DEVELOPMENT_GUILD_ID);
+      }
+
+      activeWorker = new SchedulerWorker(reminderRepo, scheduleService, notificationService, {
+        pollIntervalMs: 30000,
+        batchSize: 10,
+      });
+      activeWorker.start();
+    } catch (err) {
+      logger.warn('Failed to initialize background SchedulerWorker on startup', {
+        error: err instanceof Error ? err.message : String(err),
+      });
     }
 
-    activeWorker = new SchedulerWorker(reminderRepo, scheduleService, notificationService, {
-      pollIntervalMs: 30000,
-      batchSize: 10,
-    });
-    activeWorker.start();
-  } catch (err) {
-    logger.warn('Failed to initialize background SchedulerWorker on startup', {
-      error: err instanceof Error ? err.message : String(err),
-    });
+    return client;
+  } catch (startupErr) {
+    // If login or startup fails, close health server so process does not hang
+    if (activeHealthServer) {
+      await activeHealthServer.close().catch(() => {});
+      activeHealthServer = null;
+    }
+    throw startupErr;
   }
-
-  return client;
 }

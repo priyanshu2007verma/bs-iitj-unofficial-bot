@@ -55,6 +55,7 @@ export const configSchema = z.object({
   ENABLE_REMINDER_TEST_COMMAND: z
     .preprocess((val) => String(val).toLowerCase() === 'true', z.boolean())
     .default(false),
+  PORT: z.coerce.number().int().min(1).max(65535).default(10000),
 });
 
 export type Config = z.infer<typeof configSchema>;
