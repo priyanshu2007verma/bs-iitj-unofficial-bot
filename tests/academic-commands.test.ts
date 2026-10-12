@@ -10,6 +10,8 @@ import { handleResources } from '../src/commands/resources.js';
 import { handleSearch } from '../src/commands/search.js';
 import { handleResourceAdd } from '../src/commands/resource-add.js';
 import { handleResourceRemove } from '../src/commands/resource-remove.js';
+import { handleScheduleStatus } from '../src/commands/schedule-status.js';
+import { setActiveSchedulerWorker, type SchedulerWorker } from '../src/scheduling/worker.js';
 import { AcademicService } from '../src/academic/services/academic.service.js';
 
 describe('Academic Slash Command Handlers', () => {
@@ -790,6 +792,165 @@ describe('Academic Slash Command Handlers', () => {
           embeds: expect.any(Array),
         }),
       );
+    });
+  });
+
+  describe('/schedule-status command', () => {
+    it('rejects execution by non-staff users', async () => {
+      const interaction = createMockInteraction({}, false);
+      await expect(handleScheduleStatus(interaction)).rejects.toThrow();
+    });
+
+    it('rejects execution outside of a guild', async () => {
+      const interaction = createMockInteraction();
+      (interaction as unknown as Record<string, unknown>).guildId = null;
+
+      await handleScheduleStatus(interaction);
+      expect(interaction.reply).toHaveBeenCalledWith(
+        expect.objectContaining({
+          content: 'This command can only be used inside a Discord server.',
+          flags: MessageFlags.Ephemeral,
+        }),
+      );
+    });
+
+    it('renders accurate operational status and queue metrics when worker is running', async () => {
+      const interaction = createMockInteraction();
+
+      const mockWorker = {
+        getStatus: vi.fn().mockReturnValue({
+          isRunning: true,
+          isProcessing: false,
+          isProjecting: false,
+          startedAt: new Date(Date.now() - 3600000),
+          stoppedAt: null,
+          lastTickStartedAt: new Date(Date.now() - 30000),
+          lastSuccessfulTickAt: new Date(Date.now() - 28000),
+          lastTickError: null,
+          lastTickErrorAt: null,
+          consecutiveTickErrors: 0,
+          jobsProcessedLastTick: 2,
+          totalJobsProcessed: 42,
+          projection: {
+            lastAttemptAt: new Date(Date.now() - 7200000),
+            lastSuccessAt: new Date(Date.now() - 7200000),
+            lastError: null,
+            guildsProcessed: 3,
+            totalGenerated: 18,
+            failedGuilds: 0,
+          },
+        }),
+      };
+      setActiveSchedulerWorker(mockWorker as unknown as SchedulerWorker);
+
+      // Mock database queries for ReminderRepository.getDeliveryStats
+      const { setPoolInstance } = await import('../src/database/pool.js');
+      const mockPool = {
+        query: vi.fn().mockImplementation((sql: string) => {
+          if (sql.includes('reminder_jobs')) {
+            return Promise.resolve({
+              rows: [
+                {
+                  pending_count: '5',
+                  completed_count: '42',
+                  failed_count: '1',
+                  cancelled_count: '2',
+                  channel_delivered_count: '40',
+                  channel_failed_count: '2',
+                },
+              ],
+            });
+          }
+          if (sql.includes('reminder_dm_deliveries')) {
+            return Promise.resolve({
+              rows: [
+                {
+                  delivered_count: '80',
+                  failed_count: '3',
+                  opted_out_count: '4',
+                },
+              ],
+            });
+          }
+          return Promise.resolve({ rows: [] });
+        }),
+      };
+      setPoolInstance(mockPool as unknown as import('pg').Pool);
+
+      try {
+        await handleScheduleStatus(interaction);
+
+        expect(interaction.deferReply).toHaveBeenCalledWith({ flags: MessageFlags.Ephemeral });
+        expect(interaction.editReply).toHaveBeenCalledTimes(1);
+
+        const replyArg = (interaction.editReply as ReturnType<typeof vi.fn>).mock.calls[0][0];
+        const embed = replyArg.embeds[0];
+        expect(embed.data.title).toBe('📊 Academic Scheduling & Queue Health');
+        expect(embed.data.description).toContain('Running (Active & Polling)');
+
+        const fields = embed.data.fields;
+        const fieldMap = Object.fromEntries(
+          fields.map((f: { name: string; value: string }) => [f.name, f.value]),
+        );
+        expect(fieldMap['⚙️ Worker State']).toContain('Running (Active & Polling)');
+        expect(fieldMap['📦 Total Jobs Claimed']).toBe('42');
+        expect(fieldMap['⏳ Pending Queue Jobs']).toBe('5');
+        expect(fieldMap['✅ Completed Queue Jobs']).toBe('42');
+        expect(fieldMap['❌ Failed Queue Jobs']).toBe('1');
+        expect(fieldMap['🚫 Cancelled Queue Jobs']).toBe('2');
+        expect(fieldMap['🔁 Rolling 28-day Projection']).toContain('18 occurrences in 3 guild(s)');
+      } finally {
+        setActiveSchedulerWorker(null);
+        setPoolInstance(null);
+      }
+    });
+
+    it('renders warning state when worker has consecutive tick errors', async () => {
+      const interaction = createMockInteraction();
+
+      const mockWorker = {
+        getStatus: vi.fn().mockReturnValue({
+          isRunning: true,
+          isProcessing: false,
+          isProjecting: false,
+          startedAt: new Date(Date.now() - 3600000),
+          stoppedAt: null,
+          lastTickStartedAt: new Date(Date.now() - 30000),
+          lastSuccessfulTickAt: new Date(Date.now() - 600000),
+          lastTickError: 'Database connection timeout on query',
+          lastTickErrorAt: new Date(Date.now() - 10000),
+          consecutiveTickErrors: 3,
+          jobsProcessedLastTick: 0,
+          totalJobsProcessed: 10,
+          projection: {
+            lastAttemptAt: null,
+            lastSuccessAt: null,
+            lastError: null,
+            guildsProcessed: 0,
+            totalGenerated: 0,
+            failedGuilds: 0,
+          },
+        }),
+      };
+      setActiveSchedulerWorker(mockWorker as unknown as SchedulerWorker);
+
+      const { setPoolInstance } = await import('../src/database/pool.js');
+      const mockPool = {
+        query: vi.fn().mockResolvedValue({ rows: [{}] }),
+      };
+      setPoolInstance(mockPool as unknown as import('pg').Pool);
+
+      try {
+        await handleScheduleStatus(interaction);
+
+        const replyArg = (interaction.editReply as ReturnType<typeof vi.fn>).mock.calls[0][0];
+        const embed = replyArg.embeds[0];
+        expect(embed.data.description).toContain('Running with Errors (3 consecutive failures)');
+        expect(embed.data.color).toBe(0xfee75c); // Warning color
+      } finally {
+        setActiveSchedulerWorker(null);
+        setPoolInstance(null);
+      }
     });
   });
 });

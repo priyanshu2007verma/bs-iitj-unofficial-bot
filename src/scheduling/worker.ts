@@ -9,6 +9,41 @@ export interface SchedulerWorkerOptions {
   projectionIntervalMs?: number; // default: 43200000 (12 hours)
 }
 
+export interface WorkerProjectionStatus {
+  lastAttemptAt: Date | null;
+  lastSuccessAt: Date | null;
+  lastError: string | null;
+  guildsProcessed: number;
+  totalGenerated: number;
+  failedGuilds: number;
+}
+
+export interface WorkerStatus {
+  isRunning: boolean;
+  isProcessing: boolean;
+  isProjecting: boolean;
+  startedAt: Date | null;
+  stoppedAt: Date | null;
+  lastTickStartedAt: Date | null;
+  lastSuccessfulTickAt: Date | null;
+  lastTickError: string | null;
+  lastTickErrorAt: Date | null;
+  consecutiveTickErrors: number;
+  jobsProcessedLastTick: number;
+  totalJobsProcessed: number;
+  projection: WorkerProjectionStatus;
+}
+
+let activeWorkerInstance: SchedulerWorker | null = null;
+
+export function getActiveSchedulerWorker(): SchedulerWorker | null {
+  return activeWorkerInstance;
+}
+
+export function setActiveSchedulerWorker(worker: SchedulerWorker | null): void {
+  activeWorkerInstance = worker;
+}
+
 export class SchedulerWorker {
   private timer: NodeJS.Timeout | null = null;
   private isRunning: boolean = false;
@@ -18,6 +53,25 @@ export class SchedulerWorker {
   private pollIntervalMs: number;
   private batchSize: number;
   private projectionIntervalMs: number;
+
+  // Observability state tracking (in-memory)
+  private startedAt: Date | null = null;
+  private stoppedAt: Date | null = null;
+  private lastTickStartedAt: Date | null = null;
+  private lastSuccessfulTickAt: Date | null = null;
+  private lastTickError: string | null = null;
+  private lastTickErrorAt: Date | null = null;
+  private consecutiveTickErrors: number = 0;
+  private jobsProcessedLastTick: number = 0;
+  private totalJobsProcessed: number = 0;
+
+  // Projection status tracking
+  private lastProjectionAttemptAt: Date | null = null;
+  private lastProjectionSuccessAt: Date | null = null;
+  private lastProjectionError: string | null = null;
+  private lastProjectionGuildsProcessed: number = 0;
+  private lastProjectionTotalGenerated: number = 0;
+  private lastProjectionFailedGuilds: number = 0;
 
   constructor(
     private readonly reminderRepo: ReminderRepository,
@@ -31,11 +85,41 @@ export class SchedulerWorker {
   }
 
   /**
+   * Returns a snapshot of the worker operational status.
+   */
+  getStatus(): WorkerStatus {
+    return {
+      isRunning: this.isRunning,
+      isProcessing: this.isProcessing,
+      isProjecting: this.isProjecting,
+      startedAt: this.startedAt,
+      stoppedAt: this.stoppedAt,
+      lastTickStartedAt: this.lastTickStartedAt,
+      lastSuccessfulTickAt: this.lastSuccessfulTickAt,
+      lastTickError: this.lastTickError,
+      lastTickErrorAt: this.lastTickErrorAt,
+      consecutiveTickErrors: this.consecutiveTickErrors,
+      jobsProcessedLastTick: this.jobsProcessedLastTick,
+      totalJobsProcessed: this.totalJobsProcessed,
+      projection: {
+        lastAttemptAt: this.lastProjectionAttemptAt,
+        lastSuccessAt: this.lastProjectionSuccessAt,
+        lastError: this.lastProjectionError,
+        guildsProcessed: this.lastProjectionGuildsProcessed,
+        totalGenerated: this.lastProjectionTotalGenerated,
+        failedGuilds: this.lastProjectionFailedGuilds,
+      },
+    };
+  }
+
+  /**
    * Starts the background scheduler loop.
    */
   start(): void {
     if (this.isRunning) return;
     this.isRunning = true;
+    this.startedAt = new Date();
+    this.stoppedAt = null;
     logger.info('Starting Academic Scheduler Worker...', {
       intervalMs: this.pollIntervalMs,
       projectionIntervalMs: this.projectionIntervalMs,
@@ -54,6 +138,7 @@ export class SchedulerWorker {
   async stop(): Promise<void> {
     if (!this.isRunning) return;
     this.isRunning = false;
+    this.stoppedAt = new Date();
     if (this.timer) {
       clearInterval(this.timer);
       this.timer = null;
@@ -78,6 +163,8 @@ export class SchedulerWorker {
     }
 
     this.isProcessing = true;
+    this.lastTickStartedAt = new Date();
+    this.jobsProcessedLastTick = 0;
     try {
       // 1. Check if rolling-window projection is due (startup or every 12 hours)
       await this.maybeRunRollingProjection();
@@ -95,8 +182,18 @@ export class SchedulerWorker {
         for (const job of jobs) {
           await this.notificationService.processJob(job);
         }
+        this.jobsProcessedLastTick = jobs.length;
+        this.totalJobsProcessed += jobs.length;
       }
+
+      // Record successful tick progress
+      this.lastSuccessfulTickAt = new Date();
+      this.consecutiveTickErrors = 0;
     } catch (err) {
+      const errorMsg = err instanceof Error ? err.message : String(err);
+      this.lastTickError = errorMsg;
+      this.lastTickErrorAt = new Date();
+      this.consecutiveTickErrors++;
       logger.error('Error occurred during SchedulerWorker tick cycle', err);
     } finally {
       this.isProcessing = false;
@@ -118,23 +215,33 @@ export class SchedulerWorker {
     }
 
     this.isProjecting = true;
+    this.lastProjectionAttemptAt = new Date();
     try {
       logger.info('Running rolling-window schedule projection across active guilds...');
       const result = await this.scheduleService.projectAllActiveGuildsRollingOccurrences(28);
       this.lastProjectionAt = now;
+      this.lastProjectionSuccessAt = new Date();
+      this.lastProjectionGuildsProcessed = result.guildsProcessed;
+      this.lastProjectionTotalGenerated = result.totalGenerated;
+      this.lastProjectionFailedGuilds = result.failedGuilds ?? 0;
+
       if (result.failedGuilds && result.failedGuilds > 0) {
+        this.lastProjectionError = `Partial failure: ${result.failedGuilds} guild(s) failed projection`;
         logger.warn('Rolling-window schedule projection completed with partial failures', {
           guildsProcessed: result.guildsProcessed,
           totalGenerated: result.totalGenerated,
           failedGuilds: result.failedGuilds,
         });
       } else {
+        this.lastProjectionError = null;
         logger.info('Completed rolling-window schedule projection', {
           guildsProcessed: result.guildsProcessed,
           totalGenerated: result.totalGenerated,
         });
       }
     } catch (err) {
+      const errorMsg = err instanceof Error ? err.message : String(err);
+      this.lastProjectionError = errorMsg;
       // Log error but do not crash worker; allow next tick to continue dispatching reminders
       logger.error('Error occurred during rolling-window schedule projection', err);
     } finally {

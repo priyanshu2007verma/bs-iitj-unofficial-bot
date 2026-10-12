@@ -10,10 +10,16 @@ import { ScheduleRepository } from '../scheduling/repositories/schedule.reposito
 import { ScheduleService } from '../scheduling/services/schedule.service.js';
 import { NotificationService } from '../scheduling/services/notification.service.js';
 import { GuildConfigRepository } from '../database/repositories/guild-config.repository.js';
-import { SchedulerWorker } from '../scheduling/worker.js';
+import {
+  SchedulerWorker,
+  setActiveSchedulerWorker,
+  getActiveSchedulerWorker,
+} from '../scheduling/worker.js';
 
 let activeWorker: SchedulerWorker | null = null;
 let activeHealthServer: HealthServer | null = null;
+
+export { getActiveSchedulerWorker, setActiveSchedulerWorker };
 
 export function createDiscordClient(): Client {
   // Use minimum required Gateway intents for slash commands and member notifications
@@ -56,6 +62,7 @@ export function setupGracefulShutdown(client: Client): void {
       // 2. Stop scheduler worker gracefully
       if (activeWorker) {
         await activeWorker.stop();
+        setActiveSchedulerWorker(null);
         activeWorker = null;
       }
 
@@ -130,6 +137,7 @@ export async function startBot(config: Config): Promise<Client> {
         pollIntervalMs: 30000,
         batchSize: 10,
       });
+      setActiveSchedulerWorker(activeWorker);
       activeWorker.start();
     } catch (err) {
       logger.warn('Failed to initialize background SchedulerWorker on startup', {

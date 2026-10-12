@@ -337,5 +337,130 @@ describe('Schedule Cancellation and Job Reconciliation', () => {
 
       await worker.stop();
     });
+
+    it('tracks comprehensive operational state during successful ticks, failed ticks, and lifecycle transitions', async () => {
+      const mockReminderRepo = {
+        recoverStaleJobs: vi.fn().mockResolvedValue(1),
+        claimDueJobs: vi
+          .fn()
+          .mockResolvedValueOnce([{ id: 'job-1' }])
+          .mockRejectedValueOnce(new Error('Database deadlock during claimDueJobs'))
+          .mockResolvedValueOnce([]),
+      };
+
+      const mockScheduleService = {
+        projectAllActiveGuildsRollingOccurrences: vi.fn().mockResolvedValue({
+          guildsProcessed: 2,
+          totalGenerated: 10,
+          failedGuilds: 0,
+        }),
+      };
+
+      const mockNotificationService = {
+        processJob: vi.fn().mockResolvedValue(undefined),
+      };
+
+      const worker = new SchedulerWorker(
+        mockReminderRepo as unknown as ReminderRepository,
+        mockScheduleService as unknown as ScheduleService,
+        mockNotificationService as unknown as NotificationService,
+        {
+          pollIntervalMs: 30000,
+          projectionIntervalMs: 12 * 60 * 60 * 1000,
+        },
+      );
+
+      // 1. Initial stopped state before start
+      const initialStatus = worker.getStatus();
+      expect(initialStatus.isRunning).toBe(false);
+      expect(initialStatus.isProcessing).toBe(false);
+      expect(initialStatus.startedAt).toBeNull();
+      expect(initialStatus.stoppedAt).toBeNull();
+      expect(initialStatus.lastSuccessfulTickAt).toBeNull();
+      expect(initialStatus.lastTickError).toBeNull();
+
+      // 2. Start worker and await initial tick
+      worker.start();
+      await new Promise((res) => setTimeout(res, 50));
+
+      const runningStatus = worker.getStatus();
+      expect(runningStatus.isRunning).toBe(true);
+      expect(runningStatus.startedAt).toBeInstanceOf(Date);
+      expect(runningStatus.lastSuccessfulTickAt).toBeInstanceOf(Date);
+      expect(runningStatus.lastTickError).toBeNull();
+      expect(runningStatus.consecutiveTickErrors).toBe(0);
+      expect(runningStatus.jobsProcessedLastTick).toBe(1);
+      expect(runningStatus.totalJobsProcessed).toBe(1);
+      expect(runningStatus.projection.lastSuccessAt).toBeInstanceOf(Date);
+      expect(runningStatus.projection.guildsProcessed).toBe(2);
+      expect(runningStatus.projection.totalGenerated).toBe(10);
+      expect(runningStatus.projection.failedGuilds).toBe(0);
+
+      // 3. Trigger tick that fails (claimDueJobs throws)
+      await worker.tick();
+      const failedStatus = worker.getStatus();
+      expect(failedStatus.isRunning).toBe(true);
+      expect(failedStatus.lastTickError).toContain('Database deadlock during claimDueJobs');
+      expect(failedStatus.lastTickErrorAt).toBeInstanceOf(Date);
+      expect(failedStatus.consecutiveTickErrors).toBe(1);
+
+      // 4. Trigger recovery tick that succeeds
+      await worker.tick();
+      const recoveredStatus = worker.getStatus();
+      expect(recoveredStatus.consecutiveTickErrors).toBe(0);
+      expect(recoveredStatus.lastSuccessfulTickAt).toBeInstanceOf(Date);
+      // lastSuccessfulTickAt is newer than the error
+      expect(recoveredStatus.lastSuccessfulTickAt!.getTime()).toBeGreaterThanOrEqual(
+        failedStatus.lastTickErrorAt!.getTime(),
+      );
+
+      // 5. Gracefully stop worker
+      await worker.stop();
+      const stoppedStatus = worker.getStatus();
+      expect(stoppedStatus.isRunning).toBe(false);
+      expect(stoppedStatus.stoppedAt).toBeInstanceOf(Date);
+    });
+
+    it('records partial projection failure metrics accurately without crashing tick', async () => {
+      const mockReminderRepo = {
+        recoverStaleJobs: vi.fn().mockResolvedValue(0),
+        claimDueJobs: vi.fn().mockResolvedValue([]),
+      };
+
+      const mockScheduleService = {
+        projectAllActiveGuildsRollingOccurrences: vi.fn().mockResolvedValue({
+          guildsProcessed: 1,
+          totalGenerated: 4,
+          failedGuilds: 1,
+        }),
+      };
+
+      const mockNotificationService = {
+        processJob: vi.fn(),
+      };
+
+      const worker = new SchedulerWorker(
+        mockReminderRepo as unknown as ReminderRepository,
+        mockScheduleService as unknown as ScheduleService,
+        mockNotificationService as unknown as NotificationService,
+        {
+          pollIntervalMs: 30000,
+          projectionIntervalMs: 12 * 60 * 60 * 1000,
+        },
+      );
+
+      worker.start();
+      await new Promise((res) => setTimeout(res, 50));
+
+      const status = worker.getStatus();
+      expect(status.projection.failedGuilds).toBe(1);
+      expect(status.projection.guildsProcessed).toBe(1);
+      expect(status.projection.totalGenerated).toBe(4);
+      expect(status.projection.lastError).toContain(
+        'Partial failure: 1 guild(s) failed projection',
+      );
+
+      await worker.stop();
+    });
   });
 });
