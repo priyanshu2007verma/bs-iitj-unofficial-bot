@@ -26,6 +26,9 @@ interface RawAnnouncementRow {
   total_recipients: number;
   delivered_count: number;
   failed_count: number;
+  locked_by?: string | null;
+  locked_at?: Date | string | null;
+  lease_expires_at?: Date | string | null;
   created_at: Date | string;
   updated_at: Date | string;
 }
@@ -61,6 +64,9 @@ function mapAnnouncementRow(row: RawAnnouncementRow): Announcement {
     totalRecipients: Number(row.total_recipients ?? 0),
     deliveredCount: Number(row.delivered_count ?? 0),
     failedCount: Number(row.failed_count ?? 0),
+    lockedBy: row.locked_by ?? null,
+    lockedAt: row.locked_at ? new Date(row.locked_at) : null,
+    leaseExpiresAt: row.lease_expires_at ? new Date(row.lease_expires_at) : null,
     createdAt: new Date(row.created_at),
     updatedAt: new Date(row.updated_at),
   };
@@ -155,25 +161,54 @@ export class AnnouncementRepository {
   }
 
   /**
-   * Updates an announcement's operational lifecycle status.
+   * Updates an announcement's operational lifecycle status with optional owner fencing.
+   * If transitioning to terminal states ('completed', 'failed', 'cancelled'), clears lease fields.
    */
   async updateStatus(
     id: string,
     status: AnnouncementStatus,
+    ownerToken?: string | null,
     client?: pg.PoolClient,
   ): Promise<boolean> {
     const executor = client || this.pool;
-    const query = `
-      UPDATE announcements
-      SET status = $1, updated_at = NOW()
-      WHERE id = $2;
-    `;
-    const res = await executor.query(query, [status, id]);
+    let query: string;
+    let params: unknown[];
+
+    const isTerminal = ['completed', 'failed', 'cancelled'].includes(status);
+
+    if (ownerToken) {
+      query = `
+        UPDATE announcements
+        SET status = $1,
+            locked_by = CASE WHEN $2 = TRUE THEN NULL ELSE locked_by END,
+            locked_at = CASE WHEN $2 = TRUE THEN NULL ELSE locked_at END,
+            lease_expires_at = CASE WHEN $2 = TRUE THEN NULL ELSE lease_expires_at END,
+            updated_at = NOW()
+        WHERE id = $3 
+          AND locked_by = $4
+          AND (lease_expires_at IS NULL OR lease_expires_at > NOW());
+      `;
+      params = [status, isTerminal, id, ownerToken];
+    } else {
+      query = `
+        UPDATE announcements
+        SET status = $1,
+            locked_by = CASE WHEN $2 = TRUE THEN NULL ELSE locked_by END,
+            locked_at = CASE WHEN $2 = TRUE THEN NULL ELSE locked_at END,
+            lease_expires_at = CASE WHEN $2 = TRUE THEN NULL ELSE lease_expires_at END,
+            updated_at = NOW()
+        WHERE id = $3;
+      `;
+      params = [status, isTerminal, id];
+    }
+
+    const res = await executor.query(query, params);
     return (res.rowCount ?? 0) > 0;
   }
 
   /**
    * Updates the public channel announcement publication outcome.
+   * Optionally fenced by ownerToken.
    */
   async updateChannelPublication(
     id: string,
@@ -181,24 +216,50 @@ export class AnnouncementRepository {
       channelStatus: AnnouncementChannelStatus;
       channelMessageId?: string | null;
       channelError?: string | null;
+      ownerToken?: string | null;
     },
     client?: pg.PoolClient,
   ): Promise<boolean> {
     const executor = client || this.pool;
-    const query = `
-      UPDATE announcements
-      SET channel_status = $1,
-          channel_message_id = COALESCE($2, channel_message_id),
-          channel_error = $3,
-          updated_at = NOW()
-      WHERE id = $4;
-    `;
-    const res = await executor.query(query, [
-      result.channelStatus,
-      result.channelMessageId ?? null,
-      result.channelError ?? null,
-      id,
-    ]);
+    let query: string;
+    let params: unknown[];
+
+    if (result.ownerToken) {
+      query = `
+        UPDATE announcements
+        SET channel_status = $1,
+            channel_message_id = COALESCE($2, channel_message_id),
+            channel_error = $3,
+            updated_at = NOW()
+        WHERE id = $4 
+          AND locked_by = $5
+          AND (lease_expires_at IS NULL OR lease_expires_at > NOW());
+      `;
+      params = [
+        result.channelStatus,
+        result.channelMessageId ?? null,
+        result.channelError ?? null,
+        id,
+        result.ownerToken,
+      ];
+    } else {
+      query = `
+        UPDATE announcements
+        SET channel_status = $1,
+            channel_message_id = COALESCE($2, channel_message_id),
+            channel_error = $3,
+            updated_at = NOW()
+        WHERE id = $4;
+      `;
+      params = [
+        result.channelStatus,
+        result.channelMessageId ?? null,
+        result.channelError ?? null,
+        id,
+      ];
+    }
+
+    const res = await executor.query(query, params);
     return (res.rowCount ?? 0) > 0;
   }
 
@@ -252,7 +313,7 @@ export class AnnouncementRepository {
         insertedCount += res.rowCount ?? 0;
       }
 
-      // Update total_recipients count on parent announcement
+      // Update total_recipients count on parent announcement (strictly during draft/creation)
       await dbClient.query(
         `
         UPDATE announcements
@@ -260,7 +321,7 @@ export class AnnouncementRepository {
           SELECT COUNT(*) FROM announcement_deliveries WHERE announcement_id = $1
         ),
         updated_at = NOW()
-        WHERE id = $1;
+        WHERE id = $1 AND status = 'draft';
         `,
         [announcementId],
       );
@@ -285,6 +346,7 @@ export class AnnouncementRepository {
   /**
    * Records a recipient's delivery outcome.
    * Atomically updates recipient state and increments attempts.
+   * Optionally fenced by parent announcement ownerToken.
    */
   async recordRecipientDelivery(
     announcementId: string,
@@ -293,33 +355,83 @@ export class AnnouncementRepository {
       status: AnnouncementDeliveryStatus;
       errorCode?: string | null;
       errorMessage?: string | null;
+      ownerToken?: string | null;
     },
-  ): Promise<void> {
-    const query = `
-      UPDATE announcement_deliveries
-      SET status = $1,
-          error_code = $2,
-          error_message = $3,
-          attempts = attempts + 1,
-          sent_at = CASE WHEN $1 = 'delivered' THEN NOW() ELSE sent_at END,
-          updated_at = NOW()
-      WHERE announcement_id = $4 AND user_id = $5;
-    `;
-    await this.pool.query(query, [
-      result.status,
-      result.errorCode ?? null,
-      result.errorMessage ?? null,
-      announcementId,
-      userId,
-    ]);
+  ): Promise<boolean> {
+    let query: string;
+    let params: unknown[];
+
+    if (result.ownerToken) {
+      query = `
+        UPDATE announcement_deliveries
+        SET status = $1,
+            error_code = $2,
+            error_message = $3,
+            attempts = attempts + 1,
+            sent_at = CASE WHEN $1 = 'delivered' THEN NOW() ELSE sent_at END,
+            updated_at = NOW()
+        WHERE announcement_id = $4 
+          AND user_id = $5
+          AND EXISTS (
+            SELECT 1 FROM announcements a
+            WHERE a.id = $4 
+              AND a.locked_by = $6
+              AND (a.lease_expires_at IS NULL OR a.lease_expires_at > NOW())
+          );
+      `;
+      params = [
+        result.status,
+        result.errorCode ?? null,
+        result.errorMessage ?? null,
+        announcementId,
+        userId,
+        result.ownerToken,
+      ];
+    } else {
+      query = `
+        UPDATE announcement_deliveries
+        SET status = $1,
+            error_code = $2,
+            error_message = $3,
+            attempts = attempts + 1,
+            sent_at = CASE WHEN $1 = 'delivered' THEN NOW() ELSE sent_at END,
+            updated_at = NOW()
+        WHERE announcement_id = $4 AND user_id = $5;
+      `;
+      params = [
+        result.status,
+        result.errorCode ?? null,
+        result.errorMessage ?? null,
+        announcementId,
+        userId,
+      ];
+    }
+
+    const res = await this.pool.query(query, params);
+    return (res.rowCount ?? 0) > 0;
   }
 
   /**
    * Syncs parent delivered_count and failed_count counters from recipient records
    * and evaluates parent status based on channel and DM delivery completion invariants.
+   * If ownerToken is supplied, updates only if the caller still owns the lease.
+   * If transitioning to terminal status ('completed' or 'failed'), clears lease fields.
    */
-  async syncCounters(announcementId: string, client?: pg.PoolClient): Promise<void> {
+  async syncCounters(
+    announcementId: string,
+    ownerToken?: string | null,
+    client?: pg.PoolClient,
+  ): Promise<boolean> {
     const executor = client || this.pool;
+    let whereClause = 'WHERE a.id = $1';
+    const params: unknown[] = [announcementId];
+
+    if (ownerToken) {
+      whereClause +=
+        ' AND a.locked_by = $2 AND (a.lease_expires_at IS NULL OR a.lease_expires_at > NOW())';
+      params.push(ownerToken);
+    }
+
     const query = `
       UPDATE announcements a
       SET delivered_count = counts.delivered_cnt,
@@ -354,6 +466,36 @@ export class AnnouncementRepository {
 
             ELSE a.status
           END,
+          locked_by = CASE
+            WHEN (
+              (a.channel_status = 'failed' AND counts.pending_cnt = 0) OR
+              (a.channel_status IN ('delivered', 'skipped') AND (
+                (a.dm_broadcast = FALSE OR counts.total_cnt = 0) OR
+                (counts.pending_cnt = 0)
+              ))
+            ) THEN NULL
+            ELSE a.locked_by
+          END,
+          locked_at = CASE
+            WHEN (
+              (a.channel_status = 'failed' AND counts.pending_cnt = 0) OR
+              (a.channel_status IN ('delivered', 'skipped') AND (
+                (a.dm_broadcast = FALSE OR counts.total_cnt = 0) OR
+                (counts.pending_cnt = 0)
+              ))
+            ) THEN NULL
+            ELSE a.locked_at
+          END,
+          lease_expires_at = CASE
+            WHEN (
+              (a.channel_status = 'failed' AND counts.pending_cnt = 0) OR
+              (a.channel_status IN ('delivered', 'skipped') AND (
+                (a.dm_broadcast = FALSE OR counts.total_cnt = 0) OR
+                (counts.pending_cnt = 0)
+              ))
+            ) THEN NULL
+            ELSE a.lease_expires_at
+          END,
           updated_at = NOW()
       FROM (
         SELECT 
@@ -364,9 +506,10 @@ export class AnnouncementRepository {
         FROM announcement_deliveries
         WHERE announcement_id = $1
       ) counts
-      WHERE a.id = $1;
+      ${whereClause};
     `;
-    await executor.query(query, [announcementId]);
+    const res = await executor.query(query, params);
+    return (res.rowCount ?? 0) > 0;
   }
 
   /**
@@ -436,7 +579,11 @@ export class AnnouncementRepository {
         SET status = 'pending', updated_at = NOW()
         WHERE announcement_id = $1
           AND status = 'failed'
-          AND user_id = ANY($2::text[]);
+          AND user_id = ANY($2::text[])
+          AND EXISTS (
+            SELECT 1 FROM announcements a
+            WHERE a.id = $1 AND a.status != 'processing'
+          );
       `;
       params = [announcementId, userIds];
     } else {
@@ -444,12 +591,193 @@ export class AnnouncementRepository {
         UPDATE announcement_deliveries
         SET status = 'pending', updated_at = NOW()
         WHERE announcement_id = $1
-          AND status = 'failed';
+          AND status = 'failed'
+          AND EXISTS (
+            SELECT 1 FROM announcements a
+            WHERE a.id = $1 AND a.status != 'processing'
+          );
       `;
       params = [announcementId];
     }
 
     const res = await this.pool.query(query, params);
     return res.rowCount ?? 0;
+  }
+
+  /**
+   * Retrieves pending recipient deliveries for an announcement up to batchLimit.
+   * Strictly filters for status = 'pending'.
+   */
+  async getPendingDeliveries(
+    announcementId: string,
+    limit: number = 50,
+  ): Promise<AnnouncementDelivery[]> {
+    const query = `
+      SELECT *
+      FROM announcement_deliveries
+      WHERE announcement_id = $1 AND status = 'pending'
+      ORDER BY created_at ASC
+      LIMIT $2;
+    `;
+    const res = await this.pool.query<RawDeliveryRow>(query, [announcementId, limit]);
+    return res.rows.map(mapDeliveryRow);
+  }
+
+  /**
+   * Atomically claims queued announcements using FOR UPDATE SKIP LOCKED.
+   * Assigns a unique owner token, sets locked_at, and establishes lease_expires_at within an atomic transaction.
+   */
+  async claimQueuedAnnouncements(
+    ownerToken: string,
+    limit: number = 5,
+    leaseDurationSeconds: number = 120,
+  ): Promise<Announcement[]> {
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+
+      const selectSql = `
+        SELECT *
+        FROM announcements
+        WHERE status = 'queued'
+        ORDER BY created_at ASC
+        LIMIT $1
+        FOR UPDATE SKIP LOCKED;
+      `;
+
+      const res = await client.query<RawAnnouncementRow>(selectSql, [limit]);
+      if (res.rowCount === 0) {
+        await client.query('COMMIT');
+        return [];
+      }
+
+      const ids = res.rows.map((r) => r.id);
+      await client.query(
+        `
+        UPDATE announcements
+        SET status = 'processing',
+            locked_by = $1,
+            locked_at = NOW(),
+            lease_expires_at = NOW() + ($2 || ' seconds')::interval,
+            updated_at = NOW()
+        WHERE id = ANY($3::uuid[]);
+        `,
+        [ownerToken, leaseDurationSeconds, ids],
+      );
+
+      await client.query('COMMIT');
+
+      // Return updated representations with ownership populated
+      return res.rows.map((row) => ({
+        ...mapAnnouncementRow(row),
+        status: 'processing' as const,
+        lockedBy: ownerToken,
+        lockedAt: new Date(),
+        leaseExpiresAt: new Date(Date.now() + leaseDurationSeconds * 1000),
+      }));
+    } catch (err) {
+      await client.query('ROLLBACK');
+      throw err;
+    } finally {
+      client.release();
+    }
+  }
+
+  /**
+   * Atomically claims abandoned or interrupted announcements stuck in 'processing'
+   * where the previous lease has genuinely expired (lease_expires_at < NOW()).
+   * Uses FOR UPDATE SKIP LOCKED and assigns the new owner token within an atomic transaction.
+   */
+  async claimInterruptedProcessingAnnouncements(
+    ownerToken: string,
+    limit: number = 5,
+    leaseDurationSeconds: number = 120,
+  ): Promise<Announcement[]> {
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+
+      const selectSql = `
+        SELECT *
+        FROM announcements
+        WHERE status = 'processing'
+          AND (lease_expires_at IS NULL OR lease_expires_at < NOW())
+        ORDER BY lease_expires_at ASC NULLS FIRST, updated_at ASC
+        LIMIT $1
+        FOR UPDATE SKIP LOCKED;
+      `;
+
+      const res = await client.query<RawAnnouncementRow>(selectSql, [limit]);
+      if (res.rowCount === 0) {
+        await client.query('COMMIT');
+        return [];
+      }
+
+      const ids = res.rows.map((r) => r.id);
+      await client.query(
+        `
+        UPDATE announcements
+        SET locked_by = $1,
+            locked_at = NOW(),
+            lease_expires_at = NOW() + ($2 || ' seconds')::interval,
+            updated_at = NOW()
+        WHERE id = ANY($3::uuid[]);
+        `,
+        [ownerToken, leaseDurationSeconds, ids],
+      );
+
+      await client.query('COMMIT');
+
+      return res.rows.map((row) => ({
+        ...mapAnnouncementRow(row),
+        lockedBy: ownerToken,
+        lockedAt: new Date(),
+        leaseExpiresAt: new Date(Date.now() + leaseDurationSeconds * 1000),
+      }));
+    } catch (err) {
+      await client.query('ROLLBACK');
+      throw err;
+    } finally {
+      client.release();
+    }
+  }
+
+  /**
+   * Extends the heartbeat lease for an actively processing announcement.
+   * Strictly validates that the caller still matches locked_by and that status is 'processing'.
+   * Returns true if heartbeat successfully extended, false if lease was stolen/lost.
+   */
+  async touchAnnouncementHeartbeat(
+    announcementId: string,
+    ownerToken: string,
+    extensionSeconds: number = 120,
+  ): Promise<boolean> {
+    const query = `
+      UPDATE announcements
+      SET lease_expires_at = NOW() + ($1 || ' seconds')::interval,
+          updated_at = NOW()
+      WHERE id = $2 
+        AND status = 'processing' 
+        AND locked_by = $3
+        AND (lease_expires_at IS NULL OR lease_expires_at > NOW());
+    `;
+    const res = await this.pool.query(query, [extensionSeconds, announcementId, ownerToken]);
+    return (res.rowCount ?? 0) > 0;
+  }
+
+  /**
+   * Verifies whether a worker still owns an active, unexpired lease on an announcement.
+   */
+  async verifyOwnership(announcementId: string, ownerToken: string): Promise<boolean> {
+    const query = `
+      SELECT 1
+      FROM announcements
+      WHERE id = $1 
+        AND status = 'processing' 
+        AND locked_by = $2 
+        AND (lease_expires_at IS NULL OR lease_expires_at > NOW());
+    `;
+    const res = await this.pool.query(query, [announcementId, ownerToken]);
+    return (res.rowCount ?? 0) > 0;
   }
 }

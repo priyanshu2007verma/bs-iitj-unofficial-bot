@@ -344,6 +344,40 @@ export class ReminderRepository {
     return Boolean(res.rows[0].dms_enabled);
   }
 
+  /**
+   * Retrieves notification preferences for a batch of members in a guild.
+   * Returns a Map of userId -> dmsEnabled. If absent, defaults to true (opted in).
+   */
+  async getMemberPreferencesBatch(
+    guildId: string,
+    userIds: string[],
+  ): Promise<Map<string, boolean>> {
+    const preferencesMap = new Map<string, boolean>();
+    if (userIds.length === 0) return preferencesMap;
+
+    const query = `
+      SELECT user_id, dms_enabled
+      FROM member_notification_preferences
+      WHERE guild_id = $1 AND user_id = ANY($2::text[]);
+    `;
+    const res = await this.pool.query<{ user_id: string; dms_enabled: boolean }>(query, [
+      guildId,
+      userIds,
+    ]);
+    for (const row of res.rows) {
+      preferencesMap.set(row.user_id, Boolean(row.dms_enabled));
+    }
+
+    // Default missing members to true
+    for (const uid of userIds) {
+      if (!preferencesMap.has(uid)) {
+        preferencesMap.set(uid, true);
+      }
+    }
+
+    return preferencesMap;
+  }
+
   async setMemberPreference(guildId: string, userId: string, dmsEnabled: boolean): Promise<void> {
     const query = `
       INSERT INTO member_notification_preferences (guild_id, user_id, dms_enabled)

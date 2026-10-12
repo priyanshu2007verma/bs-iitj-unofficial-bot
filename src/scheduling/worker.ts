@@ -1,6 +1,7 @@
 import { ReminderRepository } from './repositories/reminder.repository.js';
 import { ScheduleService } from './services/schedule.service.js';
 import { NotificationService } from './services/notification.service.js';
+import type { AnnouncementService } from '../announcements/services/announcement.service.js';
 import { logger } from '../shared/logger.js';
 
 export interface SchedulerWorkerOptions {
@@ -77,6 +78,7 @@ export class SchedulerWorker {
     private readonly reminderRepo: ReminderRepository,
     readonly scheduleService: ScheduleService,
     private readonly notificationService: NotificationService,
+    private readonly announcementService?: AnnouncementService,
     options?: SchedulerWorkerOptions,
   ) {
     this.pollIntervalMs = options?.pollIntervalMs ?? 30000;
@@ -184,6 +186,18 @@ export class SchedulerWorker {
         }
         this.jobsProcessedLastTick = jobs.length;
         this.totalJobsProcessed += jobs.length;
+      }
+
+      // 4. Periodic Announcement Dispatcher tick (isolated from academic reminder failures)
+      if (this.announcementService) {
+        try {
+          await this.announcementService.tick();
+        } catch (announcementErr) {
+          logger.error('Error during AnnouncementService background tick in SchedulerWorker', {
+            error:
+              announcementErr instanceof Error ? announcementErr.message : String(announcementErr),
+          });
+        }
       }
 
       // Record successful tick progress

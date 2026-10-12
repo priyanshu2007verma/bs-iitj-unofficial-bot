@@ -657,5 +657,33 @@ describe('Schedule and Reminder Repositories (Parameterized SQL)', () => {
       expect(sql).toContain("WHERE job_id = $1 AND status IN ('delivered', 'sent')");
       expect(params).toEqual(['job-xyz']);
     });
+
+    it('queries member notification preferences in batch with fallback default', async () => {
+      const mockPool = {
+        query: vi.fn().mockResolvedValue({
+          rows: [
+            { user_id: 'user-101', dms_enabled: true },
+            { user_id: 'user-102', dms_enabled: false },
+          ],
+          rowCount: 2,
+        }),
+      };
+
+      const repo = new ReminderRepository(mockPool as unknown as Pool);
+      const preferences = await repo.getMemberPreferencesBatch('guild-1', [
+        'user-101',
+        'user-102',
+        'user-103',
+      ]);
+
+      expect(preferences.get('user-101')).toBe(true);
+      expect(preferences.get('user-102')).toBe(false);
+      expect(preferences.get('user-103')).toBe(true); // default true when absent
+      expect(mockPool.query).toHaveBeenCalledTimes(1);
+      const [sql, params] = mockPool.query.mock.calls[0] as [string, unknown[]];
+      expect(sql).toContain('FROM member_notification_preferences');
+      expect(sql).toContain('WHERE guild_id = $1 AND user_id = ANY($2::text[])');
+      expect(params).toEqual(['guild-1', ['user-101', 'user-102', 'user-103']]);
+    });
   });
 });

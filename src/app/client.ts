@@ -10,6 +10,8 @@ import { ScheduleRepository } from '../scheduling/repositories/schedule.reposito
 import { ScheduleService } from '../scheduling/services/schedule.service.js';
 import { NotificationService } from '../scheduling/services/notification.service.js';
 import { GuildConfigRepository } from '../database/repositories/guild-config.repository.js';
+import { AnnouncementRepository } from '../announcements/repositories/announcement.repository.js';
+import { AnnouncementService } from '../announcements/services/announcement.service.js';
 import {
   SchedulerWorker,
   setActiveSchedulerWorker,
@@ -127,16 +129,29 @@ export async function startBot(config: Config): Promise<Client> {
       const guildConfigRepo = new GuildConfigRepository(pool);
       const scheduleService = new ScheduleService(pool, scheduleRepo, reminderRepo);
       const notificationService = new NotificationService(client, reminderRepo, guildConfigRepo);
+      const announcementRepo = new AnnouncementRepository(pool);
+      const announcementService = new AnnouncementService(
+        client,
+        pool,
+        announcementRepo,
+        reminderRepo,
+      );
 
       // Run startup diagnostics on configured development guild
       if (config.DISCORD_DEVELOPMENT_GUILD_ID) {
         await runStartupGuildDiagnostics(guildConfigRepo, config.DISCORD_DEVELOPMENT_GUILD_ID);
       }
 
-      activeWorker = new SchedulerWorker(reminderRepo, scheduleService, notificationService, {
-        pollIntervalMs: 30000,
-        batchSize: 10,
-      });
+      activeWorker = new SchedulerWorker(
+        reminderRepo,
+        scheduleService,
+        notificationService,
+        announcementService,
+        {
+          pollIntervalMs: 30000,
+          batchSize: 10,
+        },
+      );
       setActiveSchedulerWorker(activeWorker);
       activeWorker.start();
     } catch (err) {

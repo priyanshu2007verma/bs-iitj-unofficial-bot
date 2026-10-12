@@ -189,6 +189,26 @@ describe('AnnouncementRepository (Parameterized SQL & State Transitions)', () =>
     ]);
   });
 
+  it('fences recordRecipientDelivery by parent locked_by when ownerToken is provided', async () => {
+    const mockPool = {
+      query: vi.fn().mockResolvedValue({ rowCount: 1 }),
+    };
+
+    const repo = new AnnouncementRepository(mockPool as unknown as Pool);
+    const success = await repo.recordRecipientDelivery('ann-uuid-1', 'user-1', {
+      status: 'delivered',
+      ownerToken: 'worker-token-xyz',
+    });
+
+    expect(success).toBe(true);
+    const [sql, params] = mockPool.query.mock.calls[0];
+    expect(sql).toContain('EXISTS (');
+    expect(sql).toContain('WHERE a.id = $4');
+    expect(sql).toContain('AND a.locked_by = $6');
+    expect(sql).toContain('AND (a.lease_expires_at IS NULL OR a.lease_expires_at > NOW())');
+    expect(params).toEqual(['delivered', null, null, 'ann-uuid-1', 'user-1', 'worker-token-xyz']);
+  });
+
   it('aggregates delivery statistics accurately and respects guild boundary', async () => {
     const mockPool = {
       query: vi.fn().mockImplementation((sql: string) => {
@@ -354,6 +374,219 @@ describe('AnnouncementRepository (Parameterized SQL & State Transitions)', () =>
       expect(evaluateStatus('processing', 'delivered', true, 5, 2, 0, 3)).toBe('processing');
 
       expect(sqlCheck).toBeDefined();
+    });
+  });
+
+  describe('claiming and pending deliveries', () => {
+    it('retrieves pending recipient deliveries with limit', async () => {
+      const mockPool = {
+        query: vi.fn().mockResolvedValue({
+          rows: [
+            {
+              id: 'del-1',
+              announcement_id: 'ann-1',
+              guild_id: 'guild-1',
+              user_id: 'user-1',
+              status: 'pending',
+              error_code: null,
+              error_message: null,
+              attempts: 0,
+              sent_at: null,
+              created_at: new Date(),
+              updated_at: new Date(),
+            },
+          ],
+        }),
+      };
+
+      const repo = new AnnouncementRepository(mockPool as unknown as Pool);
+      const pending = await repo.getPendingDeliveries('ann-1', 25);
+
+      expect(pending).toHaveLength(1);
+      expect(pending[0].userId).toBe('user-1');
+      const [sql, params] = mockPool.query.mock.calls[0];
+      expect(sql).toContain("WHERE announcement_id = $1 AND status = 'pending'");
+      expect(params).toEqual(['ann-1', 25]);
+    });
+
+    it('claims queued announcements using FOR UPDATE SKIP LOCKED in a transaction', async () => {
+      const mockClient = {
+        query: vi
+          .fn()
+          .mockResolvedValueOnce({}) // BEGIN
+          .mockResolvedValueOnce({
+            rows: [
+              {
+                id: 'ann-queued-1',
+                guild_id: 'guild-1',
+                creator_id: 'user-admin',
+                title: 'Exam Alert',
+                content: 'Room changed',
+                target_channel_id: 'ch-1',
+                channel_message_id: null,
+                target_role_id: null,
+                dm_broadcast: false,
+                status: 'queued',
+                channel_status: 'pending',
+                channel_error: null,
+                total_recipients: 0,
+                delivered_count: 0,
+                failed_count: 0,
+                created_at: new Date(),
+                updated_at: new Date(),
+              },
+            ],
+            rowCount: 1,
+          }) // SELECT ... FOR UPDATE SKIP LOCKED
+          .mockResolvedValueOnce({ rowCount: 1 }) // UPDATE
+          .mockResolvedValueOnce({}), // COMMIT
+        release: vi.fn(),
+      };
+
+      const mockPool = {
+        connect: vi.fn().mockResolvedValue(mockClient),
+      };
+
+      const repo = new AnnouncementRepository(mockPool as unknown as Pool);
+      const claimed = await repo.claimQueuedAnnouncements('worker-queue-token', 5, 120);
+
+      expect(claimed).toHaveLength(1);
+      expect(claimed[0].id).toBe('ann-queued-1');
+      expect(claimed[0].lockedBy).toBe('worker-queue-token');
+      expect(mockClient.query).toHaveBeenCalledWith('BEGIN');
+      expect(mockClient.query).toHaveBeenCalledWith('COMMIT');
+      expect(mockClient.release).toHaveBeenCalled();
+
+      const selectCall = mockClient.query.mock.calls[1];
+      expect(selectCall[0]).toContain("WHERE status = 'queued'");
+      expect(selectCall[0]).toContain('FOR UPDATE SKIP LOCKED');
+
+      const updateCall = mockClient.query.mock.calls[2];
+      expect(updateCall[0]).toContain("SET status = 'processing'");
+      expect(updateCall[1]).toEqual(['worker-queue-token', 120, ['ann-queued-1']]);
+    });
+
+    it('returns empty list and commits cleanly when no queued announcements exist', async () => {
+      const mockClient = {
+        query: vi
+          .fn()
+          .mockResolvedValueOnce({}) // BEGIN
+          .mockResolvedValueOnce({ rows: [], rowCount: 0 }) // SELECT
+          .mockResolvedValueOnce({}), // COMMIT
+        release: vi.fn(),
+      };
+
+      const mockPool = {
+        connect: vi.fn().mockResolvedValue(mockClient),
+      };
+
+      const repo = new AnnouncementRepository(mockPool as unknown as Pool);
+      const claimed = await repo.claimQueuedAnnouncements('worker-queue-token', 5);
+
+      expect(claimed).toEqual([]);
+      expect(mockClient.query).toHaveBeenCalledWith('COMMIT');
+      expect(mockClient.release).toHaveBeenCalled();
+    });
+
+    it('claims abandoned processing announcements past stale threshold using FOR UPDATE SKIP LOCKED', async () => {
+      const mockClient = {
+        query: vi
+          .fn()
+          .mockResolvedValueOnce({}) // BEGIN
+          .mockResolvedValueOnce({
+            rows: [
+              {
+                id: 'ann-stale-1',
+                guild_id: 'guild-1',
+                creator_id: 'user-admin',
+                title: 'Stale Alert',
+                content: 'Details',
+                target_channel_id: 'ch-1',
+                channel_message_id: null,
+                target_role_id: null,
+                dm_broadcast: true,
+                status: 'processing',
+                channel_status: 'delivered',
+                channel_error: null,
+                total_recipients: 10,
+                delivered_count: 5,
+                failed_count: 0,
+                created_at: new Date('2026-10-12T09:00:00Z'),
+                updated_at: new Date('2026-10-12T09:00:00Z'),
+              },
+            ],
+            rowCount: 1,
+          }) // SELECT ... FOR UPDATE SKIP LOCKED
+          .mockResolvedValueOnce({ rowCount: 1 }) // UPDATE
+          .mockResolvedValueOnce({}), // COMMIT
+        release: vi.fn(),
+      };
+
+      const mockPool = {
+        connect: vi.fn().mockResolvedValue(mockClient),
+      };
+
+      const repo = new AnnouncementRepository(mockPool as unknown as Pool);
+      const claimed = await repo.claimInterruptedProcessingAnnouncements(
+        'worker-test-token',
+        5,
+        120,
+      );
+
+      expect(claimed).toHaveLength(1);
+      expect(claimed[0].id).toBe('ann-stale-1');
+      expect(claimed[0].lockedBy).toBe('worker-test-token');
+      expect(mockClient.query).toHaveBeenCalledWith('BEGIN');
+      expect(mockClient.query).toHaveBeenCalledWith('COMMIT');
+      expect(mockClient.release).toHaveBeenCalled();
+
+      const selectCall = mockClient.query.mock.calls[1];
+      expect(selectCall[0]).toContain("WHERE status = 'processing'");
+      expect(selectCall[0]).toContain('lease_expires_at < NOW()');
+      expect(selectCall[0]).toContain('FOR UPDATE SKIP LOCKED');
+      expect(selectCall[1]).toEqual([5]);
+
+      const updateCall = mockClient.query.mock.calls[2];
+      expect(updateCall[0]).toContain('locked_by = $1');
+      expect(updateCall[0]).toContain('lease_expires_at = NOW() + ($2 || ');
+      expect(updateCall[1]).toEqual(['worker-test-token', 120, ['ann-stale-1']]);
+    });
+
+    it('touches heartbeat lease for active announcement and rejects expired lease', async () => {
+      const mockPool = {
+        query: vi.fn().mockResolvedValue({ rowCount: 1 }),
+      };
+
+      const repo = new AnnouncementRepository(mockPool as unknown as Pool);
+      const success = await repo.touchAnnouncementHeartbeat(
+        'ann-heartbeat-1',
+        'worker-test-token',
+        60,
+      );
+
+      expect(success).toBe(true);
+      expect(mockPool.query).toHaveBeenCalledTimes(1);
+      const [sql, params] = mockPool.query.mock.calls[0];
+      expect(sql).toContain('SET lease_expires_at = NOW() + ($1 || ');
+      expect(sql).toContain(
+        "WHERE id = $2 \n        AND status = 'processing' \n        AND locked_by = $3\n        AND (lease_expires_at IS NULL OR lease_expires_at > NOW())",
+      );
+      expect(params).toEqual([60, 'ann-heartbeat-1', 'worker-test-token']);
+    });
+
+    it('verifies ownership check', async () => {
+      const mockPool = {
+        query: vi.fn().mockResolvedValue({ rowCount: 1 }),
+      };
+
+      const repo = new AnnouncementRepository(mockPool as unknown as Pool);
+      const verified = await repo.verifyOwnership('ann-1', 'worker-test-token');
+
+      expect(verified).toBe(true);
+      expect(mockPool.query).toHaveBeenCalledWith(expect.stringContaining('AND locked_by = $2'), [
+        'ann-1',
+        'worker-test-token',
+      ]);
     });
   });
 });

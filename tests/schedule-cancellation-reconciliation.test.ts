@@ -6,6 +6,7 @@ import type { NotificationService } from '../src/scheduling/services/notificatio
 import type { Pool } from 'pg';
 import type { ScheduleRepository } from '../src/scheduling/repositories/schedule.repository.js';
 import type { ReminderRepository } from '../src/scheduling/repositories/reminder.repository.js';
+import type { AnnouncementService } from '../src/announcements/services/announcement.service.js';
 
 describe('Schedule Cancellation and Job Reconciliation', () => {
   it('cancels an entire event series and cancels all pending/processing reminder jobs in PostgreSQL', async () => {
@@ -459,6 +460,62 @@ describe('Schedule Cancellation and Job Reconciliation', () => {
       expect(status.projection.lastError).toContain(
         'Partial failure: 1 guild(s) failed projection',
       );
+
+      await worker.stop();
+    });
+
+    it('invokes AnnouncementService.tick() during worker cycle and isolates announcement failures from reminder processing', async () => {
+      const mockReminderRepo = {
+        recoverStaleJobs: vi.fn().mockResolvedValue(0),
+        claimDueJobs: vi.fn().mockResolvedValue([
+          {
+            id: 'job-1',
+            guild_id: 'guild-1',
+            event_id: 'evt-1',
+            occurrence_id: 'occ-1',
+          },
+        ]),
+      };
+
+      const mockScheduleService = {
+        projectAllActiveGuildsRollingOccurrences: vi.fn().mockResolvedValue({
+          guildsProcessed: 1,
+          totalGenerated: 1,
+        }),
+      };
+
+      const mockNotificationService = {
+        processJob: vi.fn().mockResolvedValue(undefined),
+      };
+
+      const mockAnnouncementService = {
+        tick: vi.fn().mockRejectedValue(new Error('Simulated announcement error')),
+      };
+
+      const worker = new SchedulerWorker(
+        mockReminderRepo as unknown as ReminderRepository,
+        mockScheduleService as unknown as ScheduleService,
+        mockNotificationService as unknown as NotificationService,
+        mockAnnouncementService as unknown as AnnouncementService,
+        {
+          pollIntervalMs: 30000,
+        },
+      );
+
+      // Explicitly set running and invoke tick directly
+      (worker as unknown as { isRunning: boolean }).isRunning = true;
+      await worker.tick();
+
+      // Academic reminder delivery still processed completely despite announcement error
+      expect(mockNotificationService.processJob).toHaveBeenCalledWith(
+        expect.objectContaining({ id: 'job-1' }),
+      );
+      expect(mockAnnouncementService.tick).toHaveBeenCalledTimes(1);
+
+      // Worker operational status remained successful for academic reminders
+      const status = worker.getStatus();
+      expect(status.lastSuccessfulTickAt).toBeInstanceOf(Date);
+      expect(status.jobsProcessedLastTick).toBe(1);
 
       await worker.stop();
     });

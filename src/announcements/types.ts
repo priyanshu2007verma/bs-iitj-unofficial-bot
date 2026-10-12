@@ -22,6 +22,9 @@ export interface Announcement {
   totalRecipients: number;
   deliveredCount: number;
   failedCount: number;
+  lockedBy: string | null;
+  lockedAt: Date | null;
+  leaseExpiresAt: Date | null;
   createdAt: Date;
   updatedAt: Date;
 }
