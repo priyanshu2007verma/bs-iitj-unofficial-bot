@@ -99,7 +99,7 @@ export class ReminderRepository {
       await client.query(
         `
         UPDATE reminder_jobs
-        SET status = 'processing', locked_at = NOW(), attempts = attempts + 1, updated_at = NOW()
+        SET status = 'processing', locked_at = NOW(), last_attempt_at = NOW(), attempts = attempts + 1, updated_at = NOW()
         WHERE id = ANY($1::uuid[]);
         `,
         [jobIds],
@@ -116,10 +116,10 @@ export class ReminderRepository {
         scheduled_for: new Date(row.scheduled_for),
         status: 'processing',
         attempts: row.attempts + 1,
-        max_attempts: row.max_attempts,
+        max_attempts: row.max_attempts ?? 3,
         channel_delivery_status: row.channel_delivery_status,
-        channel_message_id: row.channel_message_id ?? null,
-        error_message: row.error_message ?? null,
+        channel_message_id: row.channel_message_id ?? row.channel_id ?? null,
+        error_message: row.error_message ?? row.channel_delivery_error ?? null,
         locked_at: new Date(),
         processed_at: row.processed_at ? new Date(row.processed_at) : null,
         created_at: new Date(row.created_at),
@@ -161,7 +161,10 @@ export class ReminderRepository {
           error_message = 'Recovered from stale locked state',
           updated_at = NOW()
       WHERE status = 'processing'
-        AND locked_at < NOW() - ($1 || ' minutes')::interval;
+        AND (
+          locked_at < NOW() - ($1 || ' minutes')::interval
+          OR (locked_at IS NULL AND last_attempt_at < NOW() - ($1 || ' minutes')::interval)
+        );
     `;
     const res = await this.pool.query(query, [staleThresholdMinutes]);
     return res.rowCount ?? 0;

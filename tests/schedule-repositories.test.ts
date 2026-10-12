@@ -108,6 +108,62 @@ describe('Schedule and Reminder Repositories (Parameterized SQL)', () => {
 
     const selectCall = queryMock.mock.calls[1][0];
     expect(selectCall).toContain('FOR UPDATE OF j SKIP LOCKED');
+
+    const updateCall = queryMock.mock.calls[2][0];
+    expect(updateCall).toContain("status = 'processing'");
+    expect(updateCall).toContain('locked_at = NOW()');
+    expect(updateCall).toContain('last_attempt_at = NOW()');
+    expect(updateCall).toContain('attempts = attempts + 1');
+  });
+
+  it('recovers stale jobs by resetting status, computing backoff, and clearing locked_at to NULL', async () => {
+    const mockPool = {
+      query: vi.fn().mockResolvedValue({ rowCount: 2 }),
+    };
+
+    const reminderRepo = new ReminderRepository(mockPool as unknown as Pool);
+    const recoveredCount = await reminderRepo.recoverStaleJobs(5);
+
+    expect(recoveredCount).toBe(2);
+    expect(mockPool.query).toHaveBeenCalledTimes(1);
+
+    const [queryText, queryParams] = mockPool.query.mock.calls[0];
+    expect(queryText).toContain("WHERE status = 'processing'");
+    expect(queryText).toContain('locked_at = NULL');
+    expect(queryText).toContain("error_message = 'Recovered from stale locked state'");
+    expect(queryText).toContain(
+      "status = CASE \n            WHEN attempts >= max_attempts THEN 'failed'",
+    );
+    expect(queryText).toContain('retry_after = CASE');
+    expect(queryText).toContain("locked_at < NOW() - ($1 || ' minutes')::interval");
+    expect(queryParams).toEqual([5]);
+  });
+
+  it('finalizes job execution by clearing locked_at and setting processed_at', async () => {
+    const mockPool = {
+      query: vi.fn().mockResolvedValue({ rowCount: 1 }),
+    };
+
+    const reminderRepo = new ReminderRepository(mockPool as unknown as Pool);
+    await reminderRepo.finalizeJob('job-123', {
+      status: 'completed',
+      channelDeliveryStatus: 'delivered',
+      channelMessageId: 'msg-456',
+    });
+
+    expect(mockPool.query).toHaveBeenCalledTimes(1);
+    const [queryText, queryParams] = mockPool.query.mock.calls[0];
+
+    expect(queryText).toContain('locked_at = NULL');
+    expect(queryText).toContain(
+      "processed_at = CASE WHEN $1 IN ('completed', 'failed') THEN NOW() ELSE NULL END",
+    );
+    expect(queryText).toContain('status = $1');
+    expect(queryText).toContain('channel_delivery_status = $2');
+    expect(queryParams[0]).toBe('completed');
+    expect(queryParams[1]).toBe('delivered');
+    expect(queryParams[2]).toBe('msg-456');
+    expect(queryParams[5]).toBe('job-123');
   });
 
   it('updates member DM preference correctly', async () => {
