@@ -127,6 +127,27 @@ export interface ResourceDashboardState {
 export const RESOURCE_CATEGORIES = ['All', 'Notes', 'Slides', 'Assignments', 'Videos'] as const;
 export type ResourceCategory = (typeof RESOURCE_CATEGORIES)[number];
 
+/**
+ * Official Semester 1 subject mapping for BS IIT Jodhpur
+ */
+export const OFFICIAL_SUBJECTS = {
+  BDA: 'Basics of Data Analytics',
+  FSP: 'Foundation of Statistics and Probability',
+  LANA: 'Linear Algebra and Numerical Analysis',
+  ATA: 'Algorithmic Thinking and its Applications',
+} as const;
+
+export type SubjectCode = keyof typeof OFFICIAL_SUBJECTS;
+
+/**
+ * Resolves the official subject name from a subject code or returns the fallback string.
+ */
+export function getOfficialSubjectName(code?: string): string | undefined {
+  if (!code) return undefined;
+  const upper = code.trim().toUpperCase() as SubjectCode;
+  return OFFICIAL_SUBJECTS[upper] ?? code;
+}
+
 const RHUB_PREFIX = 'rhub';
 
 /**

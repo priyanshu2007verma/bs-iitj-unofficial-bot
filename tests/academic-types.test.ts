@@ -170,4 +170,22 @@ describe('Academic Domain Validation (Zod Schemas)', () => {
       expect(parseDashboardCustomId('rhub:nav:_:_:notanumber:_')?.page).toBe(1);
     });
   });
+
+  describe('Official Semester 1 Subject Mapping', () => {
+    it('maps all four official subject names correctly', async () => {
+      const { OFFICIAL_SUBJECTS, getOfficialSubjectName } =
+        await import('../src/academic/types.js');
+      expect(OFFICIAL_SUBJECTS.BDA).toBe('Basics of Data Analytics');
+      expect(OFFICIAL_SUBJECTS.FSP).toBe('Foundation of Statistics and Probability');
+      expect(OFFICIAL_SUBJECTS.LANA).toBe('Linear Algebra and Numerical Analysis');
+      expect(OFFICIAL_SUBJECTS.ATA).toBe('Algorithmic Thinking and its Applications');
+
+      expect(getOfficialSubjectName('BDA')).toBe('Basics of Data Analytics');
+      expect(getOfficialSubjectName('fsp')).toBe('Foundation of Statistics and Probability');
+      expect(getOfficialSubjectName('LANA')).toBe('Linear Algebra and Numerical Analysis');
+      expect(getOfficialSubjectName('ata')).toBe('Algorithmic Thinking and its Applications');
+      expect(getOfficialSubjectName('UNKNOWN')).toBe('UNKNOWN');
+      expect(getOfficialSubjectName(undefined)).toBeUndefined();
+    });
+  });
 });

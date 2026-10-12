@@ -152,7 +152,9 @@ export const handleReminderTest: CommandHandler = async (
             { name: '🏷️ Event Type', value: isExam ? 'EXAM' : 'LECTURE', inline: true },
             {
               name: '📚 Subject',
-              value: isExam ? 'Big Data Analytics (BDA)' : 'Linear Algebra (LANA)',
+              value: isExam
+                ? 'Basics of Data Analytics (BDA)'
+                : 'Linear Algebra and Numerical Analysis (LANA)',
               inline: true,
             },
             { name: '🛠️ Triggered By', value: `<@${interaction.user.id}>`, inline: true },
@@ -208,7 +210,9 @@ export const handleReminderTest: CommandHandler = async (
           { name: '🏷️ Event Type', value: isExam ? 'EXAM' : 'LECTURE', inline: true },
           {
             name: '📚 Subject',
-            value: isExam ? 'Big Data Analytics (BDA)' : 'Linear Algebra (LANA)',
+            value: isExam
+              ? 'Basics of Data Analytics (BDA)'
+              : 'Linear Algebra and Numerical Analysis (LANA)',
             inline: true,
           },
           {

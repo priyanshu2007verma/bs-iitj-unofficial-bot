@@ -431,7 +431,7 @@ describe('Academic Slash Command Handlers', () => {
             createdAt: new Date(),
             updatedAt: new Date(),
             subjectCode: 'BDA',
-            subjectName: 'Big Data Analytics',
+            subjectName: 'Basics of Data Analytics',
           },
           {
             id: 'res-2',
@@ -447,7 +447,7 @@ describe('Academic Slash Command Handlers', () => {
             createdAt: new Date(),
             updatedAt: new Date(),
             subjectCode: 'LANA',
-            subjectName: 'Linear Algebra',
+            subjectName: 'Linear Algebra and Numerical Analysis',
           },
         ],
         total: 2,
@@ -465,6 +465,9 @@ describe('Academic Slash Command Handlers', () => {
 
       // Check Discord action rows constraint (<= 5)
       expect(view.components.length).toBeLessThanOrEqual(5);
+
+      // Verify active filter displays official subject name
+      expect(view.embed.data.description).toContain('Basics of Data Analytics');
 
       // Check link buttons row has descriptive labels
       const linkRow = view.components[2] as ActionRowBuilder<ButtonBuilder>;
@@ -507,6 +510,14 @@ describe('Academic Slash Command Handlers', () => {
       expect(panel.embed.data.title).toContain('Academic Resource Hub');
       expect(panel.components).toHaveLength(2);
 
+      // Verify all four official subject names are displayed in the embed fields
+      const fields = panel.embed.data.fields ?? [];
+      const fieldMap = Object.fromEntries(fields.map((f) => [f.name, f.value]));
+      expect(fieldMap['📊 BDA']).toBe('Basics of Data Analytics');
+      expect(fieldMap['📐 LANA']).toBe('Linear Algebra and Numerical Analysis');
+      expect(fieldMap['💻 ATA']).toBe('Algorithmic Thinking and its Applications');
+      expect(fieldMap['⚡ FSP']).toBe('Foundation of Statistics and Probability');
+
       // Row 1: BDA, LANA, ATA, FSP buttons
       const subjRow = panel.components[0] as ActionRowBuilder<ButtonBuilder>;
       expect(subjRow.components).toHaveLength(4);
@@ -522,6 +533,69 @@ describe('Academic Slash Command Handlers', () => {
         '📚 Browse All Resources',
       );
       expect((actionRow.components[1]?.data as { label?: string }).label).toBe('🔍 Search Catalog');
+    });
+
+    it('renders subjects view with official full subject names', () => {
+      const service = new AcademicService();
+      const subjects = [
+        {
+          id: 'sub-1',
+          guildId: sampleGuildId,
+          semester: 1,
+          code: 'BDA',
+          name: 'BDA',
+          description: null,
+          isActive: true,
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        },
+        {
+          id: 'sub-2',
+          guildId: sampleGuildId,
+          semester: 1,
+          code: 'FSP',
+          name: 'FSP',
+          description: null,
+          isActive: true,
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        },
+        {
+          id: 'sub-3',
+          guildId: sampleGuildId,
+          semester: 1,
+          code: 'LANA',
+          name: 'LANA',
+          description: null,
+          isActive: true,
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        },
+        {
+          id: 'sub-4',
+          guildId: sampleGuildId,
+          semester: 1,
+          code: 'ATA',
+          name: 'ATA',
+          description: null,
+          isActive: true,
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        },
+      ];
+
+      const view = service.renderSubjectsView(subjects);
+      const fields = view.embed.data.fields ?? [];
+      expect(fields.some((f) => f.name.includes('Basics of Data Analytics'))).toBe(true);
+      expect(fields.some((f) => f.name.includes('Foundation of Statistics and Probability'))).toBe(
+        true,
+      );
+      expect(fields.some((f) => f.name.includes('Linear Algebra and Numerical Analysis'))).toBe(
+        true,
+      );
+      expect(fields.some((f) => f.name.includes('Algorithmic Thinking and its Applications'))).toBe(
+        true,
+      );
     });
   });
 

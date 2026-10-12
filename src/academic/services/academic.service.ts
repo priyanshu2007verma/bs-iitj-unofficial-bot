@@ -17,15 +17,17 @@ import {
   SearchResourcesFilter,
   Subject,
   RESOURCE_CATEGORIES,
+  OFFICIAL_SUBJECTS,
+  getOfficialSubjectName,
   serializeDashboardCustomId,
 } from '../types.js';
 
 // The canonical Semester 1 subjects defined by product decisions
 export const SEMESTER_1_INITIAL_SUBJECTS = [
-  { code: 'BDA', name: 'BDA', semester: 1 },
-  { code: 'LANA', name: 'LANA', semester: 1 },
-  { code: 'ATA', name: 'ATA', semester: 1 },
-  { code: 'FSP', name: 'FSP', semester: 1 },
+  { code: 'BDA', name: OFFICIAL_SUBJECTS.BDA, semester: 1 },
+  { code: 'LANA', name: OFFICIAL_SUBJECTS.LANA, semester: 1 },
+  { code: 'ATA', name: OFFICIAL_SUBJECTS.ATA, semester: 1 },
+  { code: 'FSP', name: OFFICIAL_SUBJECTS.FSP, semester: 1 },
 ] as const;
 
 export class AcademicService {
@@ -134,10 +136,10 @@ export class AcademicService {
       )
       .setColor(0x5865f2)
       .addFields(
-        { name: '📊 BDA', value: 'Big Data Analytics', inline: true },
-        { name: '📐 LANA', value: 'Linear Algebra', inline: true },
-        { name: '💻 ATA', value: 'Algorithms & Tools for AI', inline: true },
-        { name: '⚡ FSP', value: 'Foundational Systems & Programming', inline: true },
+        { name: '📊 BDA', value: OFFICIAL_SUBJECTS.BDA, inline: true },
+        { name: '📐 LANA', value: OFFICIAL_SUBJECTS.LANA, inline: true },
+        { name: '💻 ATA', value: OFFICIAL_SUBJECTS.ATA, inline: true },
+        { name: '⚡ FSP', value: OFFICIAL_SUBJECTS.FSP, inline: true },
       )
       .setFooter({ text: 'BS IIT Jodhpur • Academic Resource Catalog' })
       .setTimestamp();
@@ -206,8 +208,9 @@ export class AcademicService {
 
     if (subjects.length > 0) {
       for (const sub of subjects) {
+        const displayName = getOfficialSubjectName(sub.code) ?? sub.name;
         embed.addFields({
-          name: `📌 ${sub.code} — ${sub.name}`,
+          name: `📌 ${sub.code} — ${displayName}`,
           value: `Semester ${sub.semester}${sub.description ? ` • ${sub.description}` : ''}`,
           inline: true,
         });
@@ -229,12 +232,13 @@ export class AcademicService {
         .setCustomId(selectMenuCustomId)
         .setPlaceholder('Select a subject to view resources...')
         .addOptions(
-          subjects.map((sub) =>
-            new StringSelectMenuOptionBuilder()
-              .setLabel(`${sub.code} (${sub.name})`)
+          subjects.map((sub) => {
+            const displayName = getOfficialSubjectName(sub.code) ?? sub.name;
+            return new StringSelectMenuOptionBuilder()
+              .setLabel(`${sub.code} (${displayName})`)
               .setDescription(`Semester ${sub.semester} resources`)
-              .setValue(sub.code),
-          ),
+              .setValue(sub.code);
+          }),
         );
 
       components.push(new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(selectMenu));
@@ -309,8 +313,16 @@ export class AcademicService {
       .setTimestamp();
 
     const filterTags: string[] = [];
-    if (state.subject) filterTags.push(`Subject: **${state.subject}**`);
-    else filterTags.push('Subject: **All**');
+    if (state.subject) {
+      const officialName = getOfficialSubjectName(state.subject);
+      filterTags.push(
+        officialName && officialName !== state.subject
+          ? `Subject: **${state.subject}** (${officialName})`
+          : `Subject: **${state.subject}**`,
+      );
+    } else {
+      filterTags.push('Subject: **All**');
+    }
 
     if (state.category) filterTags.push(`Category: **${state.category}**`);
     else filterTags.push('Category: **All**');
@@ -357,13 +369,14 @@ export class AcademicService {
           .setDescription('View resources across all subjects')
           .setValue('ALL')
           .setDefault(!state.subject),
-        ...subjects.map((s) =>
-          new StringSelectMenuOptionBuilder()
-            .setLabel(`${s.code} (${s.name})`)
+        ...subjects.map((s) => {
+          const displayName = getOfficialSubjectName(s.code) ?? s.name;
+          return new StringSelectMenuOptionBuilder()
+            .setLabel(`${s.code} (${displayName})`)
             .setDescription(`Semester ${s.semester} materials`)
             .setValue(s.code)
-            .setDefault(state.subject?.toUpperCase() === s.code.toUpperCase()),
-        ),
+            .setDefault(state.subject?.toUpperCase() === s.code.toUpperCase());
+        }),
       ];
 
       const selectMenu = new StringSelectMenuBuilder()
