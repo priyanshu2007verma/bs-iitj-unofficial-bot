@@ -108,6 +108,12 @@ describe('Schedule and Reminder Repositories (Parameterized SQL)', () => {
 
     const selectCall = queryMock.mock.calls[1][0];
     expect(selectCall).toContain('FOR UPDATE OF j SKIP LOCKED');
+    expect(selectCall).toContain(
+      'COALESCE(o.location, o.venue, e.location, e.venue) as occurrence_location',
+    );
+    expect(selectCall).toContain('COALESCE(o.meet_url, e.meet_url) as occurrence_meet_url');
+    expect(selectCall).toContain('AND e.is_active = TRUE');
+    expect(claimed[0].occurrence_location).toBe('Hall A');
 
     const updateCall = queryMock.mock.calls[2][0];
     expect(updateCall).toContain("status = 'processing'");

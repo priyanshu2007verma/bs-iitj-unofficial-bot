@@ -72,7 +72,7 @@ export class ReminderRepository {
           s.name as subject_name,
           o.start_time as occurrence_start_time,
           o.end_time as occurrence_end_time,
-          COALESCE(o.location, e.location) as occurrence_location,
+          COALESCE(o.location, o.venue, e.location, e.venue) as occurrence_location,
           COALESCE(o.meet_url, e.meet_url) as occurrence_meet_url,
           o.status as occurrence_status
         FROM reminder_jobs j
