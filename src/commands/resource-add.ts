@@ -158,29 +158,8 @@ export const resourceAddDefinition: CommandDefinition = new SlashCommandBuilder(
   .setDescription('Submit a new study resource (Staff publishes directly; Student submissions are moderated)')
   .addStringOption((opt) =>
     opt
-      .setName('title')
-      .setDescription('Resource title (e.g. "Week 1 Lecture Slides")')
-      .setMinLength(3)
-      .setMaxLength(150)
-      .setRequired(true),
-  )
-  .addStringOption((opt) =>
-    opt
-      .setName('url')
-      .setDescription('Resource URL (Google Drive, Docs, or HTTP/HTTPS link)')
-      .setMaxLength(2048)
-      .setRequired(false),
-  )
-  .addAttachmentOption((opt) =>
-    opt
-      .setName('file')
-      .setDescription('Direct document upload (PDF, DOCX, PPTX, TXT, etc.)')
-      .setRequired(false),
-  )
-  .addStringOption((opt) =>
-    opt
       .setName('subject')
-      .setDescription('Subject code')
+      .setDescription('Subject')
       .addChoices(
         { name: 'BDA', value: 'BDA' },
         { name: 'LANA', value: 'LANA' },
@@ -188,6 +167,27 @@ export const resourceAddDefinition: CommandDefinition = new SlashCommandBuilder(
         { name: 'FSP', value: 'FSP' },
       )
       .setRequired(true),
+  )
+  .addStringOption((opt) =>
+    opt
+      .setName('title')
+      .setDescription('Resource title')
+      .setMinLength(3)
+      .setMaxLength(150)
+      .setRequired(true),
+  )
+  .addStringOption((opt) =>
+    opt
+      .setName('url')
+      .setDescription('Resource URL')
+      .setMaxLength(2048)
+      .setRequired(false),
+  )
+  .addAttachmentOption((opt) =>
+    opt
+      .setName('file')
+      .setDescription('Upload a document')
+      .setRequired(false),
   )
   .addStringOption((opt) =>
     opt
