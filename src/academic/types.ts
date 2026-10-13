@@ -130,7 +130,7 @@ export const VALID_SUBMISSION_TRANSITIONS: Record<
   pending_review: ['approved', 'rejected'],
   approved: [], // Terminal published state
   rejected: [], // Terminal rejected state
-  upload_failed: [], // Terminal failure state (requires fresh submission)
+  upload_failed: ['pending_upload', 'pending_verification'], // Definite failure state: eligible for fresh retry claim or reconciliation staging
 } as const;
 
 export function isValidSubmissionTransition(

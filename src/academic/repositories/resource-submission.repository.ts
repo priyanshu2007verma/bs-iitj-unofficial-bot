@@ -218,6 +218,41 @@ export class ResourceSubmissionRepository {
   }
 
   /**
+   * Atomically resets an eligible 'upload_failed' submission to 'pending_upload' for a retry attempt.
+   * Safety invariants:
+   * - Only resets if status is currently 'upload_failed'.
+   * - Does NOT reset if a Drive file was already created (drive_file_id IS NOT NULL) to prevent orphaned files.
+   * - Does NOT touch rows in 'uploading', 'pending_verification', 'pending_review', or 'approved'.
+   * - Clears previous failure_reason and bumps updated_at atomically.
+   */
+  async resetFailedSubmissionForRetry(
+    guildId: string,
+    submissionId: string,
+  ): Promise<StagedSubmission | null> {
+    const query = `
+      UPDATE resource_submissions
+      SET
+        status = 'pending_upload',
+        failure_reason = NULL,
+        updated_at = NOW()
+      WHERE guild_id = $1
+        AND id = $2
+        AND status = 'upload_failed'
+        AND drive_file_id IS NULL
+        AND resource_id IS NULL
+      RETURNING
+        id, idempotency_key, guild_id, contributor_id, subject_id,
+        title, description, category, categories, filename, mime_type,
+        file_size_bytes, content_sha256, status, drive_file_id, resource_id,
+        is_staff_verified, failure_reason, created_at, updated_at;
+    `;
+
+    const res = await this.pool.query<RawResourceSubmissionRow>(query, [guildId, submissionId]);
+    const row = res.rows[0];
+    return row ? mapResourceSubmissionRow(row) : null;
+  }
+
+  /**
    * Conditionally updates the lifecycle state of a submission.
    * Enforces valid state transition checks.
    */
@@ -351,7 +386,7 @@ export class ResourceSubmissionRepository {
       WHERE guild_id = $1
         AND (
           status = 'pending_verification'
-          OR (drive_file_id IS NOT NULL AND resource_id IS NULL AND status IN ('pending_review', 'approved'))
+          OR (drive_file_id IS NOT NULL AND resource_id IS NULL AND status IN ('pending_review', 'approved', 'upload_failed'))
         )
       ORDER BY created_at ASC
       LIMIT $2;

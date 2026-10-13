@@ -253,19 +253,121 @@ export class AcademicService {
               filename: existing.filename,
             };
           }
+
+          if (existing.status === 'upload_failed') {
+            // Safety invariant: if a Drive file was created before failure, do not retry blindly
+            if (existing.driveFileId) {
+              const updated = await this.submissionRepo.updateStatus({
+                guildId: validated.guildId,
+                submissionId: existing.id,
+                fromStatus: 'upload_failed',
+                toStatus: 'pending_verification',
+                failureReason:
+                  existing.failureReason ?? 'Drive file created without catalog linkage',
+              });
+
+              if (!updated) {
+                // Concurrent status change occurred; re-read latest state
+                const latest = await this.submissionRepo.getById(
+                  validated.guildId,
+                  existing.id,
+                );
+                if (latest) {
+                  if (latest.status === 'pending_verification') {
+                    return {
+                      status: 'pending_verification',
+                      submissionId: latest.id,
+                      message:
+                        'A previous upload attempt for this file is pending verification. Please await manual reconciliation before retrying.',
+                      error: latest.failureReason ?? 'Uncertain outcome awaiting reconciliation',
+                      filename: latest.filename,
+                    };
+                  }
+                  if (latest.status === 'approved' || latest.status === 'pending_review') {
+                    if (latest.resourceId) {
+                      const res = await this.resourceRepo.getResourceById(
+                        validated.guildId,
+                        latest.resourceId,
+                        { requireApproved: false },
+                      );
+                      if (res) {
+                        return {
+                          status: latest.status,
+                          submissionId: latest.id,
+                          resource: res,
+                          driveFileId: latest.driveFileId ?? '',
+                          message: `Submission already processed (${latest.status}).`,
+                        };
+                      }
+                    }
+                  }
+                  if (latest.status === 'uploading') {
+                    return {
+                      status: 'upload_failed',
+                      submissionId: latest.id,
+                      message:
+                        'An upload for this file is already in progress. Please wait a moment.',
+                      errorCode: 'CONCURRENT_UPLOAD',
+                    };
+                  }
+                }
+
+                return {
+                  status: 'upload_failed',
+                  submissionId: existing.id,
+                  message:
+                    'Could not stage failed submission for verification. The submission state changed concurrently.',
+                  errorCode: 'CONCURRENT_UPLOAD',
+                };
+              }
+
+              return {
+                status: 'pending_verification',
+                submissionId: updated.id,
+                message:
+                  'A previous upload attempt created a Drive file but failed to complete. Staged for staff reconciliation; do not retry blindly.',
+                error: updated.failureReason ?? 'Drive file created without catalog linkage',
+                filename: updated.filename,
+              };
+            }
+
+            // Atomically reset the failed submission back to 'pending_upload'
+            const reset = await this.submissionRepo.resetFailedSubmissionForRetry(
+              validated.guildId,
+              existing.id,
+            );
+            if (!reset) {
+              return {
+                status: 'upload_failed',
+                submissionId: existing.id,
+                message:
+                  'Could not claim submission for retry. Another process or upload is already handling this submission.',
+                errorCode: 'CONCURRENT_UPLOAD',
+              };
+            }
+          }
         }
 
-        // Atomically claim the submission for upload
+        // Atomically claim the submission for upload ('pending_upload' -> 'uploading')
         const claimed = await this.submissionRepo.claimForUpload(
           validated.guildId,
           activeSubmissionId,
         );
-        if (!claimed && !intentResult.created) {
+        if (!claimed) {
+          if (!intentResult.created) {
+            return {
+              status: 'upload_failed',
+              submissionId: activeSubmissionId,
+              message:
+                'Could not claim submission for upload. It may already be in progress or in an unclaimable state.',
+              errorCode: 'CONCURRENT_UPLOAD',
+            };
+          }
           return {
             status: 'upload_failed',
             submissionId: activeSubmissionId,
-            message: 'Could not claim submission for upload. It may already be in progress.',
-            errorCode: 'CONCURRENT_UPLOAD',
+            message: 'Failed to claim newly staged submission for upload.',
+            errorCode: 'CLAIM_FAILED',
           };
         }
       } catch (err: unknown) {

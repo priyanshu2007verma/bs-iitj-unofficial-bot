@@ -178,6 +178,16 @@ export const resourceAddDefinition: CommandDefinition = new SlashCommandBuilder(
   )
   .addStringOption((opt) =>
     opt
+      .setName('category')
+      .setDescription(
+        'Category label (e.g. Notes, Slides, Assignment, Video, Code, Practice, Other)',
+      )
+      .setMinLength(2)
+      .setMaxLength(50)
+      .setRequired(true),
+  )
+  .addStringOption((opt) =>
+    opt
       .setName('url')
       .setDescription('Resource URL')
       .setMaxLength(2048)
@@ -188,16 +198,6 @@ export const resourceAddDefinition: CommandDefinition = new SlashCommandBuilder(
       .setName('file')
       .setDescription('Upload a document')
       .setRequired(false),
-  )
-  .addStringOption((opt) =>
-    opt
-      .setName('category')
-      .setDescription(
-        'Category label (e.g. Notes, Slides, Assignment, Video, Code, Practice, Other)',
-      )
-      .setMinLength(2)
-      .setMaxLength(50)
-      .setRequired(true),
   )
   .addStringOption((opt) =>
     opt

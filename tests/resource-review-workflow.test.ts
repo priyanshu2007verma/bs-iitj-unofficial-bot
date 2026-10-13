@@ -1430,6 +1430,508 @@ describe('Resource Review Workflow & Multi-Category Integration (Mocked Unit Tes
       expect(mockDriveService.uploadFile).not.toHaveBeenCalled();
     });
 
+    it('allows clean retry after a definite pre-upload failure (e.g. unconfigured Drive) without duplicate row', async () => {
+      vi.spyOn(subjectRepo, 'getSubjectByCodeOrId').mockResolvedValueOnce({
+        id: sampleSubjectId,
+        guildId: sampleGuildId,
+        semester: 1,
+        code: 'BDA',
+        name: 'Big Data Analytics',
+        description: null,
+        isActive: true,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      });
+
+      const mockDriveService = {
+        getStatus: vi
+          .fn()
+          .mockReturnValue({ status: 'ready', rootFolderId: 'root-1', source: 'environment' }),
+        uploadFile: vi.fn().mockResolvedValueOnce({
+          success: true,
+          data: {
+            id: 'drive-file-retried-123',
+            name: 'LectureNotes.pdf',
+            mimeType: 'application/pdf',
+            sizeBytes: 1024,
+            webViewLink: 'https://drive.google.com/file/d/drive-file-retried-123/view',
+            isFolder: false,
+          },
+        }),
+      } as unknown as GoogleDriveService;
+
+      const submissionRepo = new ResourceSubmissionRepository(fakePool);
+
+      const contentBuf = Buffer.from('lecture notes data');
+      const contentSha = crypto.createHash('sha256').update(contentBuf).digest('hex');
+
+      // 1. Existing submission in 'upload_failed' without Drive file ID
+      vi.spyOn(submissionRepo, 'createSubmissionIntent').mockResolvedValueOnce({
+        created: false,
+        submission: {
+          id: 'sub-failed-prev-1',
+          idempotencyKey: `${sampleGuildId}:${sampleStudentId}:${contentSha}`,
+          guildId: sampleGuildId,
+          contributorId: sampleStudentId,
+          subjectId: sampleSubjectId,
+          title: 'Lecture Notes',
+          description: null,
+          category: 'Notes',
+          categories: ['Notes'],
+          filename: 'LectureNotes.pdf',
+          mimeType: 'application/pdf',
+          fileSizeBytes: contentBuf.length,
+          contentSha256: contentSha,
+          status: 'upload_failed',
+          driveFileId: null,
+          resourceId: null,
+          isStaffVerified: false,
+          failureReason: 'Google Drive integration is not available or unconfigured on this bot.',
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        },
+      });
+
+      // 2. Reset failed submission spy
+      const resetSpy = vi.spyOn(submissionRepo, 'resetFailedSubmissionForRetry').mockResolvedValueOnce({
+        id: 'sub-failed-prev-1',
+        idempotencyKey: `${sampleGuildId}:${sampleStudentId}:${contentSha}`,
+        guildId: sampleGuildId,
+        contributorId: sampleStudentId,
+        subjectId: sampleSubjectId,
+        title: 'Lecture Notes',
+        description: null,
+        category: 'Notes',
+        categories: ['Notes'],
+        filename: 'LectureNotes.pdf',
+        mimeType: 'application/pdf',
+        fileSizeBytes: contentBuf.length,
+        contentSha256: contentSha,
+        status: 'pending_upload',
+        driveFileId: null,
+        resourceId: null,
+        isStaffVerified: false,
+        failureReason: null,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      });
+
+      // 3. Claim for upload spy
+      const claimSpy = vi.spyOn(submissionRepo, 'claimForUpload').mockResolvedValueOnce({
+        id: 'sub-failed-prev-1',
+        idempotencyKey: `${sampleGuildId}:${sampleStudentId}:${contentSha}`,
+        guildId: sampleGuildId,
+        contributorId: sampleStudentId,
+        subjectId: sampleSubjectId,
+        title: 'Lecture Notes',
+        description: null,
+        category: 'Notes',
+        categories: ['Notes'],
+        filename: 'LectureNotes.pdf',
+        mimeType: 'application/pdf',
+        fileSizeBytes: contentBuf.length,
+        contentSha256: contentSha,
+        status: 'uploading',
+        driveFileId: null,
+        resourceId: null,
+        isStaffVerified: false,
+        failureReason: null,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      });
+
+      vi.spyOn(submissionRepo, 'recordConfirmedUpload').mockResolvedValueOnce(null);
+      vi.spyOn(submissionRepo, 'linkResourceId').mockResolvedValueOnce(null);
+
+      vi.spyOn(resourceRepo, 'createResource').mockResolvedValueOnce({
+        id: 'res-retried-catalog-1',
+        guildId: sampleGuildId,
+        subjectId: sampleSubjectId,
+        title: 'Lecture Notes',
+        url: 'https://drive.google.com/file/d/drive-file-retried-123/view',
+        category: 'Notes',
+        contributorId: sampleStudentId,
+        isPublished: false,
+        isActive: true,
+        submitterRole: 'student',
+        reviewStatus: 'pending',
+        syncStatus: 'synced',
+        driveFileId: 'drive-file-retried-123',
+        isPotentialDuplicate: false,
+        replacementStatus: 'none',
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      });
+
+      const serviceWithStaging = new AcademicService(
+        subjectRepo,
+        resourceRepo,
+        mockDriveService,
+        submissionRepo,
+      );
+
+      const result = await serviceWithStaging.submitFileResource({
+        guildId: sampleGuildId,
+        subjectCodeOrId: 'BDA',
+        title: 'Lecture Notes',
+        category: 'Notes',
+        contributorId: sampleStudentId,
+        filename: 'LectureNotes.pdf',
+        mimeType: 'application/pdf',
+        fileBuffer: contentBuf,
+        isStaffVerified: false,
+      });
+
+      expect(result.status).toBe('pending_review');
+      if (result.status === 'pending_review') {
+        expect(result.submissionId).toBe('sub-failed-prev-1');
+        expect(result.driveFileId).toBe('drive-file-retried-123');
+        expect(result.resource.reviewStatus).toBe('pending');
+      }
+
+      expect(resetSpy).toHaveBeenCalledWith(sampleGuildId, 'sub-failed-prev-1');
+      expect(claimSpy).toHaveBeenCalledWith(sampleGuildId, 'sub-failed-prev-1');
+      expect(mockDriveService.uploadFile).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not blindly retry upload_failed submission if drive_file_id is already populated', async () => {
+      vi.spyOn(subjectRepo, 'getSubjectByCodeOrId').mockResolvedValueOnce({
+        id: sampleSubjectId,
+        guildId: sampleGuildId,
+        semester: 1,
+        code: 'BDA',
+        name: 'Big Data Analytics',
+        description: null,
+        isActive: true,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      });
+
+      const mockDriveService = {
+        getStatus: vi
+          .fn()
+          .mockReturnValue({ status: 'ready', rootFolderId: 'root-1', source: 'environment' }),
+        uploadFile: vi.fn(),
+      } as unknown as GoogleDriveService;
+
+      const submissionRepo = new ResourceSubmissionRepository(fakePool);
+
+      const contentBuf = Buffer.from('failed after drive bytes');
+      const contentSha = crypto.createHash('sha256').update(contentBuf).digest('hex');
+
+      // Submission marked upload_failed BUT already has a confirmed drive_file_id
+      vi.spyOn(submissionRepo, 'createSubmissionIntent').mockResolvedValueOnce({
+        created: false,
+        submission: {
+          id: 'sub-orphan-drive-1',
+          idempotencyKey: `${sampleGuildId}:${sampleStudentId}:${contentSha}`,
+          guildId: sampleGuildId,
+          contributorId: sampleStudentId,
+          subjectId: sampleSubjectId,
+          title: 'Orphaned Drive File',
+          description: null,
+          category: 'Notes',
+          categories: ['Notes'],
+          filename: 'Orphan.pdf',
+          mimeType: 'application/pdf',
+          fileSizeBytes: contentBuf.length,
+          contentSha256: contentSha,
+          status: 'upload_failed',
+          driveFileId: 'drive-existing-file-999',
+          resourceId: null,
+          isStaffVerified: false,
+          failureReason: 'Database crashed during catalog record insertion',
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        },
+      });
+
+      const resetSpy = vi.spyOn(submissionRepo, 'resetFailedSubmissionForRetry');
+      const updateStatusSpy = vi.spyOn(submissionRepo, 'updateStatus').mockResolvedValueOnce({
+        id: 'sub-orphan-drive-1',
+        idempotencyKey: `${sampleGuildId}:${sampleStudentId}:${contentSha}`,
+        guildId: sampleGuildId,
+        contributorId: sampleStudentId,
+        subjectId: sampleSubjectId,
+        title: 'Orphaned Drive File',
+        description: null,
+        category: 'Notes',
+        categories: ['Notes'],
+        filename: 'Orphan.pdf',
+        mimeType: 'application/pdf',
+        fileSizeBytes: contentBuf.length,
+        contentSha256: contentSha,
+        status: 'pending_verification',
+        driveFileId: 'drive-existing-file-999',
+        resourceId: null,
+        isStaffVerified: false,
+        failureReason: 'Database crashed during catalog record insertion',
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      });
+
+      const serviceWithStaging = new AcademicService(
+        subjectRepo,
+        resourceRepo,
+        mockDriveService,
+        submissionRepo,
+      );
+
+      const result = await serviceWithStaging.submitFileResource({
+        guildId: sampleGuildId,
+        subjectCodeOrId: 'BDA',
+        title: 'Orphaned Drive File',
+        category: 'Notes',
+        contributorId: sampleStudentId,
+        filename: 'Orphan.pdf',
+        mimeType: 'application/pdf',
+        fileBuffer: contentBuf,
+      });
+
+      expect(result.status).toBe('pending_verification');
+      if (result.status === 'pending_verification') {
+        expect(result.submissionId).toBe('sub-orphan-drive-1');
+        expect(result.message).toContain('Staged for staff reconciliation');
+      }
+
+      // Invariant: Never reset or blind retry when a Drive file exists!
+      expect(resetSpy).not.toHaveBeenCalled();
+      expect(mockDriveService.uploadFile).not.toHaveBeenCalled();
+      expect(updateStatusSpy).toHaveBeenCalledWith({
+        guildId: sampleGuildId,
+        submissionId: 'sub-orphan-drive-1',
+        fromStatus: 'upload_failed',
+        toStatus: 'pending_verification',
+        failureReason: 'Database crashed during catalog record insertion',
+      });
+    });
+
+    it('safely handles a concurrent status change when attempting to stage upload_failed submission for verification', async () => {
+      vi.spyOn(subjectRepo, 'getSubjectByCodeOrId').mockResolvedValueOnce({
+        id: sampleSubjectId,
+        guildId: sampleGuildId,
+        semester: 1,
+        code: 'BDA',
+        name: 'Big Data Analytics',
+        description: null,
+        isActive: true,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      });
+
+      const mockDriveService = {
+        getStatus: vi
+          .fn()
+          .mockReturnValue({ status: 'ready', rootFolderId: 'root-1', source: 'environment' }),
+        uploadFile: vi.fn(),
+      } as unknown as GoogleDriveService;
+
+      const submissionRepo = new ResourceSubmissionRepository(fakePool);
+
+      const contentBuf = Buffer.from('failed concurrent bytes');
+      const contentSha = crypto.createHash('sha256').update(contentBuf).digest('hex');
+
+      vi.spyOn(submissionRepo, 'createSubmissionIntent').mockResolvedValueOnce({
+        created: false,
+        submission: {
+          id: 'sub-orphan-race-1',
+          idempotencyKey: `${sampleGuildId}:${sampleStudentId}:${contentSha}`,
+          guildId: sampleGuildId,
+          contributorId: sampleStudentId,
+          subjectId: sampleSubjectId,
+          title: 'Concurrent Orphan File',
+          description: null,
+          category: 'Notes',
+          categories: ['Notes'],
+          filename: 'ConcurrentOrphan.pdf',
+          mimeType: 'application/pdf',
+          fileSizeBytes: contentBuf.length,
+          contentSha256: contentSha,
+          status: 'upload_failed',
+          driveFileId: 'drive-existing-file-999',
+          resourceId: null,
+          isStaffVerified: false,
+          failureReason: 'Database crashed during catalog record insertion',
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        },
+      });
+
+      // updateStatus returns null due to concurrent transition by another worker
+      vi.spyOn(submissionRepo, 'updateStatus').mockResolvedValueOnce(null);
+
+      // Re-read reveals the other worker already moved it to pending_verification
+      vi.spyOn(submissionRepo, 'getById').mockResolvedValueOnce({
+        id: 'sub-orphan-race-1',
+        idempotencyKey: `${sampleGuildId}:${sampleStudentId}:${contentSha}`,
+        guildId: sampleGuildId,
+        contributorId: sampleStudentId,
+        subjectId: sampleSubjectId,
+        title: 'Concurrent Orphan File',
+        description: null,
+        category: 'Notes',
+        categories: ['Notes'],
+        filename: 'ConcurrentOrphan.pdf',
+        mimeType: 'application/pdf',
+        fileSizeBytes: contentBuf.length,
+        contentSha256: contentSha,
+        status: 'pending_verification',
+        driveFileId: 'drive-existing-file-999',
+        resourceId: null,
+        isStaffVerified: false,
+        failureReason: 'Database crashed during catalog record insertion',
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      });
+
+      const serviceWithStaging = new AcademicService(
+        subjectRepo,
+        resourceRepo,
+        mockDriveService,
+        submissionRepo,
+      );
+
+      const result = await serviceWithStaging.submitFileResource({
+        guildId: sampleGuildId,
+        subjectCodeOrId: 'BDA',
+        title: 'Concurrent Orphan File',
+        category: 'Notes',
+        contributorId: sampleStudentId,
+        filename: 'ConcurrentOrphan.pdf',
+        mimeType: 'application/pdf',
+        fileBuffer: contentBuf,
+      });
+
+      expect(result.status).toBe('pending_verification');
+      if (result.status === 'pending_verification') {
+        expect(result.submissionId).toBe('sub-orphan-race-1');
+        expect(result.message).toContain('pending verification');
+      }
+      expect(mockDriveService.uploadFile).not.toHaveBeenCalled();
+    });
+
+    it('discovers upload_failed submissions with non-null drive_file_id in listSubmissionsForRecovery', async () => {
+      const submissionRepo = new ResourceSubmissionRepository(fakePool);
+
+      queryMock.mockResolvedValueOnce({
+        rows: [
+          {
+            id: 'sub-failed-with-drive',
+            idempotency_key: 'key-1',
+            guild_id: sampleGuildId,
+            contributor_id: sampleStudentId,
+            subject_id: sampleSubjectId,
+            title: 'Failed with Drive File',
+            description: null,
+            category: 'Notes',
+            categories: ['Notes'],
+            filename: 'Notes.pdf',
+            mime_type: 'application/pdf',
+            file_size_bytes: '1234',
+            content_sha256: 'sha-val',
+            status: 'upload_failed',
+            drive_file_id: 'drive-recovered-123',
+            resource_id: null,
+            is_staff_verified: false,
+            failure_reason: 'Post-upload failure',
+            created_at: new Date(),
+            updated_at: new Date(),
+          },
+        ],
+      });
+
+      const results = await submissionRepo.listSubmissionsForRecovery(sampleGuildId, 10);
+      expect(results).toHaveLength(1);
+      expect(results[0]!.id).toBe('sub-failed-with-drive');
+      expect(results[0]!.status).toBe('upload_failed');
+      expect(results[0]!.driveFileId).toBe('drive-recovered-123');
+
+      // Verify the executed query checks status IN ('pending_review', 'approved', 'upload_failed')
+      expect(queryMock).toHaveBeenCalledTimes(1);
+      const executedSql = queryMock.mock.calls[0]![0] as string;
+      expect(executedSql).toContain("'upload_failed'");
+    });
+
+    it('rejects concurrent retry if resetFailedSubmissionForRetry fails to claim the row', async () => {
+      vi.spyOn(subjectRepo, 'getSubjectByCodeOrId').mockResolvedValueOnce({
+        id: sampleSubjectId,
+        guildId: sampleGuildId,
+        semester: 1,
+        code: 'BDA',
+        name: 'Big Data Analytics',
+        description: null,
+        isActive: true,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      });
+
+      const mockDriveService = {
+        getStatus: vi
+          .fn()
+          .mockReturnValue({ status: 'ready', rootFolderId: 'root-1', source: 'environment' }),
+        uploadFile: vi.fn(),
+      } as unknown as GoogleDriveService;
+
+      const submissionRepo = new ResourceSubmissionRepository(fakePool);
+
+      const contentBuf = Buffer.from('retry concurrent bytes');
+      const contentSha = crypto.createHash('sha256').update(contentBuf).digest('hex');
+
+      vi.spyOn(submissionRepo, 'createSubmissionIntent').mockResolvedValueOnce({
+        created: false,
+        submission: {
+          id: 'sub-failed-race-1',
+          idempotencyKey: `${sampleGuildId}:${sampleStudentId}:${contentSha}`,
+          guildId: sampleGuildId,
+          contributorId: sampleStudentId,
+          subjectId: sampleSubjectId,
+          title: 'Racing Notes',
+          description: null,
+          category: 'Notes',
+          categories: ['Notes'],
+          filename: 'Racing.pdf',
+          mimeType: 'application/pdf',
+          fileSizeBytes: contentBuf.length,
+          contentSha256: contentSha,
+          status: 'upload_failed',
+          driveFileId: null,
+          resourceId: null,
+          isStaffVerified: false,
+          failureReason: 'Previous error',
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        },
+      });
+
+      // Another concurrent worker claimed/reset it first, returning null
+      vi.spyOn(submissionRepo, 'resetFailedSubmissionForRetry').mockResolvedValueOnce(null);
+
+      const serviceWithStaging = new AcademicService(
+        subjectRepo,
+        resourceRepo,
+        mockDriveService,
+        submissionRepo,
+      );
+
+      const result = await serviceWithStaging.submitFileResource({
+        guildId: sampleGuildId,
+        subjectCodeOrId: 'BDA',
+        title: 'Racing Notes',
+        category: 'Notes',
+        contributorId: sampleStudentId,
+        filename: 'Racing.pdf',
+        mimeType: 'application/pdf',
+        fileBuffer: contentBuf,
+      });
+
+      expect(result.status).toBe('upload_failed');
+      if (result.status === 'upload_failed') {
+        expect(result.errorCode).toBe('CONCURRENT_UPLOAD');
+        expect(result.message).toContain('Another process or upload is already handling this submission');
+      }
+      expect(mockDriveService.uploadFile).not.toHaveBeenCalled();
+    });
+
     it('returns DATABASE_ERROR instead of STAGING_UNAVAILABLE for true database connection or pool errors', async () => {
       vi.spyOn(subjectRepo, 'getSubjectByCodeOrId').mockResolvedValueOnce({
         id: sampleSubjectId,
