@@ -92,8 +92,140 @@ export const searchResourcesFilterSchema = z.object({
   limit: z.number().int().min(1).max(25).default(5),
 });
 
+export type ResourceSubmitterRole = 'staff' | 'student';
+export type ResourceReviewStatus = 'pending' | 'approved' | 'rejected';
+export type ResourceSyncStatus =
+  'not_applicable' | 'discovered' | 'synced' | 'pending_sync' | 'sync_error';
+export type ResourceReplacementStatus = 'none' | 'pending_replacement' | 'replaced';
+
+/**
+ * Phase 4A Submission Lifecycle States:
+ * - pending_upload: Initial submission intent created, file buffer provided, awaiting upload
+ * - uploading: Upload in progress to Google Drive
+ * - pending_verification: Uncertain outcome from Drive; awaiting out-of-band verification/reconciliation
+ * - pending_review: Upload confirmed; awaiting staff moderation approval
+ * - approved: Staff approved; published and accessible in student catalog
+ * - rejected: Staff rejected with mandatory rejection reason
+ * - upload_failed: Definite upload failure (size, mime, auth, permission, quota)
+ */
+export type SubmissionLifecycleState =
+  | 'pending_upload'
+  | 'uploading'
+  | 'pending_verification'
+  | 'pending_review'
+  | 'approved'
+  | 'rejected'
+  | 'upload_failed';
+
+/**
+ * Valid transitions between submission lifecycle states.
+ */
+export const VALID_SUBMISSION_TRANSITIONS: Record<
+  SubmissionLifecycleState,
+  readonly SubmissionLifecycleState[]
+> = {
+  pending_upload: ['uploading', 'upload_failed'],
+  uploading: ['pending_review', 'approved', 'pending_verification', 'upload_failed'],
+  pending_verification: ['pending_review', 'approved', 'upload_failed'],
+  pending_review: ['approved', 'rejected'],
+  approved: [], // Terminal published state
+  rejected: [], // Terminal rejected state
+  upload_failed: [], // Terminal failure state (requires fresh submission)
+} as const;
+
+export function isValidSubmissionTransition(
+  from: SubmissionLifecycleState,
+  to: SubmissionLifecycleState,
+): boolean {
+  return (VALID_SUBMISSION_TRANSITIONS[from] as readonly string[]).includes(to);
+}
+
+export const submitFileResourceSchema = z.object({
+  guildId: snowflakeSchema,
+  subjectCodeOrId: z.string().min(1, 'Subject is required'),
+  title: z.string().min(3, 'Title must be at least 3 characters').max(150),
+  description: z.string().max(1000).nullable().optional(),
+  category: z
+    .string()
+    .min(2, 'Category must be at least 2 characters')
+    .max(50, 'Category must not exceed 50 characters'),
+  categories: z.array(z.string().min(2).max(50)).optional(),
+  contributorId: snowflakeSchema,
+  filename: z.string().min(1, 'Filename is required').max(255),
+  mimeType: z.string().min(1, 'MIME type is required'),
+  idempotencyKey: z
+    .string()
+    .min(1, 'Idempotency key must not be empty')
+    .max(128, 'Idempotency key must not exceed 128 characters')
+    .optional(),
+});
+
+export type SubmitFileResourceInput = z.infer<typeof submitFileResourceSchema> & {
+  fileBuffer: Buffer;
+  isStaffVerified?: boolean;
+};
+
+export interface StagedSubmission {
+  id: string;
+  idempotencyKey: string;
+  guildId: string;
+  contributorId: string;
+  subjectId: string;
+  title: string;
+  description: string | null;
+  category: string;
+  categories: string[];
+  filename: string;
+  mimeType: string;
+  fileSizeBytes: number;
+  contentSha256: string;
+  status: SubmissionLifecycleState;
+  driveFileId: string | null;
+  resourceId: string | null;
+  isStaffVerified: boolean;
+  failureReason: string | null;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export type SubmissionResult =
+  | {
+      status: 'pending_review';
+      submissionId: string;
+      resource: Resource;
+      driveFileId: string;
+      message: string;
+    }
+  | {
+      status: 'approved';
+      submissionId: string;
+      resource: Resource;
+      driveFileId: string;
+      message: string;
+    }
+  | {
+      status: 'pending_verification';
+      submissionId: string;
+      message: string;
+      error: string;
+      filename: string;
+    }
+  | {
+      status: 'upload_failed';
+      submissionId?: string;
+      message: string;
+      errorCode: string;
+      statusCode?: number;
+      reason?: string;
+    };
+
 export type CreateSubjectInput = z.infer<typeof createSubjectSchema>;
-export type CreateResourceInput = z.infer<typeof createResourceSchema>;
+export type CreateResourceInput = z.infer<typeof createResourceSchema> & {
+  submitterRole?: ResourceSubmitterRole;
+  isStaffVerified?: boolean;
+  driveFileId?: string | null;
+  categories?: string[];
+};
 export type SearchResourcesFilter = z.infer<typeof searchResourcesFilterSchema>;
 
 export interface Subject {
@@ -121,6 +253,24 @@ export interface Resource {
   isActive: boolean;
   createdAt: Date;
   updatedAt: Date;
+
+  // Google Drive, Review & Sync extensions
+  driveFileId?: string | null;
+  submitterRole: ResourceSubmitterRole;
+  reviewStatus: ResourceReviewStatus;
+  reviewerId?: string | null;
+  reviewedAt?: Date | null;
+  rejectionReason?: string | null;
+  syncStatus: ResourceSyncStatus;
+  lastSyncedAt?: Date | null;
+  driveModifiedAt?: Date | null;
+  fileSizeBytes?: number | null;
+  mimeType?: string | null;
+  isPotentialDuplicate: boolean;
+  duplicateOfResourceId?: string | null;
+  replacedByResourceId?: string | null;
+  replacementStatus: ResourceReplacementStatus;
+  categories?: string[];
 }
 
 export interface ResourceWithSubject extends Resource {

@@ -19,6 +19,8 @@ import { reminderTestCommand, reminderTestDefinition } from './reminder-test.js'
 import { announcementCreateCommand, announcementCreateDefinition } from './announcement-create.js';
 import { announcementStatusCommand, announcementStatusDefinition } from './announcement-status.js';
 import { announcementRetryCommand, announcementRetryDefinition } from './announcement-retry.js';
+import { resourceReviewCommand, resourceReviewDefinition } from './resource-review.js';
+import { resourceRecoverCommand, resourceRecoverDefinition } from './resource-recover.js';
 
 export * from './types.js';
 export * from './ping.js';
@@ -41,6 +43,8 @@ export * from './reminder-test.js';
 export * from './announcement-create.js';
 export * from './announcement-status.js';
 export * from './announcement-retry.js';
+export * from './resource-review.js';
+export * from './resource-recover.js';
 
 import type { Config } from '../config/index.js';
 
@@ -63,6 +67,8 @@ export const commands: Command[] = [
   resourceAddCommand,
   resourceRemoveCommand,
   resourcePanelSetupCommand,
+  resourceReviewCommand,
+  resourceRecoverCommand,
   classAddCommand,
   testAddCommand,
   scheduleRemoveCommand,
@@ -86,6 +92,8 @@ export const baseCommandDefinitions: CommandDefinition[] = [
   resourceAddDefinition,
   resourceRemoveDefinition,
   resourcePanelSetupDefinition,
+  resourceReviewDefinition,
+  resourceRecoverDefinition,
   classAddDefinition,
   testAddDefinition,
   scheduleRemoveDefinition,

@@ -10,6 +10,8 @@ import { handleResources } from '../src/commands/resources.js';
 import { handleSearch } from '../src/commands/search.js';
 import { handleResourceAdd } from '../src/commands/resource-add.js';
 import { handleResourceRemove } from '../src/commands/resource-remove.js';
+import { handleResourceReview } from '../src/commands/resource-review.js';
+import { handleResourceRecover } from '../src/commands/resource-recover.js';
 import { handleScheduleStatus } from '../src/commands/schedule-status.js';
 import { setActiveSchedulerWorker, type SchedulerWorker } from '../src/scheduling/worker.js';
 import { AcademicService } from '../src/academic/services/academic.service.js';
@@ -50,6 +52,7 @@ describe('Academic Slash Command Handlers', () => {
         getInteger: vi.fn((key: string) => (options[key] as number) ?? null),
         getChannel: vi.fn((key: string) => (options[key] as unknown) ?? null),
         getRole: vi.fn((key: string) => (options[key] as unknown) ?? null),
+        getSubcommand: vi.fn(() => (options['subcommand'] as string) ?? 'queue'),
       },
       reply: replyMock,
       deferReply: deferReplyMock,
@@ -1080,6 +1083,424 @@ describe('Academic Slash Command Handlers', () => {
         setActiveSchedulerWorker(null);
         setPoolInstance(null);
       }
+    });
+  });
+
+  describe('/resource-review command', () => {
+    it('rejects execution when invoked by non-staff user without deferring', async () => {
+      const nonStaffInteraction = createMockInteraction({}, false);
+
+      await expect(handleResourceReview(nonStaffInteraction)).rejects.toThrow(
+        'You do not have permission to execute this staff command.',
+      );
+      expect(nonStaffInteraction.deferReply).not.toHaveBeenCalled();
+    });
+
+    it('rejects execution when used in DMs without guildId', async () => {
+      const dmInteraction = {
+        guildId: null,
+        reply: vi.fn().mockResolvedValue(undefined),
+      } as unknown as ChatInputCommandInteraction;
+
+      await handleResourceReview(dmInteraction);
+
+      expect(dmInteraction.reply).toHaveBeenCalledWith(
+        expect.objectContaining({ content: expect.stringContaining('inside a Discord server') }),
+      );
+    });
+
+    describe('queue subcommand', () => {
+      it('defers ephemerally, fetches pending items with guild scoping, and renders page', async () => {
+        const interaction = createMockInteraction({ subcommand: 'queue', page: 1 });
+
+        const countSpy = vi
+          .spyOn(AcademicService.prototype, 'countPendingSubmissions')
+          .mockResolvedValueOnce(3);
+        const listSpy = vi
+          .spyOn(AcademicService.prototype, 'listPendingSubmissions')
+          .mockResolvedValueOnce([
+            {
+              id: 'res-pending-1',
+              guildId: sampleGuildId,
+              subjectId: 'sub-1',
+              title: 'Pending Math Notes',
+              description: 'Draft notes',
+              url: 'https://drive.google.com/test',
+              category: 'Notes',
+              contributorId: 'contributor-123',
+              isPublished: false,
+              isActive: true,
+              submitterRole: 'student',
+              reviewStatus: 'pending',
+              syncStatus: 'synced',
+              isPotentialDuplicate: false,
+              replacementStatus: 'none',
+              createdAt: new Date(),
+              updatedAt: new Date(),
+              subjectCode: 'LANA',
+              subjectName: 'Linear Algebra',
+            },
+          ]);
+
+        await handleResourceReview(interaction);
+
+        expect(interaction.deferReply).toHaveBeenCalledWith({ flags: MessageFlags.Ephemeral });
+        expect(countSpy).toHaveBeenCalledWith(sampleGuildId, true);
+        expect(listSpy).toHaveBeenCalledWith(sampleGuildId, true, 5, 0);
+
+        expect(interaction.editReply).toHaveBeenCalledTimes(1);
+        const editArg = (interaction.editReply as ReturnType<typeof vi.fn>).mock.calls[0][0];
+        expect(editArg.embeds).toBeDefined();
+        expect(editArg.embeds[0].data.title).toContain('Resource Moderation Queue');
+      });
+    });
+
+    describe('approve subcommand', () => {
+      it('rejects invalid resource UUID format before calling service', async () => {
+        const interaction = createMockInteraction({
+          subcommand: 'approve',
+          resource_id: 'not-a-valid-uuid',
+        });
+        const approveSpy = vi.spyOn(AcademicService.prototype, 'approveSubmission');
+
+        await handleResourceReview(interaction);
+
+        expect(interaction.deferReply).toHaveBeenCalledWith({ flags: MessageFlags.Ephemeral });
+        expect(approveSpy).not.toHaveBeenCalled();
+        expect(interaction.editReply).toHaveBeenCalledWith(
+          expect.objectContaining({ content: expect.stringContaining('Invalid resource ID format') }),
+        );
+      });
+
+      it('calls approveSubmission with reviewerId and renders success embed', async () => {
+        const validUuid = '123e4567-e89b-12d3-a456-426614174000';
+        const interaction = createMockInteraction({
+          subcommand: 'approve',
+          resource_id: validUuid,
+        });
+
+        const approveSpy = vi
+          .spyOn(AcademicService.prototype, 'approveSubmission')
+          .mockResolvedValueOnce({
+            id: validUuid,
+            guildId: sampleGuildId,
+            subjectId: 'sub-1',
+            title: 'Approved Data Notes',
+            description: null,
+            url: 'https://drive.google.com/view',
+            category: 'Notes',
+            contributorId: 'student-999',
+            isPublished: true,
+            isActive: true,
+            submitterRole: 'student',
+            reviewStatus: 'approved',
+            reviewerId: sampleUserId,
+            reviewedAt: new Date(),
+            syncStatus: 'synced',
+            isPotentialDuplicate: false,
+            replacementStatus: 'none',
+            createdAt: new Date(),
+            updatedAt: new Date(),
+            subjectCode: 'BDA',
+            subjectName: 'Data Analytics',
+          });
+
+        await handleResourceReview(interaction);
+
+        expect(approveSpy).toHaveBeenCalledWith(sampleGuildId, validUuid, sampleUserId, true);
+        expect(interaction.editReply).toHaveBeenCalledTimes(1);
+        const editArg = (interaction.editReply as ReturnType<typeof vi.fn>).mock.calls[0][0];
+        expect(editArg.embeds[0].data.title).toContain('Resource Approved and Published');
+        expect(editArg.embeds[0].data.description).toContain('Approved Data Notes');
+      });
+
+      it('surfaces service-level self-approval rejection safely without exposing raw stack', async () => {
+        const validUuid = '123e4567-e89b-12d3-a456-426614174000';
+        const interaction = createMockInteraction({
+          subcommand: 'approve',
+          resource_id: validUuid,
+        });
+
+        vi.spyOn(AcademicService.prototype, 'approveSubmission').mockRejectedValueOnce(
+          new Error('Staff members cannot approve their own resource submissions.'),
+        );
+
+        await handleResourceReview(interaction);
+
+        expect(interaction.editReply).toHaveBeenCalledWith({
+          content: '❌ Staff members cannot approve their own resource submissions.',
+        });
+      });
+    });
+
+    describe('reject subcommand', () => {
+      it('rejects invalid resource UUID format before calling service', async () => {
+        const interaction = createMockInteraction({
+          subcommand: 'reject',
+          resource_id: 'bad-uuid',
+          reason: 'Inappropriate content',
+        });
+        const rejectSpy = vi.spyOn(AcademicService.prototype, 'rejectSubmission');
+
+        await handleResourceReview(interaction);
+
+        expect(rejectSpy).not.toHaveBeenCalled();
+        expect(interaction.editReply).toHaveBeenCalledWith(
+          expect.objectContaining({ content: expect.stringContaining('Invalid resource ID format') }),
+        );
+      });
+
+      it('rejects short or empty reason before calling service', async () => {
+        const validUuid = '123e4567-e89b-12d3-a456-426614174000';
+        const interaction = createMockInteraction({
+          subcommand: 'reject',
+          resource_id: validUuid,
+          reason: 'bad', // under 5 chars
+        });
+        const rejectSpy = vi.spyOn(AcademicService.prototype, 'rejectSubmission');
+
+        await handleResourceReview(interaction);
+
+        expect(rejectSpy).not.toHaveBeenCalled();
+        expect(interaction.editReply).toHaveBeenCalledWith(
+          expect.objectContaining({ content: expect.stringContaining('at least 5 characters') }),
+        );
+      });
+
+      it('calls rejectSubmission and renders rejection confirmation embed', async () => {
+        const validUuid = '123e4567-e89b-12d3-a456-426614174000';
+        const interaction = createMockInteraction({
+          subcommand: 'reject',
+          resource_id: validUuid,
+          reason: 'Duplicate upload of existing lecture slides',
+        });
+
+        const rejectSpy = vi
+          .spyOn(AcademicService.prototype, 'rejectSubmission')
+          .mockResolvedValueOnce({
+            id: validUuid,
+            guildId: sampleGuildId,
+            subjectId: 'sub-1',
+            title: 'Duplicate Lecture Slides',
+            description: null,
+            url: 'https://drive.google.com/test',
+            category: 'Slides',
+            contributorId: 'student-999',
+            isPublished: false,
+            isActive: true,
+            submitterRole: 'student',
+            reviewStatus: 'rejected',
+            reviewerId: sampleUserId,
+            reviewedAt: new Date(),
+            rejectionReason: 'Duplicate upload of existing lecture slides',
+            syncStatus: 'synced',
+            isPotentialDuplicate: false,
+            replacementStatus: 'none',
+            createdAt: new Date(),
+            updatedAt: new Date(),
+            subjectCode: 'FSP',
+            subjectName: 'Foundations of Statistics',
+          });
+
+        await handleResourceReview(interaction);
+
+        expect(rejectSpy).toHaveBeenCalledWith(
+          sampleGuildId,
+          validUuid,
+          sampleUserId,
+          'Duplicate upload of existing lecture slides',
+          true,
+        );
+        expect(interaction.editReply).toHaveBeenCalledTimes(1);
+        const editArg = (interaction.editReply as ReturnType<typeof vi.fn>).mock.calls[0][0];
+        expect(editArg.embeds[0].data.title).toContain('Resource Submission Rejected');
+        expect(editArg.embeds[0].data.description).toContain('Duplicate Lecture Slides');
+      });
+
+      it('surfaces error when resource is not found or already reviewed', async () => {
+        const validUuid = '123e4567-e89b-12d3-a456-426614174000';
+        const interaction = createMockInteraction({
+          subcommand: 'reject',
+          resource_id: validUuid,
+          reason: 'Not valid resource content',
+        });
+
+        vi.spyOn(AcademicService.prototype, 'rejectSubmission').mockRejectedValueOnce(
+          new Error('Pending resource not found or already reviewed.'),
+        );
+
+        await handleResourceReview(interaction);
+
+        expect(interaction.editReply).toHaveBeenCalledWith({
+          content: '❌ Pending resource not found or already reviewed.',
+        });
+      });
+    });
+  });
+
+  describe('/resource-recover command', () => {
+    it('rejects execution when invoked by non-staff user without deferring', async () => {
+      const nonStaffInteraction = createMockInteraction({}, false);
+
+      await expect(handleResourceRecover(nonStaffInteraction)).rejects.toThrow(
+        'You do not have permission to execute this staff command.',
+      );
+      expect(nonStaffInteraction.deferReply).not.toHaveBeenCalled();
+    });
+
+    it('rejects execution when used in DMs without guildId', async () => {
+      const dmInteraction = {
+        guildId: null,
+        reply: vi.fn().mockResolvedValue(undefined),
+      } as unknown as ChatInputCommandInteraction;
+
+      await handleResourceRecover(dmInteraction);
+
+      expect(dmInteraction.reply).toHaveBeenCalledWith(
+        expect.objectContaining({ content: expect.stringContaining('inside a Discord server') }),
+      );
+    });
+
+    it('rejects invalid submission UUID format when submission_id is provided', async () => {
+      const interaction = createMockInteraction({
+        submission_id: 'not-a-valid-uuid',
+      });
+
+      await handleResourceRecover(interaction);
+
+      expect(interaction.deferReply).toHaveBeenCalledWith({ flags: MessageFlags.Ephemeral });
+      expect(interaction.editReply).toHaveBeenCalledWith(
+        expect.objectContaining({ content: expect.stringContaining('Invalid submission ID format') }),
+      );
+    });
+
+    it('returns not found message when staged submission does not exist in server', async () => {
+      const validUuid = '123e4567-e89b-12d3-a456-426614174000';
+      const interaction = createMockInteraction({
+        submission_id: validUuid,
+      });
+
+      vi.spyOn(AcademicService.prototype, 'getSubmissionById').mockResolvedValueOnce(null);
+
+      await handleResourceRecover(interaction);
+
+      expect(interaction.deferReply).toHaveBeenCalledWith({ flags: MessageFlags.Ephemeral });
+      expect(interaction.editReply).toHaveBeenCalledWith(
+        expect.objectContaining({ content: expect.stringContaining('was not found in this server') }),
+      );
+    });
+
+    it('inspects single staged submission safely and renders detailed embed', async () => {
+      const validUuid = '123e4567-e89b-12d3-a456-426614174000';
+      const interaction = createMockInteraction({
+        submission_id: validUuid,
+      });
+
+      vi.spyOn(AcademicService.prototype, 'getSubmissionById').mockResolvedValueOnce({
+        id: validUuid,
+        idempotencyKey: 'idemp-key-1',
+        guildId: sampleGuildId,
+        contributorId: 'student-123',
+        subjectId: 'sub-math-1',
+        title: 'Midterm Summary',
+        description: 'Comprehensive notes',
+        category: 'Notes',
+        categories: ['Notes'],
+        filename: 'summary.pdf',
+        mimeType: 'application/pdf',
+        fileSizeBytes: 1048576,
+        contentSha256: 'a1b2c3d4e5f6',
+        status: 'pending_verification',
+        driveFileId: 'drive-confirmed-file-id',
+        resourceId: null,
+        isStaffVerified: false,
+        failureReason: 'Upload timeout with Bearer xyz123 and key=sec456',
+        createdAt: new Date('2026-10-13T10:00:00Z'),
+        updatedAt: new Date('2026-10-13T10:00:00Z'),
+      });
+
+      await handleResourceRecover(interaction);
+
+      expect(interaction.deferReply).toHaveBeenCalledWith({ flags: MessageFlags.Ephemeral });
+      expect(interaction.editReply).toHaveBeenCalledTimes(1);
+      const editArg = (interaction.editReply as ReturnType<typeof vi.fn>).mock.calls[0][0];
+      const embed = editArg.embeds[0];
+
+      expect(embed.data.title).toContain('Staged Submission Inspection — summary.pdf');
+      expect(embed.data.fields).toBeDefined();
+
+      // Check fields and sanitized failure reason
+      const failureField = embed.data.fields.find((f: { name: string }) => f.name === 'Failure Detail');
+      expect(failureField).toBeDefined();
+      expect(failureField.value).toContain('Bearer [REDACTED]');
+      expect(failureField.value).toContain('key=[REDACTED]');
+
+      // Check safe Drive link
+      const driveField = embed.data.fields.find((f: { name: string }) => f.name === 'Google Drive File');
+      expect(driveField.value).toContain('drive-confirmed-file-id');
+      expect(driveField.value).toContain('https://drive.google.com/file/d/drive-confirmed-file-id/view');
+    });
+
+    it('renders empty recovery queue clearly when no submissions need reconciliation', async () => {
+      const interaction = createMockInteraction({ page: 1 });
+
+      vi.spyOn(AcademicService.prototype, 'listSubmissionsForRecovery').mockResolvedValueOnce([]);
+
+      await handleResourceRecover(interaction);
+
+      expect(interaction.deferReply).toHaveBeenCalledWith({ flags: MessageFlags.Ephemeral });
+      expect(interaction.editReply).toHaveBeenCalledTimes(1);
+      const editArg = (interaction.editReply as ReturnType<typeof vi.fn>).mock.calls[0][0];
+      const embed = editArg.embeds[0];
+
+      expect(embed.data.description).toContain('No submissions currently require recovery or reconciliation');
+      expect(editArg.components).toHaveLength(0);
+    });
+
+    it('renders paginated recovery queue with at most 5 items per page and safe bounds', async () => {
+      const interaction = createMockInteraction({ page: 1 });
+
+      const mockItems = Array.from({ length: 8 }, (_, i) => ({
+        id: `sub-uuid-${i + 1}`,
+        idempotencyKey: `key-${i + 1}`,
+        guildId: sampleGuildId,
+        contributorId: `student-${i + 1}`,
+        subjectId: 'sub-bda-1',
+        title: `Recoverable Item ${i + 1}`,
+        description: null,
+        category: 'Notes',
+        categories: ['Notes'],
+        filename: `file-${i + 1}.pdf`,
+        mimeType: 'application/pdf',
+        fileSizeBytes: 5000,
+        contentSha256: `sha-${i + 1}`,
+        status: (i % 2 === 0 ? 'pending_verification' : 'approved') as StagedSubmission['status'],
+        driveFileId: i % 2 === 1 ? `drive-file-${i + 1}` : null,
+        resourceId: null,
+        isStaffVerified: false,
+        failureReason: 'Socket hangup',
+        createdAt: new Date('2026-10-13T12:00:00Z'),
+        updatedAt: new Date('2026-10-13T12:00:00Z'),
+      }));
+
+      vi.spyOn(AcademicService.prototype, 'listSubmissionsForRecovery').mockResolvedValueOnce(mockItems);
+
+      await handleResourceRecover(interaction);
+
+      expect(interaction.deferReply).toHaveBeenCalledWith({ flags: MessageFlags.Ephemeral });
+      expect(interaction.editReply).toHaveBeenCalledTimes(1);
+      const editArg = (interaction.editReply as ReturnType<typeof vi.fn>).mock.calls[0][0];
+      const embed = editArg.embeds[0];
+
+      expect(embed.data.title).toContain('Recovery & Reconciliation Queue');
+      expect(embed.data.fields).toHaveLength(5); // Capped at 5 items for page 1
+
+      // Verify pagination buttons exist
+      expect(editArg.components).toHaveLength(1);
+      const row = editArg.components[0];
+      expect(row.components).toHaveLength(2); // Prev & Next
+      expect(row.components[0].data.disabled).toBe(true); // Prev disabled on page 1
+      expect(row.components[1].data.disabled).toBe(false); // Next enabled on page 1 of 2
     });
   });
 });

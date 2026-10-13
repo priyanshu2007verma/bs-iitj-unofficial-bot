@@ -10,6 +10,7 @@ import {
 } from 'discord.js';
 import { commandMap } from '../commands/index.js';
 import { AcademicService } from '../academic/services/academic.service.js';
+import { ResourceSubmissionRepository } from '../academic/repositories/resource-submission.repository.js';
 import { parseDashboardCustomId } from '../academic/types.js';
 import { logger } from '../shared/logger.js';
 
@@ -525,6 +526,150 @@ export function registerInteractionCreateEvent(client: Client): void {
             });
             return;
           }
+        }
+
+        // Resource Review Moderation Queue Pagination (rhub_rev:q:<page>:<userId>)
+        if (interaction.customId.startsWith('rhub_rev:q:')) {
+          const parts = interaction.customId.split(':');
+          if (parts.length < 4) {
+            await interaction.reply({
+              content: '❌ Malformed review queue pagination request.',
+              flags: MessageFlags.Ephemeral,
+            });
+            return;
+          }
+
+          const [, , pageStr, ownerStaffId] = parts;
+          const targetPage = parseInt(pageStr ?? '1', 10);
+
+          if (!Number.isFinite(targetPage) || targetPage < 1) {
+            await interaction.reply({
+              content: '❌ Invalid review queue page number.',
+              flags: MessageFlags.Ephemeral,
+            });
+            return;
+          }
+
+          // 1. Session ownership: Only the staff member who opened this queue page can navigate it
+          if (ownerStaffId && ownerStaffId !== '_' && ownerStaffId !== interaction.user.id) {
+            await interaction.reply({
+              content:
+                '❌ This moderation queue view was opened by another staff member. Run `/resource-review queue` to open your own view.',
+              flags: MessageFlags.Ephemeral,
+            });
+            return;
+          }
+
+          // 2. Fresh staff authorization recheck on EVERY component interaction
+          const { checkStaffAuthorization } = await import('../shared/permissions.js');
+          checkStaffAuthorization(
+            interaction as unknown as import('discord.js').ChatInputCommandInteraction,
+          );
+
+          // Acknowledge update immediately
+          await interaction.deferUpdate();
+
+          const academicService = new AcademicService();
+          const limit = 5;
+          const offset = (targetPage - 1) * limit;
+
+          const [totalPending, pendingItems] = await Promise.all([
+            academicService.countPendingSubmissions(interaction.guildId, true),
+            academicService.listPendingSubmissions(interaction.guildId, true, limit, offset),
+          ]);
+
+          const totalPages = Math.ceil(totalPending / limit) || 1;
+          const boundedPage = Math.min(Math.max(1, targetPage), totalPages);
+
+          const view = academicService.renderPendingQueuePage(
+            pendingItems,
+            boundedPage,
+            totalPages,
+            totalPending,
+            interaction.user.id,
+          );
+
+          await interaction.editReply({
+            embeds: [view.embed],
+            components: view.components,
+          });
+          return;
+        }
+
+        // Resource Recovery Queue Pagination (rhub_rec:q:<page>:<userId>)
+        if (interaction.customId.startsWith('rhub_rec:q:')) {
+          const parts = interaction.customId.split(':');
+          if (parts.length < 4) {
+            await interaction.reply({
+              content: '❌ Malformed recovery queue pagination request.',
+              flags: MessageFlags.Ephemeral,
+            });
+            return;
+          }
+
+          const [, , pageStr, ownerStaffId] = parts;
+          const targetPage = parseInt(pageStr ?? '1', 10);
+
+          if (!Number.isFinite(targetPage) || targetPage < 1) {
+            await interaction.reply({
+              content: '❌ Invalid recovery queue page number.',
+              flags: MessageFlags.Ephemeral,
+            });
+            return;
+          }
+
+          // 1. Session ownership: Only the staff member who opened this recovery view can navigate it
+          if (ownerStaffId && ownerStaffId !== '_' && ownerStaffId !== interaction.user.id) {
+            await interaction.reply({
+              content:
+                '❌ This recovery queue view was opened by another staff member. Run `/resource-recover` to open your own view.',
+              flags: MessageFlags.Ephemeral,
+            });
+            return;
+          }
+
+          // 2. Fresh staff authorization recheck on EVERY component interaction
+          const { checkStaffAuthorization } = await import('../shared/permissions.js');
+          checkStaffAuthorization(
+            interaction as unknown as import('discord.js').ChatInputCommandInteraction,
+          );
+
+          // Acknowledge update immediately
+          await interaction.deferUpdate();
+
+          const academicService = new AcademicService(
+            undefined,
+            undefined,
+            undefined,
+            new ResourceSubmissionRepository(),
+          );
+          const limit = 50;
+          const allRecoveries = await academicService.listSubmissionsForRecovery(
+            interaction.guildId,
+            true,
+            limit,
+          );
+
+          const totalCount = allRecoveries.length;
+          const pageSize = 5;
+          const totalPages = Math.ceil(totalCount / pageSize) || 1;
+          const safePage = Math.min(Math.max(1, targetPage), totalPages);
+          const startIndex = (safePage - 1) * pageSize;
+          const pageItems = allRecoveries.slice(startIndex, startIndex + pageSize);
+
+          const view = academicService.renderRecoveryPage(
+            pageItems,
+            safePage,
+            totalPages,
+            totalCount,
+            interaction.user.id,
+          );
+
+          await interaction.editReply({
+            embeds: [view.embed],
+            components: view.components,
+          });
+          return;
         }
 
         // Backward compatibility for old page_ buttons

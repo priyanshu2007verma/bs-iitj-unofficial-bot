@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import {
   ActionRowBuilder,
   ButtonBuilder,
@@ -8,13 +9,19 @@ import {
 } from 'discord.js';
 import { SubjectRepository } from '../repositories/subject.repository.js';
 import { ResourceRepository } from '../repositories/resource.repository.js';
+import { ResourceSubmissionRepository } from '../repositories/resource-submission.repository.js';
+import { GoogleDriveService } from './google-drive.service.js';
 import {
   createResourceSchema,
   CreateResourceInput,
+  submitFileResourceSchema,
+  SubmitFileResourceInput,
+  SubmissionResult,
   PaginatedResult,
   Resource,
   ResourceWithSubject,
   SearchResourcesFilter,
+  StagedSubmission,
   Subject,
   RESOURCE_CATEGORIES,
   OFFICIAL_SUBJECTS,
@@ -35,6 +42,8 @@ export class AcademicService {
   constructor(
     private readonly subjectRepo: SubjectRepository = new SubjectRepository(),
     private readonly resourceRepo: ResourceRepository = new ResourceRepository(),
+    private readonly driveService?: GoogleDriveService,
+    private readonly submissionRepo?: ResourceSubmissionRepository,
   ) {}
 
   /**
@@ -71,7 +80,11 @@ export class AcademicService {
 
   /**
    * Adds a new resource with input validation, subject resolution, URL normalization,
-   * and application-level duplicate check.
+   * duplicate check, and submitter role enforcement.
+   *
+   * Security Invariant:
+   * - If submitterRole is 'student', reviewStatus is unconditionally 'pending' and isPublished is false.
+   * - Only when isStaffVerified is true can submitterRole be 'staff', reviewStatus 'approved', and isPublished true.
    */
   async addResource(input: CreateResourceInput): Promise<Resource> {
     const validated = createResourceSchema.parse(input);
@@ -99,6 +112,13 @@ export class AcademicService {
       );
     }
 
+    // Determine authorization and submission status
+    // Only positively verified staff can publish directly; all unverified or student submissions enter pending review.
+    const isStaff = input.isStaffVerified === true;
+    const submitterRole = isStaff ? 'staff' : 'student';
+    const reviewStatus = isStaff ? 'approved' : 'pending';
+    const isPublished = isStaff;
+
     return this.resourceRepo.createResource({
       guildId: validated.guildId,
       subjectId: subject.id,
@@ -107,7 +127,549 @@ export class AcademicService {
       url: normalizedUrl,
       category: validated.category,
       contributorId: validated.contributorId,
+      submitterRole,
+      reviewStatus,
+      isPublished,
+      isActive: true,
+      driveFileId: input.driveFileId ?? null,
+      categories: input.categories,
     });
+  }
+
+  /**
+   * Orchestrates the Phase 4A resource submission lifecycle with Google Drive upload.
+   *
+   * Lifecycle Invariants:
+   * 1. Pre-validates subject existence before any upload attempt.
+   * 2. Uploads file to Google Drive using injected or configured GoogleDriveService.
+   * 3. Handles definite upload failures (FILE_TOO_LARGE, INVALID_INPUT, AUTH_ERROR, etc.) -> returns upload_failed.
+   * 4. Handles uncertain upload outcomes (ETIMEDOUT, socket drops) -> returns pending_verification;
+   *    NEVER retries blindly or creates false successful resource records.
+   * 5. Confirmed Drive upload creates resource record with driveFileId, webViewLink, and appropriate review status:
+   *    - Student submissions (isStaffVerified === false) -> pending_review, isPublished = false.
+   *    - Staff submissions (isStaffVerified === true) -> approved, isPublished = true.
+   */
+  async submitFileResource(input: SubmitFileResourceInput): Promise<SubmissionResult> {
+    const validated = submitFileResourceSchema.parse(input);
+
+    // 1. Resolve subject first (fail-fast before any Drive API operation)
+    const subject = await this.subjectRepo.getSubjectByCodeOrId(
+      validated.guildId,
+      validated.subjectCodeOrId,
+    );
+    if (!subject) {
+      throw new Error(
+        `Subject "${validated.subjectCodeOrId}" not found in this server. Please pick an active subject (e.g. BDA, LANA, ATA, FSP).`,
+      );
+    }
+
+    // 2. Compute application content SHA-256 hash and assign stable submission ID
+    const contentSha256 = crypto.createHash('sha256').update(input.fileBuffer).digest('hex');
+    const submissionId = crypto.randomUUID();
+    const idempotencyKey =
+      validated.idempotencyKey ??
+      `${validated.guildId}:${validated.contributorId}:${contentSha256}`;
+
+    const isStaff = input.isStaffVerified === true;
+    const submitterRole = isStaff ? 'staff' : 'student';
+    const reviewStatus = isStaff ? 'approved' : 'pending';
+    const isPublished = isStaff;
+
+    // 3. Staging persistence before upload (if submissionRepo is injected)
+    let activeSubmissionId: string = submissionId;
+    if (this.submissionRepo) {
+      try {
+        const intentResult = await this.submissionRepo.createSubmissionIntent({
+          id: submissionId,
+          idempotencyKey,
+          guildId: validated.guildId,
+          contributorId: validated.contributorId,
+          subjectId: subject.id,
+          title: validated.title,
+          description: validated.description,
+          category: validated.category,
+          categories: validated.categories,
+          filename: validated.filename,
+          mimeType: validated.mimeType,
+          fileSizeBytes: input.fileBuffer.length,
+          contentSha256,
+          isStaffVerified: isStaff,
+        });
+
+        activeSubmissionId = intentResult.submission.id;
+
+        // If duplicate submission exists in a terminal or in-flight state, prevent duplicate upload
+        if (!intentResult.created) {
+          const existing = intentResult.submission;
+
+          // Detect idempotency key payload mismatch (different content, subject, or contributor)
+          if (
+            existing.contentSha256 !== contentSha256 ||
+            existing.subjectId !== subject.id ||
+            existing.contributorId !== validated.contributorId
+          ) {
+            return {
+              status: 'upload_failed',
+              submissionId: existing.id,
+              message:
+                'Idempotency key conflict: an existing submission exists with this idempotency key but with different content or parameters.',
+              errorCode: 'IDEMPOTENCY_CONFLICT',
+            };
+          }
+
+          if (existing.status === 'uploading') {
+            return {
+              status: 'upload_failed',
+              submissionId: existing.id,
+              message: 'An upload for this file is already in progress. Please wait a moment.',
+              errorCode: 'CONCURRENT_UPLOAD',
+            };
+          }
+          if (existing.status === 'approved' || existing.status === 'pending_review') {
+            if (existing.resourceId) {
+              const res = await this.resourceRepo.getResourceById(
+                validated.guildId,
+                existing.resourceId,
+                { requireApproved: false },
+              );
+              if (res) {
+                return {
+                  status: existing.status,
+                  submissionId: existing.id,
+                  resource: res,
+                  driveFileId: existing.driveFileId ?? '',
+                  message: `Submission already processed (${existing.status}).`,
+                };
+              }
+            }
+          }
+          if (existing.status === 'pending_verification') {
+            return {
+              status: 'pending_verification',
+              submissionId: existing.id,
+              message:
+                'A previous upload attempt for this file is pending verification. Please await manual reconciliation before retrying.',
+              error: existing.failureReason ?? 'Uncertain outcome awaiting reconciliation',
+              filename: existing.filename,
+            };
+          }
+        }
+
+        // Atomically claim the submission for upload
+        const claimed = await this.submissionRepo.claimForUpload(
+          validated.guildId,
+          activeSubmissionId,
+        );
+        if (!claimed && !intentResult.created) {
+          return {
+            status: 'upload_failed',
+            submissionId: activeSubmissionId,
+            message: 'Could not claim submission for upload. It may already be in progress.',
+            errorCode: 'CONCURRENT_UPLOAD',
+          };
+        }
+      } catch (err: unknown) {
+        const errorObj = err as { code?: string; message?: string };
+        const isTableMissing =
+          errorObj?.code === '42P01' ||
+          (typeof errorObj?.message === 'string' &&
+            /relation .*resource_submissions.* does not exist/i.test(errorObj.message));
+
+        if (isTableMissing) {
+          // If staging table doesn't exist (unapplied migration 011), fail safely with typed error
+          return {
+            status: 'upload_failed',
+            submissionId,
+            message:
+              'Durable submission staging is unavailable: required database table is missing.',
+            errorCode: 'STAGING_UNAVAILABLE',
+          };
+        }
+
+        // True database/network error should not masquerade as missing migration
+        return {
+          status: 'upload_failed',
+          submissionId,
+          message: `Database error during submission staging: ${errorObj?.message ?? 'unknown database error'}`,
+          errorCode: 'DATABASE_ERROR',
+        };
+      }
+    }
+
+    // 4. Resolve Drive service
+    const driveService = this.driveService;
+    if (!driveService) {
+      if (this.submissionRepo) {
+        await this.submissionRepo
+          .updateStatus({
+            guildId: validated.guildId,
+            submissionId: activeSubmissionId,
+            fromStatus: 'uploading',
+            toStatus: 'upload_failed',
+            failureReason: 'Google Drive integration is not available or unconfigured',
+          })
+          .catch(() => {});
+      }
+      return {
+        status: 'upload_failed',
+        submissionId: activeSubmissionId,
+        message: 'Google Drive integration is not available or unconfigured on this bot.',
+        errorCode: 'UNAVAILABLE',
+      };
+    }
+
+    const status = driveService.getStatus();
+    if (status.status !== 'ready') {
+      if (this.submissionRepo) {
+        await this.submissionRepo
+          .updateStatus({
+            guildId: validated.guildId,
+            submissionId: activeSubmissionId,
+            fromStatus: 'uploading',
+            toStatus: 'upload_failed',
+            failureReason: `Google Drive is unavailable: ${status.reason}`,
+          })
+          .catch(() => {});
+      }
+      return {
+        status: 'upload_failed',
+        submissionId: activeSubmissionId,
+        message: `Google Drive is unavailable: ${status.reason}`,
+        errorCode: 'UNAVAILABLE',
+      };
+    }
+
+    // 5. Perform Drive upload (State: uploading)
+    const uploadResult = await driveService.uploadFile({
+      content: input.fileBuffer,
+      filename: validated.filename,
+      mimeType: validated.mimeType,
+      description: validated.description ?? undefined,
+    });
+
+    // 6. Handle Uncertain Outcome (Network timeouts, socket resets after transmission)
+    if (!uploadResult.success && uploadResult.error.code === 'UNCERTAIN_OUTCOME') {
+      if (this.submissionRepo) {
+        await this.submissionRepo
+          .updateStatus({
+            guildId: validated.guildId,
+            submissionId: activeSubmissionId,
+            fromStatus: 'uploading',
+            toStatus: 'pending_verification',
+            failureReason: uploadResult.error.message,
+          })
+          .catch(() => {});
+      }
+      return {
+        status: 'pending_verification',
+        submissionId: activeSubmissionId,
+        message:
+          'Upload connection timed out or was interrupted. The file may or may not have been saved in Google Drive. Submission has entered pending verification for reconciliation.',
+        error: uploadResult.error.message,
+        filename: validated.filename,
+      };
+    }
+
+    // 7. Handle Definite Failure (State: upload_failed)
+    if (!uploadResult.success) {
+      if (this.submissionRepo) {
+        await this.submissionRepo
+          .updateStatus({
+            guildId: validated.guildId,
+            submissionId: activeSubmissionId,
+            fromStatus: 'uploading',
+            toStatus: 'upload_failed',
+            failureReason: uploadResult.error.message,
+          })
+          .catch(() => {});
+      }
+      return {
+        status: 'upload_failed',
+        submissionId: activeSubmissionId,
+        message: uploadResult.error.message,
+        errorCode: uploadResult.error.code,
+        statusCode: uploadResult.error.statusCode,
+        reason: uploadResult.error.reason,
+      };
+    }
+
+    // 8. Upload Succeeded - Record confirmed Drive file ID in staging BEFORE resource insertion!
+    const uploadedFile = uploadResult.data;
+    const driveUrl =
+      uploadedFile.webViewLink ?? `https://drive.google.com/file/d/${uploadedFile.id}/view`;
+
+    if (this.submissionRepo) {
+      await this.submissionRepo
+        .recordConfirmedUpload({
+          guildId: validated.guildId,
+          submissionId: activeSubmissionId,
+          driveFileId: uploadedFile.id,
+          nextStatus: isStaff ? 'approved' : 'pending_review',
+        })
+        .catch(() => {});
+    }
+
+    // 9. Create database record with Drive file metadata
+    let resource: Resource;
+    try {
+      resource = await this.resourceRepo.createResource({
+        guildId: validated.guildId,
+        subjectId: subject.id,
+        title: validated.title,
+        description: validated.description,
+        url: driveUrl,
+        category: validated.category,
+        contributorId: validated.contributorId,
+        submitterRole,
+        reviewStatus,
+        isPublished,
+        isActive: true,
+        driveFileId: uploadedFile.id,
+        categories: validated.categories,
+      });
+    } catch (err: unknown) {
+      if (!this.submissionRepo) {
+        throw err;
+      }
+      const errorMsg = err instanceof Error ? err.message : String(err);
+      return {
+        status: 'upload_failed',
+        submissionId: activeSubmissionId,
+        message: `File was uploaded to Drive (${uploadedFile.id}), but resource catalog record creation failed: ${errorMsg}. Staged for recovery.`,
+        errorCode: 'RESOURCE_CREATION_FAILED',
+      };
+    }
+
+    // 10. Link resource ID back to staging submission
+    if (this.submissionRepo) {
+      await this.submissionRepo
+        .linkResourceId(validated.guildId, activeSubmissionId, resource.id)
+        .catch(() => {});
+    }
+
+    if (isStaff) {
+      return {
+        status: 'approved',
+        submissionId: activeSubmissionId,
+        resource,
+        driveFileId: uploadedFile.id,
+        message: `Resource "${resource.title}" uploaded and published successfully.`,
+      };
+    }
+
+    return {
+      status: 'pending_review',
+      submissionId: activeSubmissionId,
+      resource,
+      driveFileId: uploadedFile.id,
+      message: `Resource "${resource.title}" uploaded successfully and queued for staff moderation.`,
+    };
+  }
+
+  /**
+   * Approves a pending student submission.
+   * Rejects self-approval (reviewerId === contributorId).
+   */
+  async approveSubmission(
+    guildId: string,
+    resourceId: string,
+    reviewerId: string,
+    isStaffVerified: boolean = false,
+  ): Promise<ResourceWithSubject> {
+    if (!isStaffVerified) {
+      throw new Error('Only authorized staff can approve resource submissions.');
+    }
+
+    // Fetch resource across guild regardless of reviewStatus to inspect submitter
+    const resource = await this.resourceRepo.getResourceById(guildId, resourceId, {
+      requireApproved: false,
+    });
+
+    if (!resource) {
+      throw new Error(`Pending resource "${resourceId}" not found in this server.`);
+    }
+
+    if (resource.reviewStatus !== 'pending') {
+      throw new Error(
+        `Cannot approve resource "${resource.title}": it is currently in status "${resource.reviewStatus}".`,
+      );
+    }
+
+    // Self-approval prohibition
+    if (resource.contributorId === reviewerId) {
+      throw new Error('Staff members cannot approve their own resource submissions.');
+    }
+
+    const updated = await this.resourceRepo.updateReviewStatus({
+      guildId,
+      resourceId,
+      status: 'approved',
+      reviewerId,
+    });
+
+    if (!updated) {
+      throw new Error('Failed to approve resource: submission may have already been reviewed.');
+    }
+
+    return updated;
+  }
+
+  /**
+   * Rejects a pending student submission with a mandatory reason.
+   */
+  async rejectSubmission(
+    guildId: string,
+    resourceId: string,
+    reviewerId: string,
+    rejectionReason: string,
+    isStaffVerified: boolean = false,
+  ): Promise<ResourceWithSubject> {
+    if (!isStaffVerified) {
+      throw new Error('Only authorized staff can reject resource submissions.');
+    }
+
+    const trimmedReason = rejectionReason.trim();
+    if (!trimmedReason) {
+      throw new Error('A rejection reason must be provided when rejecting a submission.');
+    }
+
+    const resource = await this.resourceRepo.getResourceById(guildId, resourceId, {
+      requireApproved: false,
+    });
+
+    if (!resource) {
+      throw new Error(`Pending resource "${resourceId}" not found in this server.`);
+    }
+
+    if (resource.reviewStatus !== 'pending') {
+      throw new Error(
+        `Cannot reject resource "${resource.title}": it is currently in status "${resource.reviewStatus}".`,
+      );
+    }
+
+    const updated = await this.resourceRepo.updateReviewStatus({
+      guildId,
+      resourceId,
+      status: 'rejected',
+      reviewerId,
+      rejectionReason: trimmedReason,
+    });
+
+    if (!updated) {
+      throw new Error('Failed to reject resource: submission may have already been reviewed.');
+    }
+
+    return updated;
+  }
+
+  /**
+   * Lists pending submissions for staff review queue.
+   */
+  async listPendingSubmissions(
+    guildId: string,
+    isStaffVerified: boolean = false,
+    limit: number = 20,
+    offset: number = 0,
+  ): Promise<ResourceWithSubject[]> {
+    if (!isStaffVerified) {
+      throw new Error('Only authorized staff can view the pending review queue.');
+    }
+    const safeLimit = Math.max(1, Math.min(50, limit));
+    const safeOffset = Math.max(0, offset);
+    return this.resourceRepo.getPendingResources(guildId, safeLimit, safeOffset);
+  }
+
+  /**
+   * Counts the total number of pending submissions in the moderation queue.
+   */
+  async countPendingSubmissions(
+    guildId: string,
+    isStaffVerified: boolean = false,
+  ): Promise<number> {
+    if (!isStaffVerified) {
+      throw new Error('Only authorized staff can count the pending review queue.');
+    }
+    return this.resourceRepo.countPendingResources(guildId);
+  }
+
+  /**
+   * Lists staged submissions eligible for recovery (uncertain Drive outcome or orphaned uploads).
+   * Staff verification required; strictly guild-scoped; bounded pagination limit.
+   */
+  async listSubmissionsForRecovery(
+    guildId: string,
+    isStaffVerified: boolean = false,
+    limit: number = 20,
+  ): Promise<StagedSubmission[]> {
+    if (!isStaffVerified) {
+      throw new Error('Only authorized staff can view the submission recovery queue.');
+    }
+    if (!this.submissionRepo) {
+      return [];
+    }
+    const safeLimit = Math.max(1, Math.min(50, limit));
+    return this.submissionRepo.listSubmissionsForRecovery(guildId, safeLimit);
+  }
+
+  /**
+   * Retrieves a staged submission by ID for staff inspection.
+   * Staff verification required; strictly guild-scoped.
+   */
+  async getSubmissionById(
+    guildId: string,
+    submissionId: string,
+    isStaffVerified: boolean = false,
+  ): Promise<StagedSubmission | null> {
+    if (!isStaffVerified) {
+      throw new Error('Only authorized staff can inspect staged submission records.');
+    }
+    if (!this.submissionRepo) {
+      return null;
+    }
+    return this.submissionRepo.getById(guildId, submissionId);
+  }
+
+  /**
+   * Attaches an additional category to an existing resource.
+   */
+  async addResourceCategory(
+    guildId: string,
+    resourceId: string,
+    category: string,
+    isStaffVerified: boolean = false,
+  ): Promise<void> {
+    if (!isStaffVerified) {
+      throw new Error('Only authorized staff can modify resource categories.');
+    }
+    const resource = await this.resourceRepo.getResourceById(guildId, resourceId, {
+      requireApproved: false,
+    });
+    if (!resource) {
+      throw new Error(`Resource "${resourceId}" not found in this server.`);
+    }
+    await this.resourceRepo.attachCategory(guildId, resourceId, category);
+  }
+
+  /**
+   * Removes an additional category from an existing resource.
+   */
+  async removeResourceCategory(
+    guildId: string,
+    resourceId: string,
+    category: string,
+    isStaffVerified: boolean = false,
+  ): Promise<boolean> {
+    if (!isStaffVerified) {
+      throw new Error('Only authorized staff can modify resource categories.');
+    }
+    return this.resourceRepo.removeCategory(guildId, resourceId, category);
+  }
+
+  /**
+   * Lists all categories attached to a resource.
+   */
+  async getResourceCategories(guildId: string, resourceId: string): Promise<string[]> {
+    return this.resourceRepo.getResourceCategories(guildId, resourceId);
   }
 
   /**
@@ -122,7 +684,7 @@ export class AcademicService {
   }
 
   /**
-   * Searches and filters active resources.
+   * Searches and filters active, approved resources for students.
    */
   async searchResources(
     filter: SearchResourcesFilter,
@@ -607,6 +1169,193 @@ export class AcademicService {
     }
     if (linkRow.components.length > 0) {
       components.push(linkRow);
+    }
+
+    return { embed, components };
+  }
+
+  /**
+   * Renders the staff pending moderation queue page with safe embed fields and compact pagination.
+   * - Shows at most 5 items per page.
+   * - Never exposes credentials or database error traces.
+   * - Compact customId under 100 chars, bound to initiating staff userId.
+   */
+  renderPendingQueuePage(
+    items: ResourceWithSubject[],
+    page: number,
+    totalPages: number,
+    totalCount: number,
+    userId?: string,
+  ): {
+    embed: EmbedBuilder;
+    components: ActionRowBuilder<ButtonBuilder>[];
+  } {
+    const embed = new EmbedBuilder()
+      .setTitle('🛡️ Resource Moderation Queue — Pending Submissions')
+      .setColor(0xfaa61a)
+      .setFooter({
+        text: `Page ${page} of ${Math.max(1, totalPages)} • Total Pending: ${totalCount}`,
+      })
+      .setTimestamp();
+
+    if (items.length === 0) {
+      embed.setDescription(
+        '✅ **The pending review queue is empty.** All student submissions have been moderated.',
+      );
+      return { embed, components: [] };
+    }
+
+    embed.setDescription(
+      'Review pending submissions below. Use `/resource-review approve <resource_id>` or `/resource-review reject <resource_id> <reason>` to moderate.',
+    );
+
+    for (let i = 0; i < Math.min(5, items.length); i++) {
+      const res = items[i]!;
+      const title = res.title.length > 80 ? `${res.title.slice(0, 77)}...` : res.title;
+      const desc = res.description
+        ? `\n> *${res.description.length > 150 ? `${res.description.slice(0, 147)}...` : res.description}*`
+        : '';
+      const dateStr = res.createdAt ? res.createdAt.toISOString().split('T')[0] : 'Unknown';
+
+      embed.addFields({
+        name: `${i + 1}. [${res.subjectCode}] ${title}`,
+        value:
+          `**Category:** ${res.category} • **Contributor:** <@${res.contributorId}>\n` +
+          `**Submitted:** ${dateStr} • [🔗 Drive Link](${res.url})${desc}\n` +
+          `\`ID: ${res.id}\``,
+      });
+    }
+
+    const components: ActionRowBuilder<ButtonBuilder>[] = [];
+    if (totalPages > 1) {
+      const navRow = new ActionRowBuilder<ButtonBuilder>();
+      const safeUserId = userId && userId.trim().length > 0 ? userId.trim() : '_';
+
+      // Custom ID format: rhub_rev:q:<page>:<userId> (<= 35 chars, well below Discord's 100-char limit)
+      const prevCustomId = `rhub_rev:q:${Math.max(1, page - 1)}:${safeUserId}`;
+      const nextCustomId = `rhub_rev:q:${page + 1}:${safeUserId}`;
+
+      navRow.addComponents(
+        new ButtonBuilder()
+          .setCustomId(prevCustomId)
+          .setLabel('◀ Previous')
+          .setStyle(ButtonStyle.Secondary)
+          .setDisabled(page <= 1),
+        new ButtonBuilder()
+          .setCustomId(nextCustomId)
+          .setLabel('Next ▶')
+          .setStyle(ButtonStyle.Secondary)
+          .setDisabled(page >= totalPages),
+      );
+
+      components.push(navRow);
+    }
+
+    return { embed, components };
+  }
+
+  /**
+   * Renders the staff recovery and reconciliation queue page.
+   * - Shows at most 5 items per page.
+   * - Never exposes secrets, full tokens, raw database errors or stack traces.
+   * - Clearly distinguishes uncertain Drive uploads from confirmed uploads missing catalog links.
+   * - Compact customId under 100 chars, bound to initiating staff userId.
+   */
+  renderRecoveryPage(
+    items: StagedSubmission[],
+    page: number,
+    totalPages: number,
+    totalCount: number,
+    userId?: string,
+  ): {
+    embed: EmbedBuilder;
+    components: ActionRowBuilder<ButtonBuilder>[];
+  } {
+    const embed = new EmbedBuilder()
+      .setTitle('🔧 Resource Hub — Recovery & Reconciliation Queue')
+      .setColor(0xe67e22)
+      .setFooter({
+        text: `Page ${page} of ${Math.max(1, totalPages)} • Total Requiring Reconciliation: ${totalCount}`,
+      })
+      .setTimestamp();
+
+    if (items.length === 0) {
+      embed.setDescription(
+        '✅ **No submissions currently require recovery or reconciliation.** All uploads and catalog links are synchronized.',
+      );
+      return { embed, components: [] };
+    }
+
+    embed.setDescription(
+      'The following submissions experienced timeouts, interrupted uploads, or catalog insertion interruptions.\n' +
+        'Inspect individual submissions with `/resource-recover submission_id:<id>` for reconciliation details.',
+    );
+
+    for (let i = 0; i < Math.min(5, items.length); i++) {
+      const sub = items[i]!;
+      const title = sub.title.length > 70 ? `${sub.title.slice(0, 67)}...` : sub.title;
+      const dateStr = sub.createdAt ? sub.createdAt.toISOString().split('T')[0] : 'Unknown';
+
+      // Distinguish state condition
+      let stateBadge = `\`${sub.status}\``;
+      if (sub.status === 'pending_verification') {
+        stateBadge = '⚠️ **Pending Verification** *(Interrupted Drive outcome)*';
+      } else if (sub.driveFileId && !sub.resourceId) {
+        stateBadge = '📦 **Drive Upload Confirmed** *(Missing catalog link)*';
+      }
+
+      // Safe Drive link only if validated Drive file ID exists
+      const driveInfo = sub.driveFileId
+        ? `[🔗 Inspect Drive File](https://drive.google.com/file/d/${encodeURIComponent(sub.driveFileId)}/view)`
+        : '*No confirmed Drive file ID*';
+
+      // Sanitize failure reason
+      let sanitizedReason = 'None';
+      if (sub.failureReason) {
+        sanitizedReason = sub.failureReason
+          .replace(/Bearer\s+[A-Za-z0-9\-._~+/]+=*/gi, 'Bearer [REDACTED]')
+          .replace(/key=[A-Za-z0-9\-._~+/]+/gi, 'key=[REDACTED]');
+        if (sanitizedReason.length > 120) {
+          sanitizedReason = `${sanitizedReason.slice(0, 117)}...`;
+        }
+      }
+
+      const catalogStatus = sub.resourceId ? `\`${sub.resourceId}\`` : '*Not created*';
+
+      embed.addFields({
+        name: `${i + 1}. [${sub.filename}] ${title}`,
+        value:
+          `**State:** ${stateBadge}\n` +
+          `**Drive File:** ${driveInfo} • **Catalog Resource:** ${catalogStatus}\n` +
+          `**Contributor:** <@${sub.contributorId}> • **Date:** ${dateStr}\n` +
+          `**Failure Detail:** ${sanitizedReason}\n` +
+          `\`Submission ID: ${sub.id}\``,
+      });
+    }
+
+    const components: ActionRowBuilder<ButtonBuilder>[] = [];
+    if (totalPages > 1) {
+      const navRow = new ActionRowBuilder<ButtonBuilder>();
+      const safeUserId = userId && userId.trim().length > 0 ? userId.trim() : '_';
+
+      // Compact custom ID format: rhub_rec:q:<page>:<userId> (<= 35 chars, well below Discord's 100-char limit)
+      const prevCustomId = `rhub_rec:q:${Math.max(1, page - 1)}:${safeUserId}`;
+      const nextCustomId = `rhub_rec:q:${page + 1}:${safeUserId}`;
+
+      navRow.addComponents(
+        new ButtonBuilder()
+          .setCustomId(prevCustomId)
+          .setLabel('◀ Previous')
+          .setStyle(ButtonStyle.Secondary)
+          .setDisabled(page <= 1),
+        new ButtonBuilder()
+          .setCustomId(nextCustomId)
+          .setLabel('Next ▶')
+          .setStyle(ButtonStyle.Secondary)
+          .setDisabled(page >= totalPages),
+      );
+
+      components.push(navRow);
     }
 
     return { embed, components };

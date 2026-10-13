@@ -91,6 +91,7 @@ export const handleResourceAdd: CommandHandler = async (
     category,
     description,
     contributorId: interaction.user.id,
+    isStaffVerified: true,
   });
 
   const embed = new EmbedBuilder()

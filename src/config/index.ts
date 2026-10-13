@@ -24,39 +24,61 @@ export const databaseUrlSchema = z
     },
   );
 
-export const configSchema = z.object({
-  DISCORD_BOT_TOKEN: z
-    .string({
-      required_error: 'DISCORD_BOT_TOKEN is required',
-    })
-    .min(1, 'DISCORD_BOT_TOKEN must not be empty'),
-  DISCORD_APPLICATION_ID: z
-    .string({
-      required_error: 'DISCORD_APPLICATION_ID is required',
-    })
-    .regex(
-      /^\d{17,20}$/,
-      'DISCORD_APPLICATION_ID must be a valid Discord snowflake ID (17-20 digits)',
+export const configSchema = z
+  .object({
+    DISCORD_BOT_TOKEN: z
+      .string({
+        required_error: 'DISCORD_BOT_TOKEN is required',
+      })
+      .min(1, 'DISCORD_BOT_TOKEN must not be empty'),
+    DISCORD_APPLICATION_ID: z
+      .string({
+        required_error: 'DISCORD_APPLICATION_ID is required',
+      })
+      .regex(
+        /^\d{17,20}$/,
+        'DISCORD_APPLICATION_ID must be a valid Discord snowflake ID (17-20 digits)',
+      ),
+    DISCORD_DEVELOPMENT_GUILD_ID: z
+      .string({
+        required_error: 'DISCORD_DEVELOPMENT_GUILD_ID is required',
+      })
+      .regex(
+        /^\d{17,20}$/,
+        'DISCORD_DEVELOPMENT_GUILD_ID must be a valid Discord snowflake ID (17-20 digits)',
+      ),
+    DATABASE_URL: z.preprocess(
+      (val) => (val === '' || val === undefined ? undefined : val),
+      databaseUrlSchema.optional(),
     ),
-  DISCORD_DEVELOPMENT_GUILD_ID: z
-    .string({
-      required_error: 'DISCORD_DEVELOPMENT_GUILD_ID is required',
-    })
-    .regex(
-      /^\d{17,20}$/,
-      'DISCORD_DEVELOPMENT_GUILD_ID must be a valid Discord snowflake ID (17-20 digits)',
-    ),
-  DATABASE_URL: z.preprocess(
-    (val) => (val === '' || val === undefined ? undefined : val),
-    databaseUrlSchema.optional(),
-  ),
-  NODE_ENV: z.enum(['development', 'production', 'test']).default('development'),
-  LOG_LEVEL: z.enum(['debug', 'info', 'warn', 'error']).default('info'),
-  ENABLE_REMINDER_TEST_COMMAND: z
-    .preprocess((val) => String(val).toLowerCase() === 'true', z.boolean())
-    .default(false),
-  PORT: z.coerce.number().int().min(1).max(65535).default(10000),
-});
+    NODE_ENV: z.enum(['development', 'production', 'test']).default('development'),
+    LOG_LEVEL: z.enum(['debug', 'info', 'warn', 'error']).default('info'),
+    ENABLE_REMINDER_TEST_COMMAND: z
+      .preprocess((val) => String(val).toLowerCase() === 'true', z.boolean())
+      .default(false),
+    PORT: z.coerce.number().int().min(1).max(65535).default(10000),
+    GOOGLE_DRIVE_CLIENT_ID: z.string().min(1).optional(),
+    GOOGLE_DRIVE_CLIENT_SECRET: z.string().min(1).optional(),
+    GOOGLE_DRIVE_REFRESH_TOKEN: z.string().min(1).optional(),
+    GOOGLE_DRIVE_ROOT_FOLDER_ID: z.string().min(1).optional(),
+  })
+  .superRefine((data, ctx) => {
+    const creds = [
+      data.GOOGLE_DRIVE_CLIENT_ID,
+      data.GOOGLE_DRIVE_CLIENT_SECRET,
+      data.GOOGLE_DRIVE_REFRESH_TOKEN,
+    ];
+    const presentCount = creds.filter((c) => c !== undefined && c !== '').length;
+
+    if (presentCount > 0 && presentCount < 3) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message:
+          'Partial Google Drive environment configuration detected. GOOGLE_DRIVE_CLIENT_ID, GOOGLE_DRIVE_CLIENT_SECRET, and GOOGLE_DRIVE_REFRESH_TOKEN must all be provided together.',
+        path: ['GOOGLE_DRIVE_CLIENT_ID'],
+      });
+    }
+  });
 
 export type Config = z.infer<typeof configSchema>;
 

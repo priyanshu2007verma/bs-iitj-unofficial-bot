@@ -491,5 +491,245 @@ describe('Interaction Lifecycle and Timeout Prevention', () => {
       expect(showModalMock).toHaveBeenCalledTimes(1);
       expect(deferReplyMock).not.toHaveBeenCalled();
     });
+
+    describe('Moderation Queue Pagination Security & Routing', () => {
+      it('rejects queue pagination if non-initiator user clicks the button', async () => {
+        const { registerInteractionCreateEvent } = await import('../src/events/interactionCreate.js');
+        const listeners: Record<string, (interaction: unknown) => Promise<void>> = {};
+        const mockClient = {
+          on: vi.fn((event: string, handler: (interaction: unknown) => Promise<void>) => {
+            listeners[event] = handler;
+          }),
+        } as unknown as Client;
+
+        registerInteractionCreateEvent(mockClient);
+        const handler = listeners['interactionCreate'];
+
+        const replyMock = vi.fn().mockResolvedValue(undefined);
+        const deferUpdateMock = vi.fn().mockResolvedValue(undefined);
+
+        const otherStaffInteraction = {
+          isButton: () => true,
+          isStringSelectMenu: () => false,
+          isModalSubmit: () => false,
+          isChatInputCommand: () => false,
+          guildId: '123456789012345678',
+          user: { id: 'other_staff_user' },
+          customId: 'rhub_rev:q:2:original_staff_user',
+          reply: replyMock,
+          deferUpdate: deferUpdateMock,
+        } as unknown as ButtonInteraction;
+
+        await handler!(otherStaffInteraction);
+
+        expect(replyMock).toHaveBeenCalledWith(
+          expect.objectContaining({
+            content: expect.stringContaining('opened by another staff member'),
+            flags: MessageFlags.Ephemeral,
+          }),
+        );
+        expect(deferUpdateMock).not.toHaveBeenCalled();
+      });
+
+      it('rejects queue pagination if user lacks staff authorization on button click', async () => {
+        const { registerInteractionCreateEvent } = await import('../src/events/interactionCreate.js');
+        const listeners: Record<string, (interaction: unknown) => Promise<void>> = {};
+        const mockClient = {
+          on: vi.fn((event: string, handler: (interaction: unknown) => Promise<void>) => {
+            listeners[event] = handler;
+          }),
+        } as unknown as Client;
+
+        registerInteractionCreateEvent(mockClient);
+        const handler = listeners['interactionCreate'];
+
+        const replyMock = vi.fn().mockResolvedValue(undefined);
+        const deferUpdateMock = vi.fn().mockResolvedValue(undefined);
+
+        // Member without Administrator / ManageGuild
+        const nonStaffInteraction = {
+          isButton: () => true,
+          isStringSelectMenu: () => false,
+          isModalSubmit: () => false,
+          isChatInputCommand: () => false,
+          isRepliable: () => true,
+          guildId: '123456789012345678',
+          guild: { ownerId: 'owner_id' },
+          member: {
+            permissions: { has: vi.fn().mockReturnValue(false) },
+            roles: { cache: new Map() },
+          },
+          user: { id: 'staff_user_123' },
+          customId: 'rhub_rev:q:2:staff_user_123',
+          reply: replyMock,
+          deferUpdate: deferUpdateMock,
+        } as unknown as ButtonInteraction;
+
+        await handler!(nonStaffInteraction);
+
+        expect(deferUpdateMock).not.toHaveBeenCalled();
+        expect(replyMock).toHaveBeenCalledWith(
+          expect.objectContaining({
+            content: expect.stringContaining('You do not have permission to execute this staff command'),
+          }),
+        );
+      });
+
+      it('rejects queue pagination with malformed customId or invalid page', async () => {
+        const { registerInteractionCreateEvent } = await import('../src/events/interactionCreate.js');
+        const listeners: Record<string, (interaction: unknown) => Promise<void>> = {};
+        const mockClient = {
+          on: vi.fn((event: string, handler: (interaction: unknown) => Promise<void>) => {
+            listeners[event] = handler;
+          }),
+        } as unknown as Client;
+
+        registerInteractionCreateEvent(mockClient);
+        const handler = listeners['interactionCreate'];
+
+        const replyMock = vi.fn().mockResolvedValue(undefined);
+
+        const malformedInteraction = {
+          isButton: () => true,
+          isStringSelectMenu: () => false,
+          isModalSubmit: () => false,
+          isChatInputCommand: () => false,
+          guildId: '123456789012345678',
+          user: { id: 'staff_user' },
+          customId: 'rhub_rev:q:invalid',
+          reply: replyMock,
+        } as unknown as ButtonInteraction;
+
+        await handler!(malformedInteraction);
+
+        expect(replyMock).toHaveBeenCalledWith(
+          expect.objectContaining({
+            content: expect.stringContaining('Malformed review queue pagination request'),
+          }),
+        );
+      });
+
+      it('re-renders moderation queue safely for authorized initiator staff', async () => {
+        const { registerInteractionCreateEvent } = await import('../src/events/interactionCreate.js');
+        const listeners: Record<string, (interaction: unknown) => Promise<void>> = {};
+        const mockClient = {
+          on: vi.fn((event: string, handler: (interaction: unknown) => Promise<void>) => {
+            listeners[event] = handler;
+          }),
+        } as unknown as Client;
+
+        registerInteractionCreateEvent(mockClient);
+        const handler = listeners['interactionCreate'];
+
+        const deferUpdateMock = vi.fn().mockResolvedValue(undefined);
+        const editReplyMock = vi.fn().mockResolvedValue(undefined);
+
+        vi.spyOn(AcademicService.prototype, 'countPendingSubmissions').mockResolvedValueOnce(8);
+        vi.spyOn(AcademicService.prototype, 'listPendingSubmissions').mockResolvedValueOnce([]);
+
+        const authorizedInteraction = {
+          isButton: () => true,
+          isStringSelectMenu: () => false,
+          isModalSubmit: () => false,
+          isChatInputCommand: () => false,
+          guildId: '123456789012345678',
+          guild: { ownerId: 'staff_user_owner' },
+          member: {
+            permissions: { has: vi.fn().mockReturnValue(true) },
+            roles: { cache: new Map() },
+          },
+          user: { id: 'staff_user_owner' },
+          customId: 'rhub_rev:q:2:staff_user_owner',
+          deferUpdate: deferUpdateMock,
+          editReply: editReplyMock,
+        } as unknown as ButtonInteraction;
+
+        await handler!(authorizedInteraction);
+
+        expect(deferUpdateMock).toHaveBeenCalledTimes(1);
+        expect(editReplyMock).toHaveBeenCalledTimes(1);
+        const editArg = editReplyMock.mock.calls[0]?.[0];
+        expect(editArg.embeds).toBeDefined();
+        expect(editArg.embeds[0].data.title).toContain('Resource Moderation Queue');
+      });
+
+      it('rejects recovery queue pagination if non-initiator user clicks the button', async () => {
+        const { registerInteractionCreateEvent } = await import('../src/events/interactionCreate.js');
+        const listeners: Record<string, (interaction: unknown) => Promise<void>> = {};
+        const mockClient = {
+          on: vi.fn((event: string, handler: (interaction: unknown) => Promise<void>) => {
+            listeners[event] = handler;
+          }),
+        } as unknown as Client;
+
+        registerInteractionCreateEvent(mockClient);
+        const handler = listeners['interactionCreate'];
+
+        const replyMock = vi.fn().mockResolvedValue(undefined);
+
+        const otherStaffInteraction = {
+          isButton: () => true,
+          isStringSelectMenu: () => false,
+          isModalSubmit: () => false,
+          isChatInputCommand: () => false,
+          guildId: '123456789012345678',
+          user: { id: 'other_staff_user' },
+          customId: 'rhub_rec:q:2:initiating_staff_user',
+          reply: replyMock,
+        } as unknown as ButtonInteraction;
+
+        await handler!(otherStaffInteraction);
+
+        expect(replyMock).toHaveBeenCalledWith(
+          expect.objectContaining({
+            content: expect.stringContaining('opened by another staff member'),
+            flags: MessageFlags.Ephemeral,
+          }),
+        );
+      });
+
+      it('re-renders recovery queue safely for authorized initiator staff', async () => {
+        const { registerInteractionCreateEvent } = await import('../src/events/interactionCreate.js');
+        const listeners: Record<string, (interaction: unknown) => Promise<void>> = {};
+        const mockClient = {
+          on: vi.fn((event: string, handler: (interaction: unknown) => Promise<void>) => {
+            listeners[event] = handler;
+          }),
+        } as unknown as Client;
+
+        registerInteractionCreateEvent(mockClient);
+        const handler = listeners['interactionCreate'];
+
+        const deferUpdateMock = vi.fn().mockResolvedValue(undefined);
+        const editReplyMock = vi.fn().mockResolvedValue(undefined);
+
+        vi.spyOn(AcademicService.prototype, 'listSubmissionsForRecovery').mockResolvedValueOnce([]);
+
+        const authorizedInteraction = {
+          isButton: () => true,
+          isStringSelectMenu: () => false,
+          isModalSubmit: () => false,
+          isChatInputCommand: () => false,
+          guildId: '123456789012345678',
+          guild: { ownerId: 'staff_user_owner' },
+          member: {
+            permissions: { has: vi.fn().mockReturnValue(true) },
+            roles: { cache: new Map() },
+          },
+          user: { id: 'staff_user_owner' },
+          customId: 'rhub_rec:q:1:staff_user_owner',
+          deferUpdate: deferUpdateMock,
+          editReply: editReplyMock,
+        } as unknown as ButtonInteraction;
+
+        await handler!(authorizedInteraction);
+
+        expect(deferUpdateMock).toHaveBeenCalledTimes(1);
+        expect(editReplyMock).toHaveBeenCalledTimes(1);
+        const editArg = editReplyMock.mock.calls[0]?.[0];
+        expect(editArg.embeds).toBeDefined();
+        expect(editArg.embeds[0].data.title).toContain('Recovery & Reconciliation Queue');
+      });
+    });
   });
 });
