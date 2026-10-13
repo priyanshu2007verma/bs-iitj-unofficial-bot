@@ -180,10 +180,17 @@ export const resourceAddDefinition: CommandDefinition = new SlashCommandBuilder(
     opt
       .setName('category')
       .setDescription(
-        'Category label (e.g. Notes, Slides, Assignment, Video, Code, Practice, Other)',
+        'Category (Notes, Slides, Assignments, Books, PYQs, Practicals, Videos)',
       )
-      .setMinLength(2)
-      .setMaxLength(50)
+      .addChoices(
+        { name: 'Notes', value: 'Notes' },
+        { name: 'Slides', value: 'Slides' },
+        { name: 'Assignments', value: 'Assignments' },
+        { name: 'Books', value: 'Books' },
+        { name: 'PYQs', value: 'PYQs' },
+        { name: 'Practicals', value: 'Practicals' },
+        { name: 'Videos', value: 'Videos' },
+      )
       .setRequired(true),
   )
   .addStringOption((opt) =>

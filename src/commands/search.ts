@@ -27,7 +27,16 @@ export const searchDefinition: CommandDefinition = new SlashCommandBuilder()
   .addStringOption((opt) =>
     opt
       .setName('category')
-      .setDescription('Filter by category (e.g. Notes, Slides, Video, Practice)')
+      .setDescription('Filter by category')
+      .addChoices(
+        { name: 'Notes', value: 'Notes' },
+        { name: 'Slides', value: 'Slides' },
+        { name: 'Assignments', value: 'Assignments' },
+        { name: 'Books', value: 'Books' },
+        { name: 'PYQs', value: 'PYQs' },
+        { name: 'Practicals', value: 'Practicals' },
+        { name: 'Videos', value: 'Videos' },
+      )
       .setRequired(false),
   )
   .addIntegerOption((opt) =>

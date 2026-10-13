@@ -2351,5 +2351,98 @@ describe('Resource Review Workflow & Multi-Category Integration (Mocked Unit Tes
         expect(field.value).toContain('...');
       });
     });
+
+    describe('Student Submissions Ownership & Privacy', () => {
+      it('scopes listSubmissionsByContributor strictly to guildId and contributorId', async () => {
+        const repo = new ResourceSubmissionRepository(fakePool);
+
+        queryMock
+          .mockResolvedValueOnce({ rows: [{ total: 2 }] }) // Count query
+          .mockResolvedValueOnce({
+            rows: [
+              {
+                id: 'sub-user-1',
+                idempotency_key: 'key-1',
+                guild_id: sampleGuildId,
+                contributor_id: sampleStudentId,
+                subject_id: sampleSubjectId,
+                title: 'Math Notes',
+                description: null,
+                category: 'Notes',
+                categories: ['Notes'],
+                filename: 'notes.pdf',
+                mime_type: 'application/pdf',
+                file_size_bytes: '1024',
+                content_sha256: 'sha-1',
+                status: 'pending_review',
+                drive_file_id: 'secret-drive-id',
+                resource_id: null,
+                is_staff_verified: false,
+                failure_reason: null,
+                created_at: new Date(),
+                updated_at: new Date(),
+              },
+            ],
+          }); // Items query
+
+        const result = await repo.listSubmissionsByContributor(sampleGuildId, sampleStudentId, 5, 0);
+
+        expect(result.total).toBe(2);
+        expect(result.items).toHaveLength(1);
+        expect(result.items[0]!.contributorId).toBe(sampleStudentId);
+
+        // Verify SQL parameters strictly isolate guildId and contributorId
+        expect(queryMock).toHaveBeenCalledTimes(2);
+        expect(queryMock.mock.calls[0]![1]).toEqual([sampleGuildId, sampleStudentId]);
+        expect(queryMock.mock.calls[1]![1]).toEqual([sampleGuildId, sampleStudentId, 5, 0]);
+      });
+
+      it('delegates listUserSubmissions via AcademicService safely', async () => {
+        const repo = new ResourceSubmissionRepository(fakePool);
+        const academicService = new AcademicService(subjectRepo, resourceRepo, undefined, repo);
+
+        vi.spyOn(repo, 'listSubmissionsByContributor').mockResolvedValueOnce({
+          items: [],
+          total: 0,
+        });
+
+        const result = await academicService.listUserSubmissions(sampleGuildId, sampleStudentId, 10, 0);
+        expect(result).toEqual({ items: [], total: 0 });
+      });
+
+      it('aggregates published resource counts grouped by subject code via getSubjectResourceCounts', async () => {
+        const resRepo = new ResourceRepository(fakePool);
+        queryMock.mockResolvedValueOnce({
+          rows: [
+            { subject_code: 'BDA', count: 7 },
+            { subject_code: 'LANA', count: 3 },
+          ],
+        });
+
+        const counts = await resRepo.getSubjectResourceCounts(sampleGuildId);
+        expect(counts['BDA']).toBe(7);
+        expect(counts['LANA']).toBe(3);
+        expect(queryMock).toHaveBeenCalledTimes(1);
+        expect(queryMock.mock.calls[0]![1]).toEqual([sampleGuildId]);
+      });
+
+      it('aggregates published resource counts grouped by category via getSubjectCategoryResourceCounts', async () => {
+        const resRepo = new ResourceRepository(fakePool);
+        queryMock.mockResolvedValueOnce({
+          rows: [
+            { category: 'Notes', count: 5 },
+            { category: 'Books', count: 2 },
+            { category: 'PYQs', count: 4 },
+          ],
+        });
+
+        const counts = await resRepo.getSubjectCategoryResourceCounts(sampleGuildId, sampleSubjectId);
+        expect(counts['Notes']).toBe(5);
+        expect(counts['Books']).toBe(2);
+        expect(counts['PYQs']).toBe(4);
+        expect(queryMock).toHaveBeenCalledTimes(1);
+        expect(queryMock.mock.calls[0]![1]).toEqual([sampleGuildId, sampleSubjectId]);
+      });
+    });
   });
 });

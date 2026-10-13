@@ -280,14 +280,44 @@ export function registerInteractionCreateEvent(client: Client): void {
             return;
           }
 
-          if (state.action === 'panel_sub' || state.action === 'panel_all') {
+          // Action: panel_sub or sub_landing -> open dedicated Course Landing Page
+          if (state.action === 'panel_sub' || state.action === 'sub_landing') {
+            const isFromPanel = state.action === 'panel_sub';
+            if (isFromPanel) {
+              await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+            } else {
+              await interaction.deferUpdate();
+            }
+
+            const subjectCode = state.subject ?? 'BDA';
+            const subject = await academicService.getSubjectByCodeOrId(interaction.guildId, subjectCode);
+
+            if (!subject) {
+              await interaction.editReply({
+                content: `❌ Subject "${subjectCode}" was not found in this server.`,
+              });
+              return;
+            }
+
+            const categoryCounts = await academicService
+              .getSubjectCategoryResourceCounts(interaction.guildId, subject.id)
+              .catch(() => undefined);
+
+            const view = academicService.renderSubjectLandingPage(subject, categoryCounts, interaction.user.id);
+            await interaction.editReply({
+              embeds: [view.embed],
+              components: view.components,
+            });
+            return;
+          }
+
+          if (state.action === 'panel_all') {
             await interaction.deferReply({ flags: MessageFlags.Ephemeral });
 
-            const targetSub = state.action === 'panel_all' ? undefined : state.subject;
             const [result, subjects] = await Promise.all([
               academicService.searchResources({
                 guildId: interaction.guildId,
-                subjectCode: targetSub,
+                subjectCode: undefined,
                 page: 1,
                 limit: 5,
               }),
@@ -295,10 +325,45 @@ export function registerInteractionCreateEvent(client: Client): void {
             ]);
 
             const view = academicService.renderDashboardPage(result, subjects, {
-              subject: targetSub,
+              subject: undefined,
               page: 1,
               userId: interaction.user.id,
             });
+
+            await interaction.editReply({
+              embeds: [view.embed],
+              components: view.components,
+            });
+            return;
+          }
+
+          // Action: my_sub -> View student's own submissions
+          if (state.action === 'my_sub') {
+            try {
+              await interaction.deferUpdate();
+            } catch {
+              await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+            }
+
+            const page = state.page || 1;
+            const limit = 5;
+            const offset = (page - 1) * limit;
+
+            const { items, total } = await academicService.listUserSubmissions(
+              interaction.guildId,
+              interaction.user.id,
+              limit,
+              offset,
+            );
+
+            const totalPages = Math.ceil(total / limit) || 1;
+            const view = academicService.renderMySubmissionsPage(
+              items,
+              page,
+              totalPages,
+              total,
+              interaction.user.id,
+            );
 
             await interaction.editReply({
               embeds: [view.embed],
@@ -331,7 +396,8 @@ export function registerInteractionCreateEvent(client: Client): void {
           // Action: home -> return to student's private home view (renderPermanentHomePanel rendered privately)
           if (state.action === 'home') {
             await interaction.deferUpdate();
-            const view = academicService.renderPermanentHomePanel();
+            const subjectCounts = await academicService.getSubjectResourceCounts(interaction.guildId).catch(() => undefined);
+            const view = academicService.renderPermanentHomePanel(subjectCounts, interaction.user.id);
             await interaction.editReply({
               embeds: [view.embed],
               components: view.components,

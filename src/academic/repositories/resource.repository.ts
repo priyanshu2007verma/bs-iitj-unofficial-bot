@@ -357,6 +357,58 @@ export class ResourceRepository {
     };
   }
 
+  /**
+   * Efficiently aggregates published resource counts grouped by subject code for a guild.
+   */
+  async getSubjectResourceCounts(guildId: string): Promise<Record<string, number>> {
+    const query = `
+      SELECT UPPER(s.code) AS subject_code, COUNT(r.id)::int AS count
+      FROM subjects s
+      LEFT JOIN resources r ON r.subject_id = s.id
+        AND r.guild_id = s.guild_id
+        AND r.is_active = TRUE
+        AND r.is_published = TRUE
+        AND r.review_status = 'approved'
+      WHERE s.guild_id = $1 AND s.is_active = TRUE
+      GROUP BY UPPER(s.code);
+    `;
+    const res = await this.pool.query<{ subject_code: string; count: number }>(query, [guildId]);
+    const counts: Record<string, number> = {};
+    for (const row of res.rows) {
+      counts[row.subject_code] = Number(row.count);
+    }
+    return counts;
+  }
+
+  /**
+   * Efficiently aggregates published resource counts grouped by category for a specific subject within a guild.
+   * Only approved, active, and published resources are counted.
+   */
+  async getSubjectCategoryResourceCounts(
+    guildId: string,
+    subjectId: string,
+  ): Promise<Record<string, number>> {
+    const query = `
+      SELECT r.category, COUNT(r.id)::int AS count
+      FROM resources r
+      WHERE r.guild_id = $1
+        AND r.subject_id = $2
+        AND r.is_active = TRUE
+        AND r.is_published = TRUE
+        AND r.review_status = 'approved'
+      GROUP BY r.category;
+    `;
+    const res = await this.pool.query<{ category: string; count: number }>(query, [
+      guildId,
+      subjectId,
+    ]);
+    const counts: Record<string, number> = {};
+    for (const row of res.rows) {
+      counts[row.category] = Number(row.count);
+    }
+    return counts;
+  }
+
   // --- Staff Review & Moderation Workflow ---
 
   /**

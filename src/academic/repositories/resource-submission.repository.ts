@@ -395,4 +395,46 @@ export class ResourceSubmissionRepository {
     const res = await this.pool.query<RawResourceSubmissionRow>(query, [guildId, limit]);
     return res.rows.map(mapResourceSubmissionRow);
   }
+
+  /**
+   * Retrieves all staged submissions for a specific contributor within a guild.
+   * Strictly scopes by guildId and contributorId for privacy and tenant isolation.
+   */
+  async listSubmissionsByContributor(
+    guildId: string,
+    contributorId: string,
+    limit: number = 10,
+    offset: number = 0,
+  ): Promise<{ items: StagedSubmission[]; total: number }> {
+    const countQuery = `
+      SELECT COUNT(*)::int AS total
+      FROM resource_submissions
+      WHERE guild_id = $1 AND contributor_id = $2;
+    `;
+    const countRes = await this.pool.query<{ total: number }>(countQuery, [guildId, contributorId]);
+    const total = countRes.rows[0]?.total ?? 0;
+
+    const itemsQuery = `
+      SELECT
+        id, idempotency_key, guild_id, contributor_id, subject_id,
+        title, description, category, categories, filename, mime_type,
+        file_size_bytes, content_sha256, status, drive_file_id, resource_id,
+        is_staff_verified, failure_reason, created_at, updated_at
+      FROM resource_submissions
+      WHERE guild_id = $1 AND contributor_id = $2
+      ORDER BY created_at DESC
+      LIMIT $3 OFFSET $4;
+    `;
+    const itemsRes = await this.pool.query<RawResourceSubmissionRow>(itemsQuery, [
+      guildId,
+      contributorId,
+      limit,
+      offset,
+    ]);
+
+    return {
+      items: itemsRes.rows.map(mapResourceSubmissionRow),
+      total,
+    };
+  }
 }

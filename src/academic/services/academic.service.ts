@@ -79,6 +79,13 @@ export class AcademicService {
   }
 
   /**
+   * Resolves a subject by its code or UUID.
+   */
+  async getSubjectByCodeOrId(guildId: string, codeOrId: string): Promise<Subject | null> {
+    return this.subjectRepo.getSubjectByCodeOrId(guildId, codeOrId);
+  }
+
+  /**
    * Adds a new resource with input validation, subject resolution, URL normalization,
    * duplicate check, and submitter role enforcement.
    *
@@ -794,15 +801,51 @@ export class AcademicService {
     return this.resourceRepo.searchResources(filter);
   }
 
-  // --- UI Formatting Helpers ---
+  /**
+   * Retrieves staged submissions for a specific student contributor.
+   * Scoped strictly by guildId and contributorId for security and privacy.
+   */
+  async listUserSubmissions(
+    guildId: string,
+    contributorId: string,
+    limit: number = 10,
+    offset: number = 0,
+  ): Promise<{ items: StagedSubmission[]; total: number }> {
+    if (!this.submissionRepo) {
+      return { items: [], total: 0 };
+    }
+    const safeLimit = Math.max(1, Math.min(25, limit));
+    const safeOffset = Math.max(0, offset);
+    return this.submissionRepo.listSubmissionsByContributor(guildId, contributorId, safeLimit, safeOffset);
+  }
 
   /**
-   * Renders the permanent, channel-pinned Resource Hub Home Panel.
-   * This message is static and shared; clicking components launches private student sessions.
-   * Row 1: Subject buttons (BDA, LANA, ATA, FSP)
-   * Row 2: Browse All & Search buttons
+   * Retrieves published resource counts grouped by subject code for a guild.
    */
-  renderPermanentHomePanel(): {
+  async getSubjectResourceCounts(guildId: string): Promise<Record<string, number>> {
+    return this.resourceRepo.getSubjectResourceCounts(guildId);
+  }
+
+  /**
+   * Retrieves published resource counts grouped by category for a specific subject within a guild.
+   */
+  async getSubjectCategoryResourceCounts(
+    guildId: string,
+    subjectId: string,
+  ): Promise<Record<string, number>> {
+    return this.resourceRepo.getSubjectCategoryResourceCounts(guildId, subjectId);
+  }
+
+
+  /**
+   * Renders the permanent, channel-pinned Resource Hub Home Panel or a user's private home view.
+   * Row 1: Subject buttons (BDA, LANA, ATA, FSP)
+   * Row 2: Browse All, Search, Contribute, and My Submissions
+   */
+  renderPermanentHomePanel(
+    subjectCounts?: Record<string, number>,
+    userId?: string,
+  ): {
     embed: EmbedBuilder;
     components: ActionRowBuilder<ButtonBuilder>[];
   } {
@@ -811,19 +854,35 @@ export class AcademicService {
       .setDescription(
         'Welcome to the official study materials hub for **Semester 1** (BS in Data Science & Applications).\n\n' +
           'Access lecture slides, textbook notes, practice sets, past quizzes, and reference videos curated for your courses.\n\n' +
-          '📌 **Quick Actions:** Click any subject below, browse all resources, or search by keyword to open your interactive browser.',
+          '📌 **Quick Actions:** Click any subject below, browse all resources, search by keyword, or view your submissions.',
       )
       .setColor(0x5865f2)
       .addFields(
-        { name: '📊 BDA', value: OFFICIAL_SUBJECTS.BDA, inline: true },
-        { name: '📐 LANA', value: OFFICIAL_SUBJECTS.LANA, inline: true },
-        { name: '💻 ATA', value: OFFICIAL_SUBJECTS.ATA, inline: true },
-        { name: '⚡ FSP', value: OFFICIAL_SUBJECTS.FSP, inline: true },
+        {
+          name: '📊 BDA',
+          value: `${OFFICIAL_SUBJECTS.BDA}${subjectCounts && subjectCounts['BDA'] !== undefined ? ` • **${subjectCounts['BDA']}** resource${subjectCounts['BDA'] === 1 ? '' : 's'}` : ''}`,
+          inline: true,
+        },
+        {
+          name: '📐 LANA',
+          value: `${OFFICIAL_SUBJECTS.LANA}${subjectCounts && subjectCounts['LANA'] !== undefined ? ` • **${subjectCounts['LANA']}** resource${subjectCounts['LANA'] === 1 ? '' : 's'}` : ''}`,
+          inline: true,
+        },
+        {
+          name: '💻 ATA',
+          value: `${OFFICIAL_SUBJECTS.ATA}${subjectCounts && subjectCounts['ATA'] !== undefined ? ` • **${subjectCounts['ATA']}** resource${subjectCounts['ATA'] === 1 ? '' : 's'}` : ''}`,
+          inline: true,
+        },
+        {
+          name: '⚡ FSP',
+          value: `${OFFICIAL_SUBJECTS.FSP}${subjectCounts && subjectCounts['FSP'] !== undefined ? ` • **${subjectCounts['FSP']}** resource${subjectCounts['FSP'] === 1 ? '' : 's'}` : ''}`,
+          inline: true,
+        },
       )
       .setFooter({ text: 'BS IIT Jodhpur • Academic Resource Catalog' })
       .setTimestamp();
 
-    // Row 1: Subject buttons (unlocked, userId = '_')
+    // Row 1: Subject buttons
     const subjRow = new ActionRowBuilder<ButtonBuilder>();
     for (const sub of SEMESTER_1_INITIAL_SUBJECTS) {
       subjRow.addComponents(
@@ -833,6 +892,7 @@ export class AcademicService {
               action: 'panel_sub',
               subject: sub.code,
               page: 1,
+              userId: userId ?? '_',
             }),
           )
           .setLabel(sub.code)
@@ -840,25 +900,37 @@ export class AcademicService {
       );
     }
 
-    // Row 2: Browse All & Search actions (unlocked, userId = '_')
+    // Row 2: Browse All, Search, and My Submissions
     const actionRow = new ActionRowBuilder<ButtonBuilder>().addComponents(
       new ButtonBuilder()
         .setCustomId(
           serializeDashboardCustomId({
             action: 'panel_all',
             page: 1,
+            userId: userId ?? '_',
           }),
         )
-        .setLabel('📚 Browse All Resources')
+        .setLabel('📚 Browse All')
         .setStyle(ButtonStyle.Success),
       new ButtonBuilder()
         .setCustomId(
           serializeDashboardCustomId({
             action: 'panel_search',
             page: 1,
+            userId: userId ?? '_',
           }),
         )
-        .setLabel('🔍 Search Catalog')
+        .setLabel('🔍 Search')
+        .setStyle(ButtonStyle.Secondary),
+      new ButtonBuilder()
+        .setCustomId(
+          serializeDashboardCustomId({
+            action: 'my_sub',
+            page: 1,
+            userId: userId ?? '_',
+          }),
+        )
+        .setLabel('📝 My Submissions')
         .setStyle(ButtonStyle.Secondary),
     );
 
@@ -960,6 +1032,234 @@ export class AcademicService {
     }
 
     return { embed, components };
+  }
+
+  /**
+   * Renders a dedicated Subject Landing Page showcasing the subject's name, description,
+   * available categories, and fast entry points into filtered catalogs.
+   */
+  renderSubjectLandingPage(
+    subject: Subject,
+    categoryCounts?: Record<string, number>,
+    userId?: string,
+  ): {
+    embed: EmbedBuilder;
+    components: ActionRowBuilder<ButtonBuilder>[];
+  } {
+    const displayName = getOfficialSubjectName(subject.code) ?? subject.name;
+    const embed = new EmbedBuilder()
+      .setTitle(`📚 ${subject.code} — ${displayName}`)
+      .setDescription(
+        `${subject.description ? `*${subject.description}*\n\n` : ''}` +
+          `**Semester ${subject.semester}** • Course Catalog\n\n` +
+          'Select a study material category below to view filtered resources, or browse all materials for this course.',
+      )
+      .setColor(0x5865f2)
+      .setFooter({ text: 'BS IIT Jodhpur • Academic Resource Catalog' })
+      .setTimestamp();
+
+    // Add category breakdown fields
+    const categoriesForSubject = [
+      'Notes',
+      'Slides',
+      'Assignments',
+      'Books',
+      'PYQs',
+      'Practicals',
+      'Videos',
+    ];
+    for (const cat of categoriesForSubject) {
+      const count = categoryCounts?.[cat] ?? 0;
+      embed.addFields({
+        name: `📁 ${cat}`,
+        value: count > 0 ? `**${count}** verified resource${count === 1 ? '' : 's'}` : '*No materials uploaded yet*',
+        inline: true,
+      });
+    }
+
+    // Row 1 & Row 2: Category selection buttons (split 4 + 3 buttons, well below Discord's 5-button-per-row limit)
+    const catRow1 = new ActionRowBuilder<ButtonBuilder>();
+    const catRow2 = new ActionRowBuilder<ButtonBuilder>();
+    for (let i = 0; i < categoriesForSubject.length; i++) {
+      const cat = categoriesForSubject[i]!;
+      const btn = new ButtonBuilder()
+        .setCustomId(
+          serializeDashboardCustomId({
+            action: 'cat',
+            subject: subject.code,
+            category: cat,
+            page: 1,
+            userId: userId ?? '_',
+          }),
+        )
+        .setLabel(cat)
+        .setStyle(ButtonStyle.Primary);
+
+      if (i < 4) {
+        catRow1.addComponents(btn);
+      } else {
+        catRow2.addComponents(btn);
+      }
+    }
+
+    // Row 2: Browse all for subject, Search, and Home navigation
+    const actionRow = new ActionRowBuilder<ButtonBuilder>().addComponents(
+      new ButtonBuilder()
+        .setCustomId(
+          serializeDashboardCustomId({
+            action: 'nav',
+            subject: subject.code,
+            category: undefined,
+            page: 1,
+            userId: userId ?? '_',
+          }),
+        )
+        .setLabel(`📚 All ${subject.code} Resources`)
+        .setStyle(ButtonStyle.Success),
+      new ButtonBuilder()
+        .setCustomId(
+          serializeDashboardCustomId({
+            action: 'search',
+            subject: subject.code,
+            page: 1,
+            userId: userId ?? '_',
+          }),
+        )
+        .setLabel('🔍 Search Course')
+        .setStyle(ButtonStyle.Secondary),
+      new ButtonBuilder()
+        .setCustomId(
+          serializeDashboardCustomId({
+            action: 'home',
+            page: 1,
+            userId: userId ?? '_',
+          }),
+        )
+        .setLabel('🏠 Home')
+        .setStyle(ButtonStyle.Secondary),
+    );
+
+    return { embed, components: [catRow1, catRow2, actionRow] };
+  }
+
+  /**
+   * Renders the private "My Submissions" page for a student.
+   * Shows accurate moderation and staging lifecycle statuses:
+   * - pending_review: Under moderation
+   * - approved: Approved and published
+   * - rejected: Rejected by staff
+   * - pending_verification: Verification required
+   * - upload_failed: Definite upload failure
+   * Strictly avoids exposing Google Drive IDs, private links, or internal database tokens.
+   */
+  renderMySubmissionsPage(
+    submissions: StagedSubmission[],
+    page: number,
+    totalPages: number,
+    totalCount: number,
+    userId: string,
+  ): {
+    embed: EmbedBuilder;
+    components: ActionRowBuilder<ButtonBuilder>[];
+  } {
+    const embed = new EmbedBuilder()
+      .setTitle('📝 My Resource Submissions')
+      .setColor(0x5865f2)
+      .setFooter({
+        text: `Page ${page} of ${Math.max(1, totalPages)} • Total Submissions: ${totalCount}`,
+      })
+      .setTimestamp();
+
+    if (submissions.length === 0) {
+      embed.setDescription(
+        'You have not submitted any study resources yet.\n\n' +
+          'Contribute lecture notes, slides, or assignments using `/resource-add` with a URL or document attachment!',
+      );
+      const actionRow = new ActionRowBuilder<ButtonBuilder>().addComponents(
+        new ButtonBuilder()
+          .setCustomId(
+            serializeDashboardCustomId({
+              action: 'home',
+              page: 1,
+              userId,
+            }),
+          )
+          .setLabel('🏠 Home')
+          .setStyle(ButtonStyle.Secondary),
+      );
+      return { embed, components: [actionRow] };
+    }
+
+    embed.setDescription(
+      'Track the status of your uploaded notes and study materials below.\n' +
+        'Submissions are reviewed by course staff before publishing to the catalog.',
+    );
+
+    for (let i = 0; i < Math.min(5, submissions.length); i++) {
+      const sub = submissions[i]!;
+      const title = sub.title.length > 60 ? `${sub.title.slice(0, 57)}...` : sub.title;
+      const dateStr = sub.createdAt ? sub.createdAt.toISOString().split('T')[0] : 'Unknown';
+
+      let statusBadge = `\`${sub.status}\``;
+      if (sub.status === 'pending_review') {
+        statusBadge = '⏳ **Pending Staff Review**';
+      } else if (sub.status === 'approved') {
+        statusBadge = '✅ **Approved & Published**';
+      } else if (sub.status === 'rejected') {
+        statusBadge = '❌ **Rejected**';
+      } else if (sub.status === 'pending_verification') {
+        statusBadge = '⚠️ **Verification Required**';
+      } else if (sub.status === 'upload_failed') {
+        statusBadge = '⚠️ **Upload Failed**';
+      }
+
+      embed.addFields({
+        name: `${(page - 1) * 5 + i + 1}. [${sub.category}] ${title}`,
+        value:
+          `• **Status:** ${statusBadge}\n` +
+          `• **File:** \`${sub.filename}\`\n` +
+          `• **Submitted:** ${dateStr}` +
+          (sub.failureReason && sub.status === 'rejected'
+            ? `\n• **Feedback:** ${sub.failureReason.slice(0, 150)}`
+            : ''),
+      });
+    }
+
+    const navRow = new ActionRowBuilder<ButtonBuilder>();
+    const prevCustomId = serializeDashboardCustomId({
+      action: 'my_sub',
+      page: Math.max(1, page - 1),
+      userId,
+    });
+    const nextCustomId = serializeDashboardCustomId({
+      action: 'my_sub',
+      page: page + 1,
+      userId,
+    });
+    const homeCustomId = serializeDashboardCustomId({
+      action: 'home',
+      page: 1,
+      userId,
+    });
+
+    navRow.addComponents(
+      new ButtonBuilder()
+        .setCustomId(prevCustomId)
+        .setLabel('◀ Prev')
+        .setStyle(ButtonStyle.Secondary)
+        .setDisabled(page <= 1),
+      new ButtonBuilder()
+        .setCustomId(nextCustomId)
+        .setLabel('Next ▶')
+        .setStyle(ButtonStyle.Secondary)
+        .setDisabled(page >= totalPages),
+      new ButtonBuilder()
+        .setCustomId(homeCustomId)
+        .setLabel('🏠 Home')
+        .setStyle(ButtonStyle.Secondary),
+    );
+
+    return { embed, components: [navRow] };
   }
 
   /**
@@ -1066,11 +1366,13 @@ export class AcademicService {
       components.push(new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(selectMenu));
     }
 
-    // Row 2: Category Filter Buttons (All, Notes, Slides, Assignments, Videos)
-    const catRow = new ActionRowBuilder<ButtonBuilder>();
+    // Row 2 & Row 3: Category Filter Buttons split cleanly across 2 rows of 4 buttons (Discord max 5 per row)
+    const catRow1 = new ActionRowBuilder<ButtonBuilder>();
+    const catRow2 = new ActionRowBuilder<ButtonBuilder>();
     const currentCat = state.category?.toLowerCase();
 
-    for (const cat of RESOURCE_CATEGORIES) {
+    for (let i = 0; i < RESOURCE_CATEGORIES.length; i++) {
+      const cat = RESOURCE_CATEGORIES[i]!;
       const isSelected = (!currentCat && cat === 'All') || currentCat === cat.toLowerCase();
       const customId = serializeDashboardCustomId({
         action: 'cat',
@@ -1080,14 +1382,18 @@ export class AcademicService {
         userId: state.userId,
       });
 
-      catRow.addComponents(
-        new ButtonBuilder()
-          .setCustomId(customId)
-          .setLabel(cat)
-          .setStyle(isSelected ? ButtonStyle.Primary : ButtonStyle.Secondary),
-      );
+      const btn = new ButtonBuilder()
+        .setCustomId(customId)
+        .setLabel(cat)
+        .setStyle(isSelected ? ButtonStyle.Primary : ButtonStyle.Secondary);
+
+      if (i < 4) {
+        catRow1.addComponents(btn);
+      } else {
+        catRow2.addComponents(btn);
+      }
     }
-    components.push(catRow);
+    components.push(catRow1, catRow2);
 
     // Row 3: Link buttons for resources (up to 5 buttons in one row, descriptive labels)
     if (result.items.length > 0) {
@@ -1142,30 +1448,64 @@ export class AcademicService {
       userId: state.userId,
     });
 
-    navRow.addComponents(
-      new ButtonBuilder()
-        .setCustomId(prevCustomId)
-        .setLabel('◀ Prev')
-        .setStyle(ButtonStyle.Secondary)
-        .setDisabled(result.page <= 1),
-      new ButtonBuilder()
-        .setCustomId(nextCustomId)
-        .setLabel('Next ▶')
-        .setStyle(ButtonStyle.Secondary)
-        .setDisabled(result.page >= result.totalPages),
-      new ButtonBuilder()
-        .setCustomId(searchCustomId)
-        .setLabel('🔍 Search')
-        .setStyle(ButtonStyle.Secondary),
-      new ButtonBuilder()
-        .setCustomId(subjectsViewCustomId)
-        .setLabel('📋 Subjects')
-        .setStyle(ButtonStyle.Secondary),
-      new ButtonBuilder()
-        .setCustomId(homeCustomId)
-        .setLabel('🏠 Home')
-        .setStyle(ButtonStyle.Secondary),
-    );
+    if (state.subject) {
+      const subjectLandingCustomId = serializeDashboardCustomId({
+        action: 'sub_landing',
+        subject: state.subject,
+        page: 1,
+        userId: state.userId,
+      });
+
+      navRow.addComponents(
+        new ButtonBuilder()
+          .setCustomId(prevCustomId)
+          .setLabel('◀ Prev')
+          .setStyle(ButtonStyle.Secondary)
+          .setDisabled(result.page <= 1),
+        new ButtonBuilder()
+          .setCustomId(nextCustomId)
+          .setLabel('Next ▶')
+          .setStyle(ButtonStyle.Secondary)
+          .setDisabled(result.page >= result.totalPages),
+        new ButtonBuilder()
+          .setCustomId(searchCustomId)
+          .setLabel('🔍 Search')
+          .setStyle(ButtonStyle.Secondary),
+        new ButtonBuilder()
+          .setCustomId(subjectLandingCustomId)
+          .setLabel(`📖 ${state.subject}`)
+          .setStyle(ButtonStyle.Secondary),
+        new ButtonBuilder()
+          .setCustomId(homeCustomId)
+          .setLabel('🏠 Home')
+          .setStyle(ButtonStyle.Secondary),
+      );
+    } else {
+      navRow.addComponents(
+        new ButtonBuilder()
+          .setCustomId(prevCustomId)
+          .setLabel('◀ Prev')
+          .setStyle(ButtonStyle.Secondary)
+          .setDisabled(result.page <= 1),
+        new ButtonBuilder()
+          .setCustomId(nextCustomId)
+          .setLabel('Next ▶')
+          .setStyle(ButtonStyle.Secondary)
+          .setDisabled(result.page >= result.totalPages),
+        new ButtonBuilder()
+          .setCustomId(searchCustomId)
+          .setLabel('🔍 Search')
+          .setStyle(ButtonStyle.Secondary),
+        new ButtonBuilder()
+          .setCustomId(subjectsViewCustomId)
+          .setLabel('📋 Subjects')
+          .setStyle(ButtonStyle.Secondary),
+        new ButtonBuilder()
+          .setCustomId(homeCustomId)
+          .setLabel('🏠 Home')
+          .setStyle(ButtonStyle.Secondary),
+      );
+    }
 
     components.push(navRow);
 

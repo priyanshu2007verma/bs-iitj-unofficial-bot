@@ -1198,8 +1198,8 @@ describe('Academic Slash Command Handlers', () => {
       // Verify active filter displays official subject name
       expect(view.embed.data.description).toContain('Basics of Data Analytics');
 
-      // Check link buttons row has descriptive labels
-      const linkRow = view.components[2] as ActionRowBuilder<ButtonBuilder>;
+      // Check link buttons row has descriptive labels (Row 1: select, Row 2: cat 1-4, Row 3: cat 5-8, Row 4: link buttons)
+      const linkRow = view.components[3] as ActionRowBuilder<ButtonBuilder>;
       expect(linkRow).toBeDefined();
       expect(linkRow.components.length).toBe(2);
       expect(
@@ -1255,13 +1255,145 @@ describe('Academic Slash Command Handlers', () => {
       expect((subjRow.components[2]?.data as { label?: string }).label).toBe('ATA');
       expect((subjRow.components[3]?.data as { label?: string }).label).toBe('FSP');
 
-      // Row 2: Browse All & Search actions
+      // Row 2: Browse All, Search & My Submissions actions
       const actionRow = panel.components[1] as ActionRowBuilder<ButtonBuilder>;
-      expect(actionRow.components).toHaveLength(2);
-      expect((actionRow.components[0]?.data as { label?: string }).label).toBe(
-        '📚 Browse All Resources',
-      );
-      expect((actionRow.components[1]?.data as { label?: string }).label).toBe('🔍 Search Catalog');
+      expect(actionRow.components).toHaveLength(3);
+      expect((actionRow.components[0]?.data as { label?: string }).label).toBe('📚 Browse All');
+      expect((actionRow.components[1]?.data as { label?: string }).label).toBe('🔍 Search');
+      expect((actionRow.components[2]?.data as { label?: string }).label).toBe('📝 My Submissions');
+    });
+
+    it('renders the permanent home panel with dynamic subject counts when provided', () => {
+      const service = new AcademicService();
+      const counts = { BDA: 12, LANA: 5, ATA: 0, FSP: 8 };
+      const panel = service.renderPermanentHomePanel(counts);
+
+      const fields = panel.embed.data.fields ?? [];
+      const fieldMap = Object.fromEntries(fields.map((f) => [f.name, f.value]));
+      expect(fieldMap['📊 BDA']).toContain('**12** resources');
+      expect(fieldMap['📐 LANA']).toContain('**5** resources');
+      expect(fieldMap['💻 ATA']).toContain('**0** resources');
+      expect(fieldMap['⚡ FSP']).toContain('**8** resources');
+    });
+
+    it('renders subject landing page with category buttons and course description', () => {
+      const service = new AcademicService();
+      const subject = {
+        id: 'sub-bda',
+        guildId: sampleGuildId,
+        semester: 1,
+        code: 'BDA',
+        name: 'Basics of Data Analytics',
+        description: 'Comprehensive introduction to data analytics concepts',
+        isActive: true,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      };
+
+      const counts = { Notes: 4, Slides: 6, Assignments: 2, Books: 3, PYQs: 5, Practicals: 1, Videos: 0 };
+      const page = service.renderSubjectLandingPage(subject, counts, sampleUserId);
+
+      expect(page.embed.data.title).toContain('BDA — Basics of Data Analytics');
+      expect(page.embed.data.description).toContain('Comprehensive introduction');
+      expect(page.components).toHaveLength(3);
+
+      // Row 1: Notes, Slides, Assignments, Books buttons
+      const catRow1 = page.components[0] as ActionRowBuilder<ButtonBuilder>;
+      expect(catRow1.components).toHaveLength(4);
+      expect((catRow1.components[0]?.data as { label?: string }).label).toBe('Notes');
+      expect((catRow1.components[1]?.data as { label?: string }).label).toBe('Slides');
+      expect((catRow1.components[2]?.data as { label?: string }).label).toBe('Assignments');
+      expect((catRow1.components[3]?.data as { label?: string }).label).toBe('Books');
+
+      // Row 2: PYQs, Practicals, Videos buttons
+      const catRow2 = page.components[1] as ActionRowBuilder<ButtonBuilder>;
+      expect(catRow2.components).toHaveLength(3);
+      expect((catRow2.components[0]?.data as { label?: string }).label).toBe('PYQs');
+      expect((catRow2.components[1]?.data as { label?: string }).label).toBe('Practicals');
+      expect((catRow2.components[2]?.data as { label?: string }).label).toBe('Videos');
+
+      // Row 3: All BDA Resources, Search Course, Home
+      const actionRow = page.components[2] as ActionRowBuilder<ButtonBuilder>;
+      expect(actionRow.components).toHaveLength(3);
+      expect((actionRow.components[0]?.data as { label?: string }).label).toBe('📚 All BDA Resources');
+      expect((actionRow.components[1]?.data as { label?: string }).label).toBe('🔍 Search Course');
+      expect((actionRow.components[2]?.data as { label?: string }).label).toBe('🏠 Home');
+    });
+
+    it('renders private My Submissions page with accurate statuses and sanitization', () => {
+      const service = new AcademicService();
+      const mockSubmissions = [
+        {
+          id: 'sub-1',
+          idempotencyKey: 'key-1',
+          guildId: sampleGuildId,
+          contributorId: sampleUserId,
+          subjectId: 'sub-bda',
+          title: 'Lecture 1 Handwritten Notes',
+          description: null,
+          category: 'Notes',
+          categories: ['Notes'],
+          filename: 'L1_Notes.pdf',
+          mimeType: 'application/pdf',
+          fileSizeBytes: 1024,
+          contentSha256: 'sha-1',
+          status: 'pending_review' as const,
+          driveFileId: 'secret-drive-id-123',
+          resourceId: null,
+          isStaffVerified: false,
+          failureReason: null,
+          createdAt: new Date('2026-10-13T10:00:00Z'),
+          updatedAt: new Date('2026-10-13T10:00:00Z'),
+        },
+        {
+          id: 'sub-2',
+          idempotencyKey: 'key-2',
+          guildId: sampleGuildId,
+          contributorId: sampleUserId,
+          subjectId: 'sub-bda',
+          title: 'Quiz 1 Solution Set',
+          description: null,
+          category: 'Assignments',
+          categories: ['Assignments'],
+          filename: 'Quiz1_Sol.pdf',
+          mimeType: 'application/pdf',
+          fileSizeBytes: 2048,
+          contentSha256: 'sha-2',
+          status: 'rejected' as const,
+          driveFileId: 'secret-drive-id-456',
+          resourceId: null,
+          isStaffVerified: false,
+          failureReason: 'Document contains solutions from unauthorized source',
+          createdAt: new Date('2026-10-13T11:00:00Z'),
+          updatedAt: new Date('2026-10-13T11:00:00Z'),
+        },
+      ];
+
+      const view = service.renderMySubmissionsPage(mockSubmissions, 1, 1, 2, sampleUserId);
+
+      expect(view.embed.data.title).toBe('📝 My Resource Submissions');
+      expect(view.embed.data.fields).toHaveLength(2);
+
+      // Verify privacy: Google Drive ID must NOT be displayed
+      const fieldsJson = JSON.stringify(view.embed.data.fields);
+      expect(fieldsJson).not.toContain('secret-drive-id-123');
+      expect(fieldsJson).not.toContain('secret-drive-id-456');
+
+      // Verify statuses
+      expect(fieldsJson).toContain('Pending Staff Review');
+      expect(fieldsJson).toContain('Rejected');
+      expect(fieldsJson).toContain('Document contains solutions');
+    });
+
+    it('renders empty My Submissions page with helpful contribute guidance', () => {
+      const service = new AcademicService();
+      const view = service.renderMySubmissionsPage([], 1, 1, 0, sampleUserId);
+
+      expect(view.embed.data.description).toContain('have not submitted any study resources yet');
+      expect(view.embed.data.description).toContain('/resource-add');
+      expect(view.components).toHaveLength(1);
+      const actionRow = view.components[0] as ActionRowBuilder<ButtonBuilder>;
+      expect((actionRow.components[0]?.data as { label?: string }).label).toBe('🏠 Home');
     });
 
     it('renders subjects view with official full subject names', () => {
@@ -2043,6 +2175,93 @@ describe('Academic Slash Command Handlers', () => {
       expect(row.components).toHaveLength(2); // Prev & Next
       expect(row.components[0].data.disabled).toBe(true); // Prev disabled on page 1
       expect(row.components[1].data.disabled).toBe(false); // Next enabled on page 1 of 2
+    });
+  });
+
+  describe('New Academic Categories (Books, PYQs, Practicals)', () => {
+    it('accepts Books, PYQs, and Practicals in /resource-add choices and submits with correct category', async () => {
+      for (const cat of ['Books', 'PYQs', 'Practicals'] as const) {
+        const interaction = createMockInteraction(
+          {
+            title: `Sample ${cat} Resource`,
+            url: 'https://drive.google.com/test',
+            subject: 'LANA',
+            category: cat,
+          },
+          true,
+        );
+
+        const createSpy = vi.spyOn(AcademicService.prototype, 'addResource').mockResolvedValueOnce({
+          id: 'res-new-cat',
+          guildId: sampleGuildId,
+          subjectId: 'sub-lana',
+          title: `Sample ${cat} Resource`,
+          description: null,
+          url: 'https://drive.google.com/test',
+          category: cat,
+          contributorId: sampleUserId,
+          isPublished: true,
+          isActive: true,
+          submitterRole: 'staff',
+          reviewStatus: 'approved',
+          syncStatus: 'not_applicable',
+          isPotentialDuplicate: false,
+          replacementStatus: 'none',
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        });
+
+        await handleResourceAdd(interaction);
+
+        expect(createSpy).toHaveBeenCalledWith(
+          expect.objectContaining({
+            category: cat,
+            subjectCodeOrId: 'LANA',
+            isStaffVerified: true,
+          }),
+        );
+      }
+    });
+
+    it('renders dashboard with all 8 categories across 2 action rows of 4 buttons', () => {
+      const service = new AcademicService();
+      const mockResult = {
+        items: [],
+        total: 0,
+        page: 1,
+        pageSize: 5,
+        totalPages: 1,
+      };
+
+      const view = service.renderDashboardPage(mockResult, [{ id: 'sub-1', code: 'BDA', name: 'BDA', semester: 1, guildId: sampleGuildId, description: null, isActive: true, createdAt: new Date(), updatedAt: new Date() }], {
+        subject: 'BDA',
+        category: 'Books',
+        page: 1,
+        userId: sampleUserId,
+      });
+
+      // Row 0: Subject select
+      // Row 1: All, Notes, Slides, Assignments
+      // Row 2: Books, PYQs, Practicals, Videos
+      // Row 3: Navigation row
+      expect(view.components.length).toBe(4);
+      const row1 = view.components[1] as ActionRowBuilder<ButtonBuilder>;
+      const row2 = view.components[2] as ActionRowBuilder<ButtonBuilder>;
+
+      expect(row1.components).toHaveLength(4);
+      expect((row1.components[0]?.data as { label?: string }).label).toBe('All');
+      expect((row1.components[1]?.data as { label?: string }).label).toBe('Notes');
+      expect((row1.components[2]?.data as { label?: string }).label).toBe('Slides');
+      expect((row1.components[3]?.data as { label?: string }).label).toBe('Assignments');
+
+      expect(row2.components).toHaveLength(4);
+      expect((row2.components[0]?.data as { label?: string }).label).toBe('Books');
+      expect((row2.components[1]?.data as { label?: string }).label).toBe('PYQs');
+      expect((row2.components[2]?.data as { label?: string }).label).toBe('Practicals');
+      expect((row2.components[3]?.data as { label?: string }).label).toBe('Videos');
+
+      // Books should be highlighted (ButtonStyle.Primary = 1)
+      expect((row2.components[0]?.data as { style?: number }).style).toBe(1);
     });
   });
 });

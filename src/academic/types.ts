@@ -300,6 +300,8 @@ export interface ResourceDashboardState {
     | 'panel_sub'
     | 'panel_all'
     | 'panel_search'
+    | 'sub_landing'
+    | 'my_sub'
     | 'home';
   subject?: string;
   category?: string;
@@ -310,7 +312,16 @@ export interface ResourceDashboardState {
 /**
  * Supported categories in the Resource Hub
  */
-export const RESOURCE_CATEGORIES = ['All', 'Notes', 'Slides', 'Assignments', 'Videos'] as const;
+export const RESOURCE_CATEGORIES = [
+  'All',
+  'Notes',
+  'Slides',
+  'Assignments',
+  'Books',
+  'PYQs',
+  'Practicals',
+  'Videos',
+] as const;
 export type ResourceCategory = (typeof RESOURCE_CATEGORIES)[number];
 
 /**
@@ -382,6 +393,8 @@ export function parseDashboardCustomId(customId: string): ResourceDashboardState
     'panel_sub',
     'panel_all',
     'panel_search',
+    'sub_landing',
+    'my_sub',
     'home',
   ] as const;
   if (!validActions.includes(actionStr as (typeof validActions)[number])) {

@@ -20,8 +20,15 @@ export const resourcesDefinition: CommandDefinition = new SlashCommandBuilder()
   .addStringOption((opt) =>
     opt
       .setName('category')
-      .setDescription(
-        'Filter by resource category (e.g. Notes, Slides, Assignment, Code, Practice)',
+      .setDescription('Filter by resource category')
+      .addChoices(
+        { name: 'Notes', value: 'Notes' },
+        { name: 'Slides', value: 'Slides' },
+        { name: 'Assignments', value: 'Assignments' },
+        { name: 'Books', value: 'Books' },
+        { name: 'PYQs', value: 'PYQs' },
+        { name: 'Practicals', value: 'Practicals' },
+        { name: 'Videos', value: 'Videos' },
       )
       .setRequired(false),
   )
