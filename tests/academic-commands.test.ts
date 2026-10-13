@@ -52,6 +52,7 @@ describe('Academic Slash Command Handlers', () => {
         getInteger: vi.fn((key: string) => (options[key] as number) ?? null),
         getChannel: vi.fn((key: string) => (options[key] as unknown) ?? null),
         getRole: vi.fn((key: string) => (options[key] as unknown) ?? null),
+        getAttachment: vi.fn((key: string) => (options[key] as unknown) ?? null),
         getSubcommand: vi.fn(() => (options['subcommand'] as string) ?? 'queue'),
       },
       reply: replyMock,
@@ -198,7 +199,7 @@ describe('Academic Slash Command Handlers', () => {
       );
     });
 
-    it('rejects /resource-add execution when regular member invokes it without deferring', async () => {
+    it('allows regular member to submit a valid resource URL which is staged with isStaffVerified: false', async () => {
       const interaction = createMockInteraction(
         {
           title: 'ATA Practice Problems',
@@ -209,10 +210,54 @@ describe('Academic Slash Command Handlers', () => {
         false, // isStaff = false
       );
 
-      await expect(handleResourceAdd(interaction)).rejects.toThrowError(
-        /You do not have permission to execute this staff command/,
+      const addResourceSpy = vi.spyOn(AcademicService.prototype, 'addResource').mockResolvedValueOnce({
+        id: 'res-student-url-1',
+        guildId: sampleGuildId,
+        subjectId: 'sub-ata-uuid',
+        title: 'ATA Practice Problems',
+        description: null,
+        url: 'https://drive.google.com/file/d/ata-practice',
+        category: 'Practice',
+        contributorId: sampleUserId,
+        submitterRole: 'student',
+        reviewStatus: 'pending',
+        isPublished: false,
+        isActive: true,
+        driveFileId: null,
+        categories: ['Practice'],
+        isPotentialDuplicate: false,
+        replacementStatus: 'none',
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      });
+
+      await handleResourceAdd(interaction);
+
+      expect(interaction.deferReply).toHaveBeenCalledWith({
+        flags: MessageFlags.Ephemeral,
+      });
+      expect(addResourceSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          guildId: sampleGuildId,
+          subjectCodeOrId: 'ATA',
+          title: 'ATA Practice Problems',
+          url: 'https://drive.google.com/file/d/ata-practice',
+          category: 'Practice',
+          contributorId: sampleUserId,
+          isStaffVerified: false,
+        }),
       );
-      expect(interaction.deferReply).not.toHaveBeenCalled();
+      expect(interaction.editReply).toHaveBeenCalledWith(
+        expect.objectContaining({
+          embeds: [
+            expect.objectContaining({
+              data: expect.objectContaining({
+                title: expect.stringMatching(/Submitted for Moderation/),
+              }),
+            }),
+          ],
+        }),
+      );
     });
 
     it('rejects duplicate resource URL under the same subject with a friendly error', async () => {
@@ -234,6 +279,503 @@ describe('Academic Slash Command Handlers', () => {
 
       await expect(handleResourceAdd(interaction)).rejects.toThrow(
         /A resource with this URL already exists under ATA/,
+      );
+    });
+
+    it('rejects /resource-add when neither url nor file is supplied', async () => {
+      const interaction = createMockInteraction(
+        {
+          title: 'Missing Links',
+          subject: 'BDA',
+          category: 'Notes',
+        },
+        true,
+      );
+
+      await handleResourceAdd(interaction);
+
+      expect(interaction.deferReply).toHaveBeenCalledWith({ flags: MessageFlags.Ephemeral });
+      expect(interaction.editReply).toHaveBeenCalledWith(
+        expect.objectContaining({
+          content: expect.stringMatching(/Please provide either a `url` link or upload a document using `file`/),
+        }),
+      );
+    });
+
+    it('rejects /resource-add when both url and file are supplied (conflicting inputs)', async () => {
+      const fakeAttachment = {
+        name: 'test.pdf',
+        size: 1024,
+        url: 'https://cdn.discordapp.com/attachments/123/456/test.pdf',
+        contentType: 'application/pdf',
+      };
+      const interaction = createMockInteraction(
+        {
+          title: 'Conflicting inputs',
+          url: 'https://example.com/test',
+          file: fakeAttachment,
+          subject: 'BDA',
+          category: 'Notes',
+        },
+        true,
+      );
+
+      await handleResourceAdd(interaction);
+
+      expect(interaction.deferReply).toHaveBeenCalledWith({ flags: MessageFlags.Ephemeral });
+      expect(interaction.editReply).toHaveBeenCalledWith(
+        expect.objectContaining({
+          content: expect.stringMatching(/Conflicting input.*not both/),
+        }),
+      );
+    });
+
+    it('rejects attached file exceeding the maximum size limit (25 MB)', async () => {
+      const oversizedAttachment = {
+        name: 'giant-notes.pdf',
+        size: 30 * 1024 * 1024, // 30 MB
+        url: 'https://cdn.discordapp.com/attachments/123/456/giant-notes.pdf',
+        contentType: 'application/pdf',
+      };
+      const interaction = createMockInteraction(
+        {
+          title: 'Large Notes',
+          file: oversizedAttachment,
+          subject: 'BDA',
+          category: 'Notes',
+        },
+        true,
+      );
+
+      await handleResourceAdd(interaction);
+
+      expect(interaction.deferReply).toHaveBeenCalledWith({ flags: MessageFlags.Ephemeral });
+      expect(interaction.editReply).toHaveBeenCalledWith(
+        expect.objectContaining({
+          content: expect.stringMatching(/The attached file is too large.*25 MB/),
+        }),
+      );
+    });
+
+    it('rejects unsupported file extension', async () => {
+      const exeAttachment = {
+        name: 'script.exe',
+        size: 5000,
+        url: 'https://cdn.discordapp.com/attachments/123/456/script.exe',
+        contentType: 'application/x-msdownload',
+      };
+      const interaction = createMockInteraction(
+        {
+          title: 'Dangerous file',
+          file: exeAttachment,
+          subject: 'BDA',
+          category: 'Notes',
+        },
+        true,
+      );
+
+      await handleResourceAdd(interaction);
+
+      expect(interaction.deferReply).toHaveBeenCalledWith({ flags: MessageFlags.Ephemeral });
+      expect(interaction.editReply).toHaveBeenCalledWith(
+        expect.objectContaining({
+          content: expect.stringMatching(/Unsupported file extension `\.exe`/),
+        }),
+      );
+    });
+
+    it('downloads valid file attachment and invokes submitFileResource successfully', async () => {
+      const pdfAttachment = {
+        name: 'LectureNotes.pdf',
+        size: 1024,
+        url: 'https://cdn.discordapp.com/attachments/123/456/LectureNotes.pdf',
+        contentType: 'application/pdf',
+      };
+      const interaction = createMockInteraction(
+        {
+          title: 'Lecture 1 Slides',
+          file: pdfAttachment,
+          subject: 'BDA',
+          category: 'Slides',
+          description: 'Slides for chapter 1',
+        },
+        true,
+      );
+
+      const fakeFileContent = Buffer.from('%PDF-1.4 test pdf content');
+      const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce({
+        ok: true,
+        arrayBuffer: vi.fn().mockResolvedValueOnce(fakeFileContent.buffer.slice(fakeFileContent.byteOffset, fakeFileContent.byteOffset + fakeFileContent.byteLength)),
+      } as unknown as Response);
+
+      const submitSpy = vi.spyOn(AcademicService.prototype, 'submitFileResource').mockResolvedValueOnce({
+        status: 'approved',
+        submissionId: 'sub-upload-uuid-1',
+        resource: {
+          id: 'res-catalog-uuid-1',
+          guildId: sampleGuildId,
+          subjectId: 'sub-bda-id',
+          title: 'Lecture 1 Slides',
+          description: 'Slides for chapter 1',
+          url: 'https://drive.google.com/file/d/drive-file-abc/view',
+          category: 'Slides',
+          contributorId: sampleUserId,
+          submitterRole: 'staff',
+          reviewStatus: 'approved',
+          syncStatus: 'synced',
+          isPublished: true,
+          isActive: true,
+          driveFileId: 'drive-file-abc',
+          isPotentialDuplicate: false,
+          replacementStatus: 'none',
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        },
+        driveFileId: 'drive-file-abc',
+        message: 'Resource uploaded and published successfully.',
+      });
+
+      await handleResourceAdd(interaction);
+
+      expect(fetchSpy).toHaveBeenCalled();
+      expect(submitSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          guildId: sampleGuildId,
+          subjectCodeOrId: 'BDA',
+          title: 'Lecture 1 Slides',
+          filename: 'LectureNotes.pdf',
+          mimeType: 'application/pdf',
+          isStaffVerified: true,
+        }),
+      );
+      expect(interaction.editReply).toHaveBeenCalledWith(
+        expect.objectContaining({
+          embeds: expect.any(Array),
+        }),
+      );
+    });
+
+    it('allows regular member to upload document attachment which is staged with isStaffVerified: false', async () => {
+      const pdfAttachment = {
+        name: 'StudentCheatsheet.pdf',
+        size: 2048,
+        url: 'https://cdn.discordapp.com/attachments/123/456/StudentCheatsheet.pdf',
+        contentType: 'application/pdf',
+      };
+      const interaction = createMockInteraction(
+        {
+          title: 'Student Midterm Cheatsheet',
+          file: pdfAttachment,
+          subject: 'BDA',
+          category: 'Notes',
+        },
+        false, // regular member (isStaff = false)
+      );
+
+      const fakeFileContent = Buffer.from('%PDF-1.4 student cheatsheet content');
+      vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce({
+        ok: true,
+        arrayBuffer: vi.fn().mockResolvedValueOnce(
+          fakeFileContent.buffer.slice(
+            fakeFileContent.byteOffset,
+            fakeFileContent.byteOffset + fakeFileContent.byteLength,
+          ),
+        ),
+      } as unknown as Response);
+
+      const submitSpy = vi.spyOn(AcademicService.prototype, 'submitFileResource').mockResolvedValueOnce({
+        status: 'pending_review',
+        submissionId: 'sub-student-pdf-1',
+        resource: {
+          id: 'res-student-pdf-1',
+          guildId: sampleGuildId,
+          subjectId: 'sub-bda-id',
+          title: 'Student Midterm Cheatsheet',
+          description: null,
+          url: 'https://drive.google.com/file/d/drive-student-file/view',
+          category: 'Notes',
+          contributorId: sampleUserId,
+          submitterRole: 'student',
+          reviewStatus: 'pending',
+          syncStatus: 'synced',
+          isPublished: false,
+          isActive: true,
+          driveFileId: 'drive-student-file',
+          isPotentialDuplicate: false,
+          replacementStatus: 'none',
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        },
+        driveFileId: 'drive-student-file',
+        message: 'Resource uploaded successfully and queued for staff moderation.',
+      });
+
+      await handleResourceAdd(interaction);
+
+      expect(submitSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          guildId: sampleGuildId,
+          subjectCodeOrId: 'BDA',
+          title: 'Student Midterm Cheatsheet',
+          filename: 'StudentCheatsheet.pdf',
+          mimeType: 'application/pdf',
+          isStaffVerified: false,
+        }),
+      );
+      expect(interaction.editReply).toHaveBeenCalledWith(
+        expect.objectContaining({
+          embeds: [
+            expect.objectContaining({
+              data: expect.objectContaining({
+                title: expect.stringMatching(/Document Submitted for Staff Moderation/),
+              }),
+            }),
+          ],
+        }),
+      );
+    });
+
+    it('handles download fetch failure safely with ephemeral error feedback', async () => {
+      const pdfAttachment = {
+        name: 'LectureNotes.pdf',
+        size: 1024,
+        url: 'https://cdn.discordapp.com/attachments/123/456/LectureNotes.pdf',
+        contentType: 'application/pdf',
+      };
+      const interaction = createMockInteraction(
+        {
+          title: 'Lecture 1 Slides',
+          file: pdfAttachment,
+          subject: 'BDA',
+          category: 'Slides',
+        },
+        true,
+      );
+
+      vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce({
+        ok: false,
+        status: 404,
+      } as unknown as Response);
+
+      await handleResourceAdd(interaction);
+
+      expect(interaction.editReply).toHaveBeenCalledWith(
+        expect.objectContaining({
+          content: expect.stringMatching(/Failed to download attachment from Discord/),
+        }),
+      );
+    });
+
+    it('handles staging recovery state when submitFileResource returns pending_verification', async () => {
+      const pdfAttachment = {
+        name: 'LectureNotes.pdf',
+        size: 1024,
+        url: 'https://cdn.discordapp.com/attachments/123/456/LectureNotes.pdf',
+        contentType: 'application/pdf',
+      };
+      const interaction = createMockInteraction(
+        {
+          title: 'Lecture 1 Slides',
+          file: pdfAttachment,
+          subject: 'BDA',
+          category: 'Slides',
+        },
+        true,
+      );
+
+      const validPdfBuf = Buffer.from('%PDF-1.4 test valid pdf');
+      vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce({
+        ok: true,
+        arrayBuffer: vi.fn().mockResolvedValueOnce(validPdfBuf.buffer.slice(validPdfBuf.byteOffset, validPdfBuf.byteOffset + validPdfBuf.byteLength)),
+      } as unknown as Response);
+
+      vi.spyOn(AcademicService.prototype, 'submitFileResource').mockResolvedValueOnce({
+        status: 'pending_verification',
+        submissionId: 'recovery-sub-uuid',
+        message: 'Network socket reset after upload',
+        error: 'ECONNRESET',
+        filename: 'LectureNotes.pdf',
+      });
+
+      await handleResourceAdd(interaction);
+
+      expect(interaction.editReply).toHaveBeenCalledWith(
+        expect.objectContaining({
+          content: expect.stringMatching(/staged for staff recovery/),
+        }),
+      );
+    });
+
+    it('rejects PDF file when content does not contain valid PDF magic bytes', async () => {
+      const fakePdf = {
+        name: 'Spoofed.pdf',
+        size: 500,
+        url: 'https://cdn.discordapp.com/attachments/123/456/Spoofed.pdf',
+        contentType: 'application/pdf',
+      };
+      const interaction = createMockInteraction(
+        {
+          title: 'Fake PDF',
+          file: fakePdf,
+          subject: 'BDA',
+          category: 'Notes',
+        },
+        true,
+      );
+
+      vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce({
+        ok: true,
+        arrayBuffer: vi.fn().mockResolvedValueOnce(Buffer.from('NOT A PDF FILE AT ALL').buffer),
+      } as unknown as Response);
+
+      await handleResourceAdd(interaction);
+
+      expect(interaction.editReply).toHaveBeenCalledWith(
+        expect.objectContaining({
+          content: expect.stringMatching(/File signature verification failed.*PDF signature/),
+        }),
+      );
+    });
+
+    it('rejects DOCX file when content does not contain valid PK signature', async () => {
+      const fakeDocx = {
+        name: 'Corrupt.docx',
+        size: 500,
+        url: 'https://cdn.discordapp.com/attachments/123/456/Corrupt.docx',
+        contentType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      };
+      const interaction = createMockInteraction(
+        {
+          title: 'Fake Docx',
+          file: fakeDocx,
+          subject: 'BDA',
+          category: 'Notes',
+        },
+        true,
+      );
+
+      vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce({
+        ok: true,
+        arrayBuffer: vi.fn().mockResolvedValueOnce(Buffer.from('NOT A ZIP OR DOCX').buffer),
+      } as unknown as Response);
+
+      await handleResourceAdd(interaction);
+
+      expect(interaction.editReply).toHaveBeenCalledWith(
+        expect.objectContaining({
+          content: expect.stringMatching(/File signature verification failed.*ZIP\/Office package/),
+        }),
+      );
+    });
+
+    it('rejects text file when content contains disguised binary null bytes', async () => {
+      const fakeText = {
+        name: 'notes.txt',
+        size: 100,
+        url: 'https://cdn.discordapp.com/attachments/123/456/notes.txt',
+        contentType: 'text/plain',
+      };
+      const interaction = createMockInteraction(
+        {
+          title: 'Binary disguised as text',
+          file: fakeText,
+          subject: 'BDA',
+          category: 'Notes',
+        },
+        true,
+      );
+
+      const bufferWithNull = Buffer.from([0x48, 0x65, 0x6c, 0x6c, 0x00, 0x6f]);
+      vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce({
+        ok: true,
+        arrayBuffer: vi.fn().mockResolvedValueOnce(bufferWithNull.buffer),
+      } as unknown as Response);
+
+      await handleResourceAdd(interaction);
+
+      expect(interaction.editReply).toHaveBeenCalledWith(
+        expect.objectContaining({
+          content: expect.stringMatching(/File signature verification failed.*null bytes/),
+        }),
+      );
+    });
+
+    it('handles Google Drive 403 or quota exhaustion failures cleanly', async () => {
+      const pdfAttachment = {
+        name: 'LectureNotes.pdf',
+        size: 1024,
+        url: 'https://cdn.discordapp.com/attachments/123/456/LectureNotes.pdf',
+        contentType: 'application/pdf',
+      };
+      const interaction = createMockInteraction(
+        {
+          title: 'Lecture 1 Slides',
+          file: pdfAttachment,
+          subject: 'BDA',
+          category: 'Slides',
+        },
+        true,
+      );
+
+      const validPdfBuf = Buffer.from('%PDF-1.4 test valid pdf');
+      vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce({
+        ok: true,
+        arrayBuffer: vi.fn().mockResolvedValueOnce(validPdfBuf.buffer.slice(validPdfBuf.byteOffset, validPdfBuf.byteOffset + validPdfBuf.byteLength)),
+      } as unknown as Response);
+
+      vi.spyOn(AcademicService.prototype, 'submitFileResource').mockResolvedValueOnce({
+        status: 'upload_failed',
+        submissionId: 'quota-sub-uuid',
+        message: 'Google Drive storage quota exceeded or access denied (403 Forbidden).',
+        errorCode: 'QUOTA_EXCEEDED',
+        statusCode: 403,
+      });
+
+      await handleResourceAdd(interaction);
+
+      expect(interaction.editReply).toHaveBeenCalledWith(
+        expect.objectContaining({
+          content: expect.stringMatching(/Upload failed: Google Drive storage quota exceeded or access denied/),
+        }),
+      );
+    });
+
+    it('handles catalog persistence failure after Drive upload without premature publishing', async () => {
+      const pdfAttachment = {
+        name: 'LectureNotes.pdf',
+        size: 1024,
+        url: 'https://cdn.discordapp.com/attachments/123/456/LectureNotes.pdf',
+        contentType: 'application/pdf',
+      };
+      const interaction = createMockInteraction(
+        {
+          title: 'Lecture 1 Slides',
+          file: pdfAttachment,
+          subject: 'BDA',
+          category: 'Slides',
+        },
+        true,
+      );
+
+      const validPdfBuf = Buffer.from('%PDF-1.4 test valid pdf');
+      vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce({
+        ok: true,
+        arrayBuffer: vi.fn().mockResolvedValueOnce(validPdfBuf.buffer.slice(validPdfBuf.byteOffset, validPdfBuf.byteOffset + validPdfBuf.byteLength)),
+      } as unknown as Response);
+
+      vi.spyOn(AcademicService.prototype, 'submitFileResource').mockResolvedValueOnce({
+        status: 'upload_failed',
+        submissionId: 'orphan-drive-sub-uuid',
+        message: 'File was uploaded to Drive (drive-123), but resource catalog record creation failed: Database constraint error. Staged for recovery.',
+        errorCode: 'RESOURCE_CREATION_FAILED',
+      });
+
+      await handleResourceAdd(interaction);
+
+      expect(interaction.editReply).toHaveBeenCalledWith(
+        expect.objectContaining({
+          content: expect.stringMatching(/Staged for recovery/),
+        }),
       );
     });
   });
