@@ -37,6 +37,7 @@ export interface CreateMoodleEventParams {
   target_role_id?: string | null;
   source_uid: string;
   source_metadata?: Record<string, unknown> | null;
+  creator_id?: string;
   created_by?: string;
 }
 
@@ -116,16 +117,17 @@ export class CalendarSyncRepository {
     client?: PoolClient,
   ): Promise<ExistingMoodleEventRow> {
     const executor = client || this.pool;
+    const creatorId = params.creator_id || params.created_by || 'moodle-calendar-sync';
     const query = `
       INSERT INTO academic_events (
         guild_id, subject_id, title, description, event_type,
         start_time, end_time, location, meet_url, lead_time_minutes,
-        target_role_id, is_active, is_recurring, created_by,
+        target_role_id, is_active, is_recurring, creator_id, created_by,
         source_type, source_uid, source_metadata
       ) VALUES (
         $1, $2, $3, $4, $5,
         $6, $7, $8, $9, $10,
-        $11, TRUE, FALSE, $12,
+        $11, TRUE, FALSE, $12, $12,
         'moodle', $13, $14
       )
       RETURNING *;
@@ -142,7 +144,7 @@ export class CalendarSyncRepository {
       params.meet_url ?? null,
       params.lead_time_minutes ?? [1440, 60],
       params.target_role_id ?? null,
-      params.created_by ?? 'moodle-calendar-sync',
+      creatorId,
       params.source_uid,
       params.source_metadata ? JSON.stringify(params.source_metadata) : null,
     ];

@@ -14,7 +14,10 @@ import {
 import { MoodleCalendarSyncService } from '../src/calendar/services/moodle-sync.service.js';
 import { calendarSyncDefinition, handleCalendarSync } from '../src/commands/calendar-sync.js';
 import type { ParsedCalendarEvent } from '../src/calendar/types.js';
-import type { ExistingMoodleEventRow } from '../src/calendar/repositories/calendar-sync.repository.js';
+import {
+  CalendarSyncRepository,
+  type ExistingMoodleEventRow,
+} from '../src/calendar/repositories/calendar-sync.repository.js';
 
 describe('CHANCELLOR SHIBA — Moodle Calendar Automation Test Suite', () => {
   const fixturePath = path.resolve(__dirname, 'fixtures/icalexport.ics');
@@ -832,6 +835,261 @@ describe('CHANCELLOR SHIBA — Moodle Calendar Automation Test Suite', () => {
       expect(events).toHaveLength(1);
       expect(events[0]?.uid).toBe('recurring-lecture@futurense.com#20261015T100000Z');
       expect(events[0]?.recurrenceId).toBe('20261015T100000Z');
+    });
+  });
+
+  describe('8. Production Failure Regressions (creator_id, counting, and rollback)', () => {
+    it('CalendarSyncRepository.createMoodleEvent includes creator_id and created_by in INSERT SQL and parameter values', async () => {
+      let executedSql = '';
+      let executedValues: unknown[] = [];
+
+      const mockPool = {
+        query: vi.fn().mockImplementation(async (sql: string, values: unknown[]) => {
+          executedSql = sql;
+          executedValues = values;
+          return { rowCount: 1, rows: [{ id: 'new-event-1', creator_id: values[11], created_by: values[11] }] };
+        }),
+      };
+
+      const repo = new CalendarSyncRepository(mockPool as unknown as Pool);
+
+      // A: With explicit actorId / creator_id
+      await repo.createMoodleEvent({
+        guild_id: 'guild-1',
+        title: 'BDA Lecture',
+        event_type: 'class',
+        start_time: new Date('2026-10-20T10:00:00Z'),
+        end_time: new Date('2026-10-20T11:00:00Z'),
+        source_uid: 'bda-1',
+        creator_id: '910768180111224842',
+      });
+
+      expect(executedSql).toMatch(/INSERT INTO academic_events/i);
+      expect(executedSql).toMatch(/creator_id,\s*created_by/i);
+      expect(executedSql).toMatch(/\$12,\s*\$12/);
+      expect(executedValues[11]).toBe('910768180111224842');
+
+      // B: With fallback when creator_id omitted
+      await repo.createMoodleEvent({
+        guild_id: 'guild-1',
+        title: 'BDA Lecture 2',
+        event_type: 'class',
+        start_time: new Date('2026-10-21T10:00:00Z'),
+        end_time: new Date('2026-10-21T11:00:00Z'),
+        source_uid: 'bda-2',
+      });
+
+      expect(executedValues[11]).toBe('moodle-calendar-sync');
+    });
+
+    it('reproduces creator_id NOT NULL failure: transaction rolls back, createdCount is 0, rejectedCount is 1, status is failed', async () => {
+      const mockClient = {
+        query: vi.fn().mockImplementation(async (sql: string) => {
+          if (/BEGIN/i.test(sql)) return { rowCount: 0, rows: [] };
+          if (/ROLLBACK/i.test(sql)) return { rowCount: 0, rows: [] };
+          if (/COMMIT/i.test(sql)) return { rowCount: 0, rows: [] };
+          if (/INSERT INTO academic_events/i.test(sql)) {
+            throw new Error(
+              'null value in column "creator_id" of relation "academic_events" violates not-null constraint',
+            );
+          }
+          return { rowCount: 1, rows: [{ id: 'mock-id' }] };
+        }),
+        release: vi.fn(),
+      };
+
+      const mockPool = {
+        query: vi.fn().mockResolvedValue({ rowCount: 0, rows: [] }),
+        connect: vi.fn().mockResolvedValue(mockClient),
+      };
+
+      const syncService = new MoodleCalendarSyncService(mockPool as unknown as Pool);
+
+      const singleIcs = [
+        'BEGIN:VCALENDAR',
+        'VERSION:2.0',
+        'BEGIN:VEVENT',
+        'UID:fail-test-1@futurense.com',
+        'SUMMARY:Big Data Analytics Lecture',
+        'DTSTART:20261020T100000Z',
+        'DTEND:20261020T120000Z',
+        'CATEGORIES:BDA',
+        'END:VEVENT',
+        'END:VCALENDAR',
+      ].join('\n');
+
+      const adapter = FileCalendarSourceAdapter.fromBuffer(Buffer.from(singleIcs), 'fail-test.ics');
+
+      const result = await syncService.syncCalendar(adapter, {
+        guildId: '1538571109430075432',
+        isDryRun: false, // LIVE mode
+        actorId: '910768180111224842',
+      });
+
+      // Verification of counts: createdCount MUST be 0, NOT 1
+      expect(result.createdCount).toBe(0);
+      expect(result.rejectedCount).toBe(1);
+      expect(result.updatedCount).toBe(0);
+      expect(result.status).toBe('failed');
+
+      // Verification of details: exactly 1 rejected detail, ZERO created details
+      expect(result.details).toHaveLength(1);
+      expect(result.details[0].action).toBe('rejected');
+      expect(result.details[0].reason).toContain('null value in column "creator_id"');
+
+      // Verification of transaction boundary: ROLLBACK must have been executed, never COMMIT
+      const sqlCalls = mockClient.query.mock.calls.map(([s]: [string]) => s);
+      expect(sqlCalls.some((s) => /BEGIN/i.test(s))).toBe(true);
+      expect(sqlCalls.some((s) => /ROLLBACK/i.test(s))).toBe(true);
+      expect(sqlCalls.some((s) => /COMMIT/i.test(s))).toBe(false);
+      expect(mockClient.release).toHaveBeenCalled();
+    });
+
+    it('accurately reports partial_failure when 1 event succeeds and 1 fails in a batch', async () => {
+      let eventCount = 0;
+      const mockClient = {
+        query: vi.fn().mockImplementation(async (sql: string) => {
+          if (/BEGIN|COMMIT|ROLLBACK/i.test(sql)) return { rowCount: 0, rows: [] };
+          if (/INSERT INTO academic_events/i.test(sql)) {
+            eventCount++;
+            if (eventCount === 2) {
+              throw new Error('Database constraint violation on event 2');
+            }
+            return { rowCount: 1, rows: [{ id: 'event-uuid-1' }] };
+          }
+          return { rowCount: 1, rows: [{ id: 'mock-id' }] };
+        }),
+        release: vi.fn(),
+      };
+
+      const mockPool = {
+        query: vi.fn().mockResolvedValue({ rowCount: 0, rows: [] }),
+        connect: vi.fn().mockResolvedValue(mockClient),
+      };
+
+      const syncService = new MoodleCalendarSyncService(mockPool as unknown as Pool);
+
+      const batchIcs = [
+        'BEGIN:VCALENDAR',
+        'VERSION:2.0',
+        'BEGIN:VEVENT',
+        'UID:event-1@futurense.com',
+        'SUMMARY:Event 1 Success',
+        'DTSTART:20261020T100000Z',
+        'DTEND:20261020T120000Z',
+        'CATEGORIES:BDA',
+        'END:VEVENT',
+        'BEGIN:VEVENT',
+        'UID:event-2@futurense.com',
+        'SUMMARY:Event 2 Fails',
+        'DTSTART:20261021T100000Z',
+        'DTEND:20261021T120000Z',
+        'CATEGORIES:LANA',
+        'END:VEVENT',
+        'END:VCALENDAR',
+      ].join('\n');
+
+      const adapter = FileCalendarSourceAdapter.fromBuffer(Buffer.from(batchIcs), 'batch.ics');
+
+      const result = await syncService.syncCalendar(adapter, {
+        guildId: '1538571109430075432',
+        isDryRun: false,
+        actorId: 'operator-1',
+      });
+
+      expect(result.createdCount).toBe(1);
+      expect(result.rejectedCount).toBe(1);
+      expect(result.status).toBe('partial_failure');
+      expect(result.details).toHaveLength(2);
+
+      const created = result.details.find((d) => d.uid === 'event-1@futurense.com');
+      const rejected = result.details.find((d) => d.uid === 'event-2@futurense.com');
+      expect(created?.action).toBe('created');
+      expect(rejected?.action).toBe('rejected');
+    });
+
+    it('preserves idempotency on retry after resolving a transient failure', async () => {
+      // Event 1 already exists in DB
+      const existingEvents: ExistingMoodleEventRow[] = [
+        {
+          id: 'event-uuid-1',
+          guild_id: '1538571109430075432',
+          subject_id: null,
+          source_uid: 'event-1@futurense.com',
+          title: 'Event 1 Success',
+          description: null,
+          event_type: 'other',
+          start_time: new Date('2026-10-20T10:00:00Z'),
+          end_time: new Date('2026-10-20T12:00:00Z'),
+          location: null,
+          meet_url: null,
+          lead_time_minutes: [1440, 60],
+          target_role_id: null,
+          is_active: true,
+          source_type: 'moodle',
+          source_metadata: null,
+          created_at: new Date(),
+          updated_at: new Date(),
+        },
+      ];
+
+      const mockClient = {
+        query: vi.fn().mockImplementation(async (sql: string) => {
+          if (/BEGIN|COMMIT|ROLLBACK/i.test(sql)) return { rowCount: 0, rows: [] };
+          return { rowCount: 1, rows: [{ id: 'event-uuid-2' }] };
+        }),
+        release: vi.fn(),
+      };
+
+      const mockPool = {
+        query: vi.fn().mockImplementation(async (sql: string, params?: unknown[]) => {
+          if (/academic_events/i.test(sql) && /source_uid\s*=\s*\$2/i.test(sql)) {
+            const uid = params?.[1];
+            const found = existingEvents.find((e) => e.source_uid === uid);
+            return { rowCount: found ? 1 : 0, rows: found ? [found] : [] };
+          }
+          if (/FROM event_occurrences/i.test(sql)) {
+            return { rowCount: 1, rows: [{ id: 'occ-1' }] };
+          }
+          return { rowCount: 0, rows: [] };
+        }),
+        connect: vi.fn().mockResolvedValue(mockClient),
+      };
+
+      const syncService = new MoodleCalendarSyncService(mockPool as unknown as Pool);
+
+      const batchIcs = [
+        'BEGIN:VCALENDAR',
+        'VERSION:2.0',
+        'BEGIN:VEVENT',
+        'UID:event-1@futurense.com',
+        'SUMMARY:Event 1 Success',
+        'DTSTART:20261020T100000Z',
+        'DTEND:20261020T120000Z',
+        'CATEGORIES:BDA',
+        'END:VEVENT',
+        'BEGIN:VEVENT',
+        'UID:event-2@futurense.com',
+        'SUMMARY:Event 2 Now Succeeds',
+        'DTSTART:20261021T100000Z',
+        'DTEND:20261021T120000Z',
+        'CATEGORIES:LANA',
+        'END:VEVENT',
+        'END:VCALENDAR',
+      ].join('\n');
+
+      const adapter = FileCalendarSourceAdapter.fromBuffer(Buffer.from(batchIcs), 'retry.ics');
+
+      const result = await syncService.syncCalendar(adapter, {
+        guildId: '1538571109430075432',
+        isDryRun: false,
+        actorId: 'operator-1',
+      });
+
+      expect(result.unchangedCount).toBe(1);
+      expect(result.createdCount).toBe(1);
+      expect(result.rejectedCount).toBe(0);
+      expect(result.status).toBe('success');
     });
   });
 });

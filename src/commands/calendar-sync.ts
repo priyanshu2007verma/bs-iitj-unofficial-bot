@@ -173,19 +173,24 @@ export const handleCalendarSync: CommandHandler = async (
 
 function formatSyncResultEmbed(result: CalendarSyncResult, isDryRun: boolean): EmbedBuilder {
   const isSuccess = result.status === 'success';
-  const color = isDryRun ? 0x3498db : isSuccess ? 0x2ecc71 : 0xe74c3c;
+  const isPartial = result.status === 'partial_failure';
+  const color = isDryRun ? 0x3498db : isSuccess ? 0x2ecc71 : isPartial ? 0xf1c40f : 0xe74c3c;
   const title = isDryRun
     ? '📅 Moodle Calendar Sync — Preview (Dry-Run)'
     : '📅 Moodle Calendar Sync — Execution Summary';
 
+  const description = isDryRun
+    ? '💡 *Previewing proposed changes. No database rows were modified or created.*'
+    : isSuccess
+      ? '✅ *Moodle calendar reconciled with academic scheduling system.*'
+      : isPartial
+        ? '⚠️ *Moodle calendar synchronization completed with partial errors.*'
+        : '❌ *Moodle calendar synchronization failed. No events were modified.*';
+
   const embed = new EmbedBuilder()
     .setTitle(title)
     .setColor(color)
-    .setDescription(
-      isDryRun
-        ? '💡 *Previewing proposed changes. No database rows were modified or created.*'
-        : '✅ *Moodle calendar reconciled with academic scheduling system.*',
-    )
+    .setDescription(description)
     .addFields(
       {
         name: '📊 Metrics',
@@ -207,10 +212,12 @@ function formatSyncResultEmbed(result: CalendarSyncResult, isDryRun: boolean): E
       },
     );
 
-  // Sample actions / changes
-  const interestingEvents = result.details.filter((e) => e.action !== 'unchanged');
-  if (interestingEvents.length > 0) {
-    const sample = interestingEvents.slice(0, 8);
+  // Successfully applied or proposed changes (created, updated, cancelled)
+  const changedEvents = result.details.filter(
+    (e) => e.action === 'created' || e.action === 'updated' || e.action === 'cancelled',
+  );
+  if (changedEvents.length > 0) {
+    const sample = changedEvents.slice(0, 8);
     const lines = sample.map((e) => {
       const tag = e.action.toUpperCase();
       const subject = e.subjectCode ? `\`${e.subjectCode}\` ` : '';
@@ -218,18 +225,22 @@ function formatSyncResultEmbed(result: CalendarSyncResult, isDryRun: boolean): E
       return `• **[${tag}]** ${subject}${e.summary.slice(0, 45)} (${timeStr})`;
     });
 
-    if (interestingEvents.length > 8) {
-      lines.push(`*...and ${interestingEvents.length - 8} more changes.*`);
+    if (changedEvents.length > 8) {
+      lines.push(`*...and ${changedEvents.length - 8} more changes.*`);
     }
 
+    const fieldTitle = isDryRun
+      ? `📝 Proposed Changes (${changedEvents.length})`
+      : `📝 Applied Changes (${changedEvents.length})`;
+
     embed.addFields({
-      name: `📝 Proposed Changes (${interestingEvents.length})`,
+      name: fieldTitle,
       value: lines.join('\n').slice(0, 1024),
       inline: false,
     });
   }
 
-  // Sample rejections if any
+  // Rejected / failed events if any
   const rejectedEvents = result.details.filter((e) => e.action === 'rejected');
   if (rejectedEvents.length > 0) {
     const sample = rejectedEvents.slice(0, 5);
@@ -238,8 +249,12 @@ function formatSyncResultEmbed(result: CalendarSyncResult, isDryRun: boolean): E
       return `• ${e.summary.slice(0, 40)}${reason}`;
     });
 
+    if (rejectedEvents.length > 5) {
+      lines.push(`*...and ${rejectedEvents.length - 5} more errors.*`);
+    }
+
     embed.addFields({
-      name: `⚠️ Rejected / Ignored Events (${rejectedEvents.length})`,
+      name: `⚠️ Rejected / Failed Events (${rejectedEvents.length})`,
       value: lines.join('\n').slice(0, 1024),
       inline: false,
     });

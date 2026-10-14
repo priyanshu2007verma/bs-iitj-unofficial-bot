@@ -277,18 +277,18 @@ export class MoodleCalendarSyncService {
 
         // B. New Event Creation
         if (!existing) {
-          createdCount++;
-          details.push({
-            uid: parsed.uid,
-            summary: parsed.summary,
-            action: 'created',
-            eventType: classified.eventType,
-            subjectCode: classified.subjectCode,
-            startTime: parsed.dtstart,
-            endTime: parsed.dtend,
-          });
-
-          if (!isDryRun) {
+          if (isDryRun) {
+            createdCount++;
+            details.push({
+              uid: parsed.uid,
+              summary: parsed.summary,
+              action: 'created',
+              eventType: classified.eventType,
+              subjectCode: classified.subjectCode,
+              startTime: parsed.dtstart,
+              endTime: parsed.dtend,
+            });
+          } else {
             const subjectId = classified.subjectCode
               ? await this.syncRepo.getSubjectIdByCode(guildId, classified.subjectCode)
               : null;
@@ -306,6 +306,7 @@ export class MoodleCalendarSyncService {
                 isClosingDeadline: classified.isClosingDeadline,
               };
 
+              const creatorId = options.actorId || 'moodle-calendar-sync';
               const newEvent = await this.syncRepo.createMoodleEvent(
                 {
                   guild_id: guildId,
@@ -320,7 +321,8 @@ export class MoodleCalendarSyncService {
                   lead_time_minutes: classified.leadTimeMinutes,
                   source_uid: parsed.uid,
                   source_metadata: sourceMetadata,
-                  created_by: options.actorId || 'moodle-calendar-sync',
+                  creator_id: creatorId,
+                  created_by: creatorId,
                 },
                 client,
               );
@@ -365,7 +367,7 @@ export class MoodleCalendarSyncService {
                   const draft = await this.announcementRepo.createDraft(
                     {
                       guildId,
-                      creatorId: options.actorId || 'moodle-calendar-sync',
+                      creatorId,
                       title: `📢 Opened: ${parsed.summary}`,
                       content: this.formatOpeningAnnouncementContent(parsed, classified.subjectCode),
                       targetChannelId,
@@ -381,6 +383,17 @@ export class MoodleCalendarSyncService {
               }
 
               await client.query('COMMIT');
+
+              createdCount++;
+              details.push({
+                uid: parsed.uid,
+                summary: parsed.summary,
+                action: 'created',
+                eventType: classified.eventType,
+                subjectCode: classified.subjectCode,
+                startTime: parsed.dtstart,
+                endTime: parsed.dtend,
+              });
             } catch (createErr) {
               await client.query('ROLLBACK');
               throw createErr;
@@ -406,17 +419,25 @@ export class MoodleCalendarSyncService {
         }
 
         // Event changed!
-        updatedCount++;
-        details.push({
-          uid: parsed.uid,
-          summary: parsed.summary,
-          action: 'updated',
-          eventType: classified.eventType,
-          changes,
-        });
-
-        if (!isDryRun) {
+        if (isDryRun) {
+          updatedCount++;
+          details.push({
+            uid: parsed.uid,
+            summary: parsed.summary,
+            action: 'updated',
+            eventType: classified.eventType,
+            changes,
+          });
+        } else {
           await this.handleEventUpdate(existing, parsed, classified.eventType, classified.leadTimeMinutes, changes);
+          updatedCount++;
+          details.push({
+            uid: parsed.uid,
+            summary: parsed.summary,
+            action: 'updated',
+            eventType: classified.eventType,
+            changes,
+          });
         }
       } catch (eventErr) {
         rejectedCount++;
@@ -451,16 +472,23 @@ export class MoodleCalendarSyncService {
               // Event present in active DB but omitted from validated full snapshot
               const eventToCancel = await this.syncRepo.findMoodleEventBySourceUid(guildId, dbUid);
               if (eventToCancel && eventToCancel.is_active) {
-                cancelledCount++;
-                details.push({
-                  uid: dbUid,
-                  summary: eventToCancel.title,
-                  action: 'cancelled',
-                  reason: 'Removed from complete Moodle snapshot',
-                });
-
-                if (!isDryRun) {
+                if (isDryRun) {
+                  cancelledCount++;
+                  details.push({
+                    uid: dbUid,
+                    summary: eventToCancel.title,
+                    action: 'cancelled',
+                    reason: 'Removed from complete Moodle snapshot',
+                  });
+                } else {
                   await this.handleCancellation(eventToCancel, 'Removed from Moodle calendar schedule');
+                  cancelledCount++;
+                  details.push({
+                    uid: dbUid,
+                    summary: eventToCancel.title,
+                    action: 'cancelled',
+                    reason: 'Removed from complete Moodle snapshot',
+                  });
                 }
               }
             }
@@ -475,10 +503,11 @@ export class MoodleCalendarSyncService {
 
     const completedAt = new Date();
     const durationMs = completedAt.getTime() - startedAt.getTime();
+    const totalProcessed = createdCount + updatedCount + unchangedCount + cancelledCount;
     const finalStatus: 'success' | 'partial_failure' | 'failed' =
-      rejectedCount > 0 && createdCount + updatedCount + unchangedCount > 0
+      rejectedCount > 0 && totalProcessed > 0
         ? 'partial_failure'
-        : rejectedCount > 0 && createdCount + updatedCount + unchangedCount === 0
+        : rejectedCount > 0 && totalProcessed === 0
           ? 'failed'
           : 'success';
 
