@@ -3,6 +3,7 @@ import { ScheduleService } from './services/schedule.service.js';
 import { NotificationService } from './services/notification.service.js';
 import type { AnnouncementService } from '../announcements/services/announcement.service.js';
 import type { RetentionCleanupService } from './services/retention-cleanup.service.js';
+import type { MoodleCalendarSyncService } from '../calendar/services/moodle-sync.service.js';
 import { logger } from '../shared/logger.js';
 
 export interface SchedulerWorkerOptions {
@@ -10,6 +11,9 @@ export interface SchedulerWorkerOptions {
   batchSize?: number; // default: 10
   projectionIntervalMs?: number; // default: 43200000 (12 hours)
   retentionService?: RetentionCleanupService;
+  calendarSyncService?: MoodleCalendarSyncService;
+  calendarSyncIntervalMs?: number; // default: 3600000 (1 hour)
+  enableCalendarSync?: boolean; // default: false
 }
 
 export interface WorkerProjectionStatus {
@@ -77,6 +81,10 @@ export class SchedulerWorker {
   private lastProjectionFailedGuilds: number = 0;
 
   private readonly retentionService?: RetentionCleanupService;
+  private readonly calendarSyncService?: MoodleCalendarSyncService;
+  private readonly calendarSyncIntervalMs: number;
+  private readonly enableCalendarSync: boolean;
+  private lastCalendarSyncAt: number = 0;
 
   constructor(
     private readonly reminderRepo: ReminderRepository,
@@ -97,6 +105,9 @@ export class SchedulerWorker {
     this.pollIntervalMs = options?.pollIntervalMs ?? 30000;
     this.batchSize = options?.batchSize ?? 10;
     this.projectionIntervalMs = options?.projectionIntervalMs ?? 12 * 60 * 60 * 1000; // 12 hours
+    this.calendarSyncService = options?.calendarSyncService;
+    this.calendarSyncIntervalMs = options?.calendarSyncIntervalMs ?? 60 * 60 * 1000; // 1 hour
+    this.enableCalendarSync = options?.enableCalendarSync ?? false;
   }
 
   /**
@@ -104,6 +115,13 @@ export class SchedulerWorker {
    */
   getRetentionService(): RetentionCleanupService | undefined {
     return this.retentionService;
+  }
+
+  /**
+   * Returns the attached MoodleCalendarSyncService if configured.
+   */
+  getCalendarSyncService(): MoodleCalendarSyncService | undefined {
+    return this.calendarSyncService;
   }
 
   /**
@@ -228,6 +246,22 @@ export class SchedulerWorker {
           logger.error('Error during RetentionCleanupService background tick in SchedulerWorker', {
             error: retentionErr instanceof Error ? retentionErr.message : String(retentionErr),
           });
+        }
+      }
+
+      // 6. Periodic Moodle Calendar Sync tick (isolated from reminder jobs and retention cleanup)
+      if (this.calendarSyncService && this.enableCalendarSync) {
+        const now = Date.now();
+        if (now - this.lastCalendarSyncAt >= this.calendarSyncIntervalMs) {
+          try {
+            logger.info('Executing scheduled Moodle calendar background synchronization...');
+            await this.calendarSyncService.syncAllEnabledGuilds();
+            this.lastCalendarSyncAt = now;
+          } catch (syncErr) {
+            logger.error('Error during scheduled Moodle calendar sync in SchedulerWorker', {
+              error: syncErr instanceof Error ? syncErr.message : String(syncErr),
+            });
+          }
         }
       }
 

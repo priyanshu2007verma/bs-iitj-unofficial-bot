@@ -14,6 +14,7 @@ import { AnnouncementRepository } from '../announcements/repositories/announceme
 import { AnnouncementService } from '../announcements/services/announcement.service.js';
 import { RetentionRepository } from '../scheduling/repositories/retention.repository.js';
 import { RetentionCleanupService } from '../scheduling/services/retention-cleanup.service.js';
+import { MoodleCalendarSyncService } from '../calendar/services/moodle-sync.service.js';
 import {
   SchedulerWorker,
   setActiveSchedulerWorker,
@@ -152,6 +153,8 @@ export async function startBot(config: Config): Promise<Client> {
         batchSize: config.DATA_RETENTION_BATCH_SIZE,
       });
 
+      const calendarSyncService = new MoodleCalendarSyncService(pool);
+
       activeWorker = new SchedulerWorker(
         reminderRepo,
         scheduleService,
@@ -161,6 +164,9 @@ export async function startBot(config: Config): Promise<Client> {
           pollIntervalMs: 30000,
           batchSize: 10,
           retentionService,
+          calendarSyncService,
+          calendarSyncIntervalMs: (config.MOODLE_CALENDAR_SYNC_INTERVAL_MINUTES || 60) * 60 * 1000,
+          enableCalendarSync: config.ENABLE_MOODLE_CALENDAR_SYNC,
         },
       );
       setActiveSchedulerWorker(activeWorker);

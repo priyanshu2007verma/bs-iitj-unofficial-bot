@@ -22,6 +22,7 @@ import { announcementRetryCommand, announcementRetryDefinition } from './announc
 import { resourceReviewCommand, resourceReviewDefinition } from './resource-review.js';
 import { resourceRecoverCommand, resourceRecoverDefinition } from './resource-recover.js';
 import { myDashboardCommand, myDashboardDefinition } from './my-dashboard.js';
+import { calendarSyncCommand, calendarSyncDefinition } from './calendar-sync.js';
 
 export * from './types.js';
 export * from './ping.js';
@@ -47,6 +48,7 @@ export * from './announcement-retry.js';
 export * from './resource-review.js';
 export * from './resource-recover.js';
 export * from './my-dashboard.js';
+export * from './calendar-sync.js';
 
 import type { Config } from '../config/index.js';
 
@@ -84,6 +86,7 @@ export const commands: Command[] = [
   announcementStatusCommand,
   announcementRetryCommand,
   myDashboardCommand,
+  calendarSyncCommand,
 ];
 
 export const baseCommandDefinitions: CommandDefinition[] = [
@@ -109,6 +112,7 @@ export const baseCommandDefinitions: CommandDefinition[] = [
   announcementStatusDefinition,
   announcementRetryDefinition,
   myDashboardDefinition,
+  calendarSyncDefinition,
 ];
 
 export function getCommandDefinitions(config?: Config): CommandDefinition[] {

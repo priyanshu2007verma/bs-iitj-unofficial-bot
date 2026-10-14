@@ -41,7 +41,8 @@ describe('Slash Commands', () => {
       expect(commandMap.has('announcement-status')).toBe(true);
       expect(commandMap.has('announcement-retry')).toBe(true);
       expect(commandMap.has('my-dashboard')).toBe(true);
-      expect(commandDefinitions).toHaveLength(22);
+      expect(commandMap.has('calendar-sync')).toBe(true);
+      expect(commandDefinitions).toHaveLength(23);
       expect(commandDefinitions.map((c) => c.name)).toEqual([
         'ping',
         'help',
@@ -65,6 +66,7 @@ describe('Slash Commands', () => {
         'announcement-status',
         'announcement-retry',
         'my-dashboard',
+        'calendar-sync',
       ]);
     });
   });

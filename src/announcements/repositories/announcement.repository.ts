@@ -239,6 +239,7 @@ export class AnnouncementRepository {
     guildId: string,
     announcementId: string,
     newStatus: 'queued' | 'cancelled',
+    client?: pg.PoolClient,
   ): Promise<boolean> {
     if (newStatus !== 'queued' && newStatus !== 'cancelled') {
       throw new Error(`Invalid draft status transition: cannot transition draft to '${newStatus}'`);
@@ -256,7 +257,8 @@ export class AnnouncementRepository {
         AND guild_id = $4 
         AND status = 'draft';
     `;
-    const res = await this.pool.query(query, [newStatus, isTerminal, announcementId, guildId]);
+    const executor = client || this.pool;
+    const res = await executor.query(query, [newStatus, isTerminal, announcementId, guildId]);
     return (res.rowCount ?? 0) > 0;
   }
 

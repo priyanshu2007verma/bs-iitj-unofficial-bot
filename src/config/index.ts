@@ -69,6 +69,14 @@ export const configSchema = z
     GOOGLE_DRIVE_CLIENT_SECRET: z.string().min(1).optional(),
     GOOGLE_DRIVE_REFRESH_TOKEN: z.string().min(1).optional(),
     GOOGLE_DRIVE_ROOT_FOLDER_ID: z.string().min(1).optional(),
+    ENABLE_MOODLE_CALENDAR_SYNC: z
+      .preprocess((val) => String(val).toLowerCase() === 'true', z.boolean())
+      .default(false),
+    MOODLE_CALENDAR_FEED_URL: z.preprocess(
+      (val) => (val === '' || val === undefined ? undefined : val),
+      z.string().url().optional(),
+    ),
+    MOODLE_CALENDAR_SYNC_INTERVAL_MINUTES: z.coerce.number().int().positive().default(60),
   })
   .superRefine((data, ctx) => {
     const creds = [
