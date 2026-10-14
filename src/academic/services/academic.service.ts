@@ -934,6 +934,16 @@ export class AcademicService {
         .setStyle(ButtonStyle.Secondary),
     );
 
+    // If in private user session, provide quick return to Student Dashboard
+    if (userId && userId !== '_') {
+      actionRow.addComponents(
+        new ButtonBuilder()
+          .setCustomId(`sdash:tab:home:1:${userId}`)
+          .setLabel('🎓 Student Dashboard')
+          .setStyle(ButtonStyle.Primary),
+      );
+    }
+
     return { embed, components: [subjRow, actionRow] };
   }
 

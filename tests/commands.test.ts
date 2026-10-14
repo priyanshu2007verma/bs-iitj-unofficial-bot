@@ -40,7 +40,8 @@ describe('Slash Commands', () => {
       expect(commandMap.has('announcement-create')).toBe(true);
       expect(commandMap.has('announcement-status')).toBe(true);
       expect(commandMap.has('announcement-retry')).toBe(true);
-      expect(commandDefinitions).toHaveLength(21);
+      expect(commandMap.has('my-dashboard')).toBe(true);
+      expect(commandDefinitions).toHaveLength(22);
       expect(commandDefinitions.map((c) => c.name)).toEqual([
         'ping',
         'help',
@@ -63,6 +64,7 @@ describe('Slash Commands', () => {
         'announcement-create',
         'announcement-status',
         'announcement-retry',
+        'my-dashboard',
       ]);
     });
   });

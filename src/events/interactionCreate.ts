@@ -12,6 +12,8 @@ import { commandMap } from '../commands/index.js';
 import { AcademicService } from '../academic/services/academic.service.js';
 import { ResourceSubmissionRepository } from '../academic/repositories/resource-submission.repository.js';
 import { parseDashboardCustomId } from '../academic/types.js';
+import { parseStudentDashboardCustomId } from '../dashboard/types.js';
+import { StudentDashboardService } from '../dashboard/services/student-dashboard.service.js';
 import { logger } from '../shared/logger.js';
 
 /**
@@ -21,10 +23,20 @@ import { logger } from '../shared/logger.js';
  */
 export function isDiscordInteractionTimeoutError(error: unknown): boolean {
   if (typeof error === 'object' && error !== null) {
-    const err = error as { code?: number | string; message?: string };
+    const err = error as {
+      code?: number | string;
+      message?: string;
+      rawError?: { code?: number | string; message?: string };
+    };
     if (err.code === 10062 || err.code === '10062') return true;
     if (err.code === 40060 || err.code === '40060') return true;
-    if (typeof err.message === 'string' && /Unknown interaction/i.test(err.message)) return true;
+    if (err.rawError?.code === 10062 || err.rawError?.code === '10062') return true;
+    if (err.rawError?.code === 40060 || err.rawError?.code === '40060') return true;
+    if (
+      typeof err.message === 'string' &&
+      /Unknown interaction|already been acknowledged/i.test(err.message)
+    )
+      return true;
   }
   return false;
 }
@@ -103,7 +115,9 @@ export function registerInteractionCreateEvent(client: Client): void {
           const newSubject = selectedValue === 'ALL' || !selectedValue ? undefined : selectedValue;
 
           // Acknowledge update immediately
-          await interaction.deferUpdate();
+          if (!interaction.deferred && !interaction.replied) {
+            await interaction.deferUpdate();
+          }
 
           const academicService = new AcademicService();
           const [result, subjects] = await Promise.all([
@@ -131,11 +145,92 @@ export function registerInteractionCreateEvent(client: Client): void {
           return;
         }
 
+        // Check for Student Dashboard custom ID (sdash:*)
+        const sDashState = parseStudentDashboardCustomId(interaction.customId);
+        if (sDashState) {
+          if (sDashState.userId && sDashState.userId !== interaction.user.id) {
+            await interaction.reply({
+              content:
+                'This dashboard was opened by another user. Run `/my-dashboard` to open your own private session.',
+              flags: MessageFlags.Ephemeral,
+            });
+            return;
+          }
+
+          const targetTab = (interaction.values[0] || 'home') as import('../dashboard/types.js').StudentDashboardTab;
+          if (!interaction.deferred && !interaction.replied) {
+            await interaction.deferUpdate();
+          }
+
+          const dashboardService = StudentDashboardService.createDefault();
+          const displayName =
+            interaction.guild?.members.me?.displayName ||
+            (interaction.member && 'displayName' in interaction.member
+              ? (interaction.member as { displayName: string }).displayName
+              : interaction.user.globalName || interaction.user.username);
+          const avatarUrl = interaction.user.displayAvatarURL();
+
+          if (targetTab === 'resources') {
+            const academicService = new AcademicService();
+            const subjectCounts = await academicService
+              .getSubjectResourceCounts(interaction.guildId)
+              .catch(() => undefined);
+            const view = academicService.renderPermanentHomePanel(
+              subjectCounts,
+              interaction.user.id,
+            );
+            await interaction.editReply({
+              embeds: [view.embed],
+              components: view.components,
+            });
+            return;
+          }
+
+          let view;
+          if (targetTab === 'schedule') {
+            view = await dashboardService.renderScheduleView({
+              guildId: interaction.guildId,
+              userId: interaction.user.id,
+            });
+          } else if (targetTab === 'tests') {
+            view = await dashboardService.renderTestsView({
+              guildId: interaction.guildId,
+              userId: interaction.user.id,
+            });
+          } else if (targetTab === 'announcements') {
+            view = await dashboardService.renderAnnouncementsView({
+              guildId: interaction.guildId,
+              userId: interaction.user.id,
+            });
+          } else if (targetTab === 'activity') {
+            view = await dashboardService.renderMyActivityView({
+              guildId: interaction.guildId,
+              userId: interaction.user.id,
+              page: 1,
+            });
+          } else {
+            view = await dashboardService.renderHomeView({
+              guildId: interaction.guildId,
+              userId: interaction.user.id,
+              displayName,
+              avatarUrl,
+            });
+          }
+
+          await interaction.editReply({
+            embeds: [view.embed],
+            components: view.components,
+          });
+          return;
+        }
+
         // Backward-compatible fallback for legacy select_subject_resources
         if (interaction.customId === 'select_subject_resources') {
           const selectedSubject = interaction.values[0];
           if (selectedSubject) {
-            await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+            if (!interaction.deferred && !interaction.replied) {
+              await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+            }
 
             const academicService = new AcademicService();
             const [result, subjects] = await Promise.all([
@@ -162,6 +257,14 @@ export function registerInteractionCreateEvent(client: Client): void {
           return;
         }
       } catch (selectError) {
+        if (isDiscordInteractionTimeoutError(selectError)) {
+          logger.warn('Select menu interaction expired or unknown token', {
+            interactionId: interaction.id,
+            customId: interaction.customId,
+            userId: interaction.user.id,
+          });
+          return;
+        }
         logger.error('Error handling select menu interaction', selectError);
         await sendSafeInteractionError(interaction, selectError);
       }
@@ -196,10 +299,13 @@ export function registerInteractionCreateEvent(client: Client): void {
           }
 
           // Acknowledge: if opened from ephemeral session or dashboard message, deferReply/deferUpdate accordingly
-          try {
-            await interaction.deferUpdate();
-          } catch {
-            await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+          if (!interaction.deferred && !interaction.replied) {
+            try {
+              await interaction.deferUpdate();
+            } catch (err) {
+              if (isDiscordInteractionTimeoutError(err)) throw err;
+              await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+            }
           }
 
           const academicService = new AcademicService();
@@ -230,6 +336,14 @@ export function registerInteractionCreateEvent(client: Client): void {
           return;
         }
       } catch (modalError) {
+        if (isDiscordInteractionTimeoutError(modalError)) {
+          logger.warn('Modal submit interaction expired or unknown token', {
+            interactionId: interaction.id,
+            customId: interaction.customId,
+            userId: interaction.user.id,
+          });
+          return;
+        }
         logger.error('Error handling modal submit interaction', modalError);
         await sendSafeInteractionError(interaction, modalError);
       }
@@ -243,6 +357,82 @@ export function registerInteractionCreateEvent(client: Client): void {
           await interaction.reply({
             content: 'Resource Hub buttons are only available inside a server.',
             flags: MessageFlags.Ephemeral,
+          });
+          return;
+        }
+
+        // 3a. Handle Student Dashboard button interactions (sdash:*)
+        const sDashState = parseStudentDashboardCustomId(interaction.customId);
+        if (sDashState) {
+          if (sDashState.userId && sDashState.userId !== interaction.user.id) {
+            await interaction.reply({
+              content:
+                'This dashboard was opened by another user. Run `/my-dashboard` to open your own private session.',
+              flags: MessageFlags.Ephemeral,
+            });
+            return;
+          }
+
+          if (!interaction.deferred && !interaction.replied) {
+            await interaction.deferUpdate();
+          }
+
+          const dashboardService = StudentDashboardService.createDefault();
+          const displayName =
+            interaction.guild?.members.me?.displayName ||
+            (interaction.member && 'displayName' in interaction.member
+              ? (interaction.member as { displayName: string }).displayName
+              : interaction.user.globalName || interaction.user.username);
+          const avatarUrl = interaction.user.displayAvatarURL();
+
+          let view;
+          if (sDashState.tab === 'schedule') {
+            view = await dashboardService.renderScheduleView({
+              guildId: interaction.guildId,
+              userId: interaction.user.id,
+            });
+          } else if (sDashState.tab === 'tests') {
+            view = await dashboardService.renderTestsView({
+              guildId: interaction.guildId,
+              userId: interaction.user.id,
+            });
+          } else if (sDashState.tab === 'announcements') {
+            view = await dashboardService.renderAnnouncementsView({
+              guildId: interaction.guildId,
+              userId: interaction.user.id,
+            });
+          } else if (sDashState.tab === 'activity') {
+            view = await dashboardService.renderMyActivityView({
+              guildId: interaction.guildId,
+              userId: interaction.user.id,
+              page: sDashState.page || 1,
+            });
+          } else if (sDashState.tab === 'resources') {
+            const academicService = new AcademicService();
+            const subjectCounts = await academicService
+              .getSubjectResourceCounts(interaction.guildId)
+              .catch(() => undefined);
+            const rHubView = academicService.renderPermanentHomePanel(
+              subjectCounts,
+              interaction.user.id,
+            );
+            await interaction.editReply({
+              embeds: [rHubView.embed],
+              components: rHubView.components,
+            });
+            return;
+          } else {
+            view = await dashboardService.renderHomeView({
+              guildId: interaction.guildId,
+              userId: interaction.user.id,
+              displayName,
+              avatarUrl,
+            });
+          }
+
+          await interaction.editReply({
+            embeds: [view.embed],
+            components: view.components,
           });
           return;
         }
@@ -283,10 +473,12 @@ export function registerInteractionCreateEvent(client: Client): void {
           // Action: panel_sub or sub_landing -> open dedicated Course Landing Page
           if (state.action === 'panel_sub' || state.action === 'sub_landing') {
             const isFromPanel = state.action === 'panel_sub';
-            if (isFromPanel) {
-              await interaction.deferReply({ flags: MessageFlags.Ephemeral });
-            } else {
-              await interaction.deferUpdate();
+            if (!interaction.deferred && !interaction.replied) {
+              if (isFromPanel) {
+                await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+              } else {
+                await interaction.deferUpdate();
+              }
             }
 
             const subjectCode = state.subject ?? 'BDA';
@@ -312,7 +504,9 @@ export function registerInteractionCreateEvent(client: Client): void {
           }
 
           if (state.action === 'panel_all') {
-            await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+            if (!interaction.deferred && !interaction.replied) {
+              await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+            }
 
             const [result, subjects] = await Promise.all([
               academicService.searchResources({
@@ -339,10 +533,13 @@ export function registerInteractionCreateEvent(client: Client): void {
 
           // Action: my_sub -> View student's own submissions
           if (state.action === 'my_sub') {
-            try {
-              await interaction.deferUpdate();
-            } catch {
-              await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+            if (!interaction.deferred && !interaction.replied) {
+              try {
+                await interaction.deferUpdate();
+              } catch (err) {
+                if (isDiscordInteractionTimeoutError(err)) throw err;
+                await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+              }
             }
 
             const page = state.page || 1;
@@ -395,7 +592,9 @@ export function registerInteractionCreateEvent(client: Client): void {
 
           // Action: home -> return to student's private home view (renderPermanentHomePanel rendered privately)
           if (state.action === 'home') {
-            await interaction.deferUpdate();
+            if (!interaction.deferred && !interaction.replied) {
+              await interaction.deferUpdate();
+            }
             const subjectCounts = await academicService.getSubjectResourceCounts(interaction.guildId).catch(() => undefined);
             const view = academicService.renderPermanentHomePanel(subjectCounts, interaction.user.id);
             await interaction.editReply({
@@ -407,7 +606,9 @@ export function registerInteractionCreateEvent(client: Client): void {
 
           // Action: view_subs -> Show subjects overview
           if (state.action === 'view_subs') {
-            await interaction.deferUpdate();
+            if (!interaction.deferred && !interaction.replied) {
+              await interaction.deferUpdate();
+            }
             const subjects = await academicService.listSubjects(interaction.guildId, 1);
             const view = academicService.renderSubjectsView(subjects, state.userId);
             await interaction.editReply({
@@ -418,7 +619,9 @@ export function registerInteractionCreateEvent(client: Client): void {
           }
 
           // Action: nav, cat, reset
-          await interaction.deferUpdate();
+          if (!interaction.deferred && !interaction.replied) {
+            await interaction.deferUpdate();
+          }
 
           const targetSub = state.action === 'reset' ? undefined : state.subject;
           const targetCat = state.action === 'reset' ? undefined : state.category;
@@ -484,7 +687,9 @@ export function registerInteractionCreateEvent(client: Client): void {
           );
 
           // Acknowledge update immediately
-          await interaction.deferUpdate();
+          if (!interaction.deferred && !interaction.replied) {
+            await interaction.deferUpdate();
+          }
 
           const { getPool } = await import('../database/pool.js');
           const { AnnouncementRepository } =
@@ -633,7 +838,9 @@ export function registerInteractionCreateEvent(client: Client): void {
           );
 
           // Acknowledge update immediately
-          await interaction.deferUpdate();
+          if (!interaction.deferred && !interaction.replied) {
+            await interaction.deferUpdate();
+          }
 
           const academicService = new AcademicService();
           const limit = 5;
@@ -701,7 +908,9 @@ export function registerInteractionCreateEvent(client: Client): void {
           );
 
           // Acknowledge update immediately
-          await interaction.deferUpdate();
+          if (!interaction.deferred && !interaction.replied) {
+            await interaction.deferUpdate();
+          }
 
           const academicService = new AcademicService(
             undefined,
@@ -748,6 +957,14 @@ export function registerInteractionCreateEvent(client: Client): void {
           return;
         }
       } catch (btnError) {
+        if (isDiscordInteractionTimeoutError(btnError)) {
+          logger.warn('Button interaction expired or unknown token', {
+            interactionId: interaction.id,
+            customId: interaction.customId,
+            userId: interaction.user.id,
+          });
+          return;
+        }
         logger.error('Error handling button interaction', btnError);
         await sendSafeInteractionError(interaction, btnError);
       }
@@ -782,6 +999,14 @@ export function registerInteractionCreateEvent(client: Client): void {
 
       await command.execute(interaction);
     } catch (error) {
+      if (isDiscordInteractionTimeoutError(error)) {
+        logger.warn(`Command "/${interaction.commandName}" interaction expired or unknown token`, {
+          interactionId: interaction.id,
+          commandName: interaction.commandName,
+          userId: interaction.user.id,
+        });
+        return;
+      }
       logger.error(`Error executing command "/${interaction.commandName}"`, error);
       await sendSafeInteractionError(interaction, error);
     }

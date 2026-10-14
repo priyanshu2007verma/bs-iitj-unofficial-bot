@@ -144,6 +144,30 @@ export class AnnouncementRepository {
   }
 
   /**
+   * Retrieves recent published announcements for a guild.
+   * Strictly filters for delivered announcements (channel_status = 'delivered') with an active
+   * operational lifecycle status ('processing' or 'completed') so that pending drafts, cancelled
+   * items, and announcements awaiting or failed in channel broadcast are never shown.
+   */
+  async getRecentPublishedAnnouncements(
+    guildId: string,
+    limit: number = 5,
+  ): Promise<Announcement[]> {
+    const safeLimit = Math.max(1, Math.min(25, limit));
+    const query = `
+      SELECT *
+      FROM announcements
+      WHERE guild_id = $1
+        AND channel_status = 'delivered'
+        AND status IN ('processing', 'completed')
+      ORDER BY created_at DESC
+      LIMIT $2;
+    `;
+    const res = await this.pool.query<RawAnnouncementRow>(query, [guildId, safeLimit]);
+    return res.rows.map(mapAnnouncementRow);
+  }
+
+  /**
    * Retrieves recipient delivery record for an announcement.
    */
   async getDeliveryForRecipient(

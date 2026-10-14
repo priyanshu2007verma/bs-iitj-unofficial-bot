@@ -3,6 +3,7 @@ import {
   ButtonInteraction,
   ChatInputCommandInteraction,
   Client,
+  EmbedBuilder,
   MessageFlags,
   ModalSubmitInteraction,
   StringSelectMenuInteraction,
@@ -13,6 +14,7 @@ import {
   sendSafeInteractionError,
 } from '../src/events/interactionCreate.js';
 import { AcademicService } from '../src/academic/services/academic.service.js';
+import { logger } from '../src/shared/logger.js';
 
 describe('Interaction Lifecycle and Timeout Prevention', () => {
   beforeEach(() => {
@@ -729,6 +731,388 @@ describe('Interaction Lifecycle and Timeout Prevention', () => {
         const editArg = editReplyMock.mock.calls[0]?.[0];
         expect(editArg.embeds).toBeDefined();
         expect(editArg.embeds[0].data.title).toContain('Recovery & Reconciliation Queue');
+      });
+    });
+
+    describe('Student Dashboard Interaction Routing & Security', () => {
+      it('rejects cross-user button interactions on private Student Dashboard', async () => {
+        const { registerInteractionCreateEvent } = await import('../src/events/interactionCreate.js');
+        const listeners: Record<string, (interaction: unknown) => Promise<void>> = {};
+        const mockClient = {
+          on: vi.fn((event: string, handler: (interaction: unknown) => Promise<void>) => {
+            listeners[event] = handler;
+          }),
+        } as unknown as Client;
+
+        registerInteractionCreateEvent(mockClient);
+        const handler = listeners['interactionCreate'];
+
+        const replyMock = vi.fn().mockResolvedValue(undefined);
+        const deferUpdateMock = vi.fn().mockResolvedValue(undefined);
+
+        const crossUserInteraction = {
+          isButton: () => true,
+          isStringSelectMenu: () => false,
+          isModalSubmit: () => false,
+          isChatInputCommand: () => false,
+          guildId: '123456789012345678',
+          user: { id: 'imposter_user_999' },
+          customId: 'sdash:tab:schedule:1:owner_student_111',
+          reply: replyMock,
+          deferUpdate: deferUpdateMock,
+        } as unknown as ButtonInteraction;
+
+        await handler!(crossUserInteraction);
+
+        expect(deferUpdateMock).not.toHaveBeenCalled();
+        expect(replyMock).toHaveBeenCalledWith({
+          content: expect.stringContaining('This dashboard was opened by another user'),
+          flags: MessageFlags.Ephemeral,
+        });
+      });
+
+      it('rejects cross-user select menu navigation on Student Dashboard', async () => {
+        const { registerInteractionCreateEvent } = await import('../src/events/interactionCreate.js');
+        const listeners: Record<string, (interaction: unknown) => Promise<void>> = {};
+        const mockClient = {
+          on: vi.fn((event: string, handler: (interaction: unknown) => Promise<void>) => {
+            listeners[event] = handler;
+          }),
+        } as unknown as Client;
+
+        registerInteractionCreateEvent(mockClient);
+        const handler = listeners['interactionCreate'];
+
+        const replyMock = vi.fn().mockResolvedValue(undefined);
+        const deferUpdateMock = vi.fn().mockResolvedValue(undefined);
+
+        const crossUserSelectInteraction = {
+          isButton: () => false,
+          isStringSelectMenu: () => true,
+          isModalSubmit: () => false,
+          isChatInputCommand: () => false,
+          guildId: '123456789012345678',
+          user: { id: 'imposter_user_999' },
+          customId: 'sdash:tab:home:1:owner_student_111',
+          values: ['schedule'],
+          reply: replyMock,
+          deferUpdate: deferUpdateMock,
+        } as unknown as StringSelectMenuInteraction;
+
+        await handler!(crossUserSelectInteraction);
+
+        expect(deferUpdateMock).not.toHaveBeenCalled();
+        expect(replyMock).toHaveBeenCalledWith({
+          content: expect.stringContaining('This dashboard was opened by another user'),
+          flags: MessageFlags.Ephemeral,
+        });
+      });
+
+      it('handles student dashboard section switching via select menu', async () => {
+        const { registerInteractionCreateEvent } = await import('../src/events/interactionCreate.js');
+        const { StudentDashboardService } = await import('../src/dashboard/services/student-dashboard.service.js');
+        const listeners: Record<string, (interaction: unknown) => Promise<void>> = {};
+        const mockClient = {
+          on: vi.fn((event: string, handler: (interaction: unknown) => Promise<void>) => {
+            listeners[event] = handler;
+          }),
+        } as unknown as Client;
+
+        registerInteractionCreateEvent(mockClient);
+        const handler = listeners['interactionCreate'];
+
+        const deferUpdateMock = vi.fn().mockResolvedValue(undefined);
+        const editReplyMock = vi.fn().mockResolvedValue(undefined);
+
+        const mockRenderSchedule = vi.spyOn(
+          StudentDashboardService.prototype,
+          'renderScheduleView',
+        ).mockResolvedValueOnce({
+          embed: new EmbedBuilder().setTitle('📅 Class Schedule'),
+          components: [],
+        });
+
+        const ownerSelectInteraction = {
+          isButton: () => false,
+          isStringSelectMenu: () => true,
+          isModalSubmit: () => false,
+          isChatInputCommand: () => false,
+          guildId: '123456789012345678',
+          guild: { members: { me: { displayName: 'Bot' } } },
+          user: { id: 'student_111', username: 'student', displayAvatarURL: () => '' },
+          member: { displayName: 'student' },
+          customId: 'sdash:tab:home:1:student_111',
+          values: ['schedule'],
+          deferUpdate: deferUpdateMock,
+          editReply: editReplyMock,
+        } as unknown as StringSelectMenuInteraction;
+
+        await handler!(ownerSelectInteraction);
+
+        expect(deferUpdateMock).toHaveBeenCalledTimes(1);
+        expect(mockRenderSchedule).toHaveBeenCalledWith({
+          guildId: '123456789012345678',
+          userId: 'student_111',
+        });
+        expect(editReplyMock).toHaveBeenCalledTimes(1);
+      });
+    });
+
+    describe('Select Menu Interaction Lifecycle & Expiration Resilience', () => {
+      it('handles expired select menu interaction (10062) on deferUpdate gracefully without logging error', async () => {
+        const { registerInteractionCreateEvent } = await import('../src/events/interactionCreate.js');
+        const listeners: Record<string, (interaction: unknown) => Promise<void>> = {};
+        const mockClient = {
+          on: vi.fn((event: string, handler: (interaction: unknown) => Promise<void>) => {
+            listeners[event] = handler;
+          }),
+        } as unknown as Client;
+
+        registerInteractionCreateEvent(mockClient);
+        const handler = listeners['interactionCreate'];
+
+        const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {});
+        const errorSpy = vi.spyOn(logger, 'error').mockImplementation(() => {});
+
+        const expiredError = {
+          code: 10062,
+          message: 'DiscordAPIError[10062]: Unknown interaction',
+        };
+        const deferUpdateMock = vi.fn().mockRejectedValue(expiredError);
+        const editReplyMock = vi.fn();
+        const replyMock = vi.fn();
+
+        const selectInteraction = {
+          isButton: () => false,
+          isStringSelectMenu: () => true,
+          isModalSubmit: () => false,
+          isChatInputCommand: () => false,
+          guildId: '123456789012345678',
+          user: { id: 'user_111' },
+          customId: 'rhub:sub:BDA:Notes:1:user_111',
+          values: ['LANA'],
+          deferUpdate: deferUpdateMock,
+          editReply: editReplyMock,
+          reply: replyMock,
+        } as unknown as StringSelectMenuInteraction;
+
+        await handler!(selectInteraction);
+
+        expect(deferUpdateMock).toHaveBeenCalledTimes(1);
+        expect(editReplyMock).not.toHaveBeenCalled();
+        expect(replyMock).not.toHaveBeenCalled();
+        expect(errorSpy).not.toHaveBeenCalled();
+        expect(warnSpy).toHaveBeenCalledWith(
+          expect.stringContaining('Select menu interaction expired or unknown token'),
+          expect.objectContaining({
+            customId: 'rhub:sub:BDA:Notes:1:user_111',
+            userId: 'user_111',
+          }),
+        );
+      });
+
+      it('prevents duplicate acknowledgement when select menu interaction is already deferred', async () => {
+        const { registerInteractionCreateEvent } = await import('../src/events/interactionCreate.js');
+        const listeners: Record<string, (interaction: unknown) => Promise<void>> = {};
+        const mockClient = {
+          on: vi.fn((event: string, handler: (interaction: unknown) => Promise<void>) => {
+            listeners[event] = handler;
+          }),
+        } as unknown as Client;
+
+        registerInteractionCreateEvent(mockClient);
+        const handler = listeners['interactionCreate'];
+
+        const deferUpdateMock = vi.fn().mockResolvedValue(undefined);
+        const editReplyMock = vi.fn().mockResolvedValue(undefined);
+
+        vi.spyOn(AcademicService.prototype, 'searchResources').mockResolvedValueOnce({
+          items: [],
+          total: 0,
+          page: 1,
+          pageSize: 5,
+          totalPages: 1,
+        });
+        vi.spyOn(AcademicService.prototype, 'listSubjects').mockResolvedValueOnce([]);
+
+        const alreadyDeferredInteraction = {
+          isButton: () => false,
+          isStringSelectMenu: () => true,
+          isModalSubmit: () => false,
+          isChatInputCommand: () => false,
+          guildId: '123456789012345678',
+          user: { id: 'user_111' },
+          customId: 'rhub:sub:BDA:Notes:1:user_111',
+          values: ['LANA'],
+          deferred: true,
+          replied: false,
+          deferUpdate: deferUpdateMock,
+          editReply: editReplyMock,
+        } as unknown as StringSelectMenuInteraction;
+
+        await handler!(alreadyDeferredInteraction);
+
+        expect(deferUpdateMock).not.toHaveBeenCalled();
+        expect(editReplyMock).toHaveBeenCalledTimes(1);
+      });
+
+      it('processes authorized Resource Hub subject select menu with prompt deferUpdate and editReply', async () => {
+        const { registerInteractionCreateEvent } = await import('../src/events/interactionCreate.js');
+        const listeners: Record<string, (interaction: unknown) => Promise<void>> = {};
+        const mockClient = {
+          on: vi.fn((event: string, handler: (interaction: unknown) => Promise<void>) => {
+            listeners[event] = handler;
+          }),
+        } as unknown as Client;
+
+        registerInteractionCreateEvent(mockClient);
+        const handler = listeners['interactionCreate'];
+
+        let deferredBeforeQuery = false;
+        const deferUpdateMock = vi.fn().mockImplementation(async () => {
+          deferredBeforeQuery = true;
+        });
+        const editReplyMock = vi.fn().mockResolvedValue(undefined);
+
+        vi.spyOn(AcademicService.prototype, 'searchResources').mockImplementation(async () => {
+          expect(deferredBeforeQuery).toBe(true);
+          return {
+            items: [],
+            total: 0,
+            page: 1,
+            pageSize: 5,
+            totalPages: 1,
+          };
+        });
+        vi.spyOn(AcademicService.prototype, 'listSubjects').mockResolvedValueOnce([]);
+
+        const selectInteraction = {
+          isButton: () => false,
+          isStringSelectMenu: () => true,
+          isModalSubmit: () => false,
+          isChatInputCommand: () => false,
+          guildId: '123456789012345678',
+          user: { id: 'user_111' },
+          customId: 'rhub:sub:BDA:Notes:1:user_111',
+          values: ['LANA'],
+          deferred: false,
+          replied: false,
+          deferUpdate: deferUpdateMock,
+          editReply: editReplyMock,
+        } as unknown as StringSelectMenuInteraction;
+
+        await handler!(selectInteraction);
+
+        expect(deferUpdateMock).toHaveBeenCalledTimes(1);
+        expect(editReplyMock).toHaveBeenCalledTimes(1);
+      });
+
+      it('handles expired button interaction (10062) gracefully without logging error', async () => {
+        const { registerInteractionCreateEvent } = await import('../src/events/interactionCreate.js');
+        const listeners: Record<string, (interaction: unknown) => Promise<void>> = {};
+        const mockClient = {
+          on: vi.fn((event: string, handler: (interaction: unknown) => Promise<void>) => {
+            listeners[event] = handler;
+          }),
+        } as unknown as Client;
+
+        registerInteractionCreateEvent(mockClient);
+        const handler = listeners['interactionCreate'];
+
+        const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {});
+        const errorSpy = vi.spyOn(logger, 'error').mockImplementation(() => {});
+
+        const expiredError = {
+          code: 10062,
+          message: 'DiscordAPIError[10062]: Unknown interaction',
+        };
+        const deferUpdateMock = vi.fn().mockRejectedValue(expiredError);
+
+        const buttonInteraction = {
+          isButton: () => true,
+          isStringSelectMenu: () => false,
+          isModalSubmit: () => false,
+          isChatInputCommand: () => false,
+          guildId: '123456789012345678',
+          user: { id: 'user_111' },
+          customId: 'rhub:nav:LANA:Notes:2:user_111',
+          deferUpdate: deferUpdateMock,
+        } as unknown as ButtonInteraction;
+
+        await handler!(buttonInteraction);
+
+        expect(deferUpdateMock).toHaveBeenCalledTimes(1);
+        expect(errorSpy).not.toHaveBeenCalled();
+        expect(warnSpy).toHaveBeenCalledWith(
+          expect.stringContaining('Button interaction expired or unknown token'),
+          expect.objectContaining({
+            customId: 'rhub:nav:LANA:Notes:2:user_111',
+          }),
+        );
+      });
+
+      it('routes distinct customId formats without cross-routing or competing handlers', async () => {
+        const { registerInteractionCreateEvent } = await import('../src/events/interactionCreate.js');
+        const listeners: Record<string, (interaction: unknown) => Promise<void>> = {};
+        const mockClient = {
+          on: vi.fn((event: string, handler: (interaction: unknown) => Promise<void>) => {
+            listeners[event] = handler;
+          }),
+        } as unknown as Client;
+
+        registerInteractionCreateEvent(mockClient);
+        const handler = listeners['interactionCreate'];
+
+        // 1. rhub prefix routes to Resource Hub
+        const rhubSearchSpy = vi.spyOn(AcademicService.prototype, 'searchResources').mockResolvedValue({
+          items: [],
+          total: 0,
+          page: 1,
+          pageSize: 5,
+          totalPages: 1,
+        });
+        vi.spyOn(AcademicService.prototype, 'listSubjects').mockResolvedValue([]);
+
+        const rhubInteraction = {
+          isButton: () => false,
+          isStringSelectMenu: () => true,
+          isModalSubmit: () => false,
+          isChatInputCommand: () => false,
+          guildId: '123456789012345678',
+          user: { id: 'user_111' },
+          customId: 'rhub:sub:ALL:All:1:user_111',
+          values: ['ALL'],
+          deferUpdate: vi.fn().mockResolvedValue(undefined),
+          editReply: vi.fn().mockResolvedValue(undefined),
+        } as unknown as StringSelectMenuInteraction;
+
+        await handler!(rhubInteraction);
+        expect(rhubSearchSpy).toHaveBeenCalledTimes(1);
+
+        // 2. sdash prefix routes to Student Dashboard, NOT rhub
+        const { StudentDashboardService } = await import('../src/dashboard/services/student-dashboard.service.js');
+        const sdashSpy = vi.spyOn(StudentDashboardService.prototype, 'renderScheduleView').mockResolvedValue({
+          embed: new EmbedBuilder(),
+          components: [],
+        });
+
+        const sdashInteraction = {
+          isButton: () => false,
+          isStringSelectMenu: () => true,
+          isModalSubmit: () => false,
+          isChatInputCommand: () => false,
+          guildId: '123456789012345678',
+          guild: { members: { me: { displayName: 'Bot' } } },
+          user: { id: 'user_222', username: 'student2', displayAvatarURL: () => '' },
+          member: { displayName: 'student2' },
+          customId: 'sdash:tab:home:1:user_222',
+          values: ['schedule'],
+          deferUpdate: vi.fn().mockResolvedValue(undefined),
+          editReply: vi.fn().mockResolvedValue(undefined),
+        } as unknown as StringSelectMenuInteraction;
+
+        await handler!(sdashInteraction);
+        expect(sdashSpy).toHaveBeenCalledTimes(1);
       });
     });
   });

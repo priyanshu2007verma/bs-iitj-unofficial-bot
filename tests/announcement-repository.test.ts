@@ -744,4 +744,81 @@ describe('AnnouncementRepository (Parameterized SQL & State Transitions)', () =>
       expect(mockClient.release).toHaveBeenCalled();
     });
   });
+
+  describe('getRecentPublishedAnnouncements (Channel Publication Confirmation & Scoping)', () => {
+    it('strictly requires channel_status = delivered and status IN (processing, completed)', async () => {
+      const deliveredRow = {
+        id: 'ann-pub-1',
+        guild_id: 'guild-100',
+        creator_id: 'user-staff',
+        title: 'Midterm Guidelines',
+        content: 'Exam starts at 10 AM.',
+        target_channel_id: 'ch-announcements',
+        channel_message_id: 'msg-999',
+        target_role_id: null,
+        dm_broadcast: false,
+        status: 'completed',
+        channel_status: 'delivered',
+        channel_error: null,
+        total_recipients: 0,
+        delivered_count: 0,
+        failed_count: 0,
+        created_at: new Date('2026-10-14T08:00:00.000Z'),
+        updated_at: new Date('2026-10-14T08:00:00.000Z'),
+      };
+
+      const mockPool = {
+        query: vi.fn().mockImplementation((sql: string, params: unknown[]) => {
+          expect(sql).toContain('WHERE guild_id = $1');
+          expect(sql).toContain("AND channel_status = 'delivered'");
+          expect(sql).toContain("AND status IN ('processing', 'completed')");
+          expect(sql).toContain('ORDER BY created_at DESC');
+          expect(sql).toContain('LIMIT $2');
+          expect(params).toEqual(['guild-100', 5]);
+          return Promise.resolve({ rows: [deliveredRow], rowCount: 1 });
+        }),
+      };
+
+      const repo = new AnnouncementRepository(mockPool as unknown as Pool);
+      const announcements = await repo.getRecentPublishedAnnouncements('guild-100', 5);
+
+      expect(announcements).toHaveLength(1);
+      expect(announcements[0]?.id).toBe('ann-pub-1');
+      expect(announcements[0]?.channelStatus).toBe('delivered');
+      expect(announcements[0]?.status).toBe('completed');
+    });
+
+    it('enforces SQL filter excluding channel_status = pending or failed', async () => {
+      const mockPool = {
+        query: vi.fn().mockImplementation((sql: string) => {
+          // SQL contract must strictly require channel_status = 'delivered'
+          expect(sql).toMatch(/channel_status\s*=\s*'delivered'/);
+          // Never allow pending or failed in channel publication
+          expect(sql).not.toContain("channel_status = 'pending'");
+          expect(sql).not.toContain("channel_status = 'failed'");
+          return Promise.resolve({ rows: [], rowCount: 0 });
+        }),
+      };
+
+      const repo = new AnnouncementRepository(mockPool as unknown as Pool);
+      const results = await repo.getRecentPublishedAnnouncements('guild-100', 10);
+      expect(results).toEqual([]);
+    });
+
+    it('clamps limit between 1 and 25 to prevent unbound queries', async () => {
+      const mockPool = {
+        query: vi.fn().mockResolvedValue({ rows: [], rowCount: 0 }),
+      };
+
+      const repo = new AnnouncementRepository(mockPool as unknown as Pool);
+
+      // Clamps lower bound
+      await repo.getRecentPublishedAnnouncements('guild-100', 0);
+      expect(mockPool.query).toHaveBeenCalledWith(expect.any(String), ['guild-100', 1]);
+
+      // Clamps upper bound
+      await repo.getRecentPublishedAnnouncements('guild-100', 50);
+      expect(mockPool.query).toHaveBeenCalledWith(expect.any(String), ['guild-100', 25]);
+    });
+  });
 });
