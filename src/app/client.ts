@@ -12,6 +12,8 @@ import { NotificationService } from '../scheduling/services/notification.service
 import { GuildConfigRepository } from '../database/repositories/guild-config.repository.js';
 import { AnnouncementRepository } from '../announcements/repositories/announcement.repository.js';
 import { AnnouncementService } from '../announcements/services/announcement.service.js';
+import { RetentionRepository } from '../scheduling/repositories/retention.repository.js';
+import { RetentionCleanupService } from '../scheduling/services/retention-cleanup.service.js';
 import {
   SchedulerWorker,
   setActiveSchedulerWorker,
@@ -142,6 +144,14 @@ export async function startBot(config: Config): Promise<Client> {
         await runStartupGuildDiagnostics(guildConfigRepo, config.DISCORD_DEVELOPMENT_GUILD_ID);
       }
 
+      const retentionRepo = new RetentionRepository(pool);
+      const retentionService = new RetentionCleanupService(retentionRepo, {
+        isEnabled: config.ENABLE_DATA_RETENTION_CLEANUP,
+        isDryRun: config.DATA_RETENTION_DRY_RUN,
+        retentionDays: config.DATA_RETENTION_DAYS,
+        batchSize: config.DATA_RETENTION_BATCH_SIZE,
+      });
+
       activeWorker = new SchedulerWorker(
         reminderRepo,
         scheduleService,
@@ -150,6 +160,7 @@ export async function startBot(config: Config): Promise<Client> {
         {
           pollIntervalMs: 30000,
           batchSize: 10,
+          retentionService,
         },
       );
       setActiveSchedulerWorker(activeWorker);

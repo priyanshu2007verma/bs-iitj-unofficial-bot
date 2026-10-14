@@ -2,12 +2,14 @@ import { ReminderRepository } from './repositories/reminder.repository.js';
 import { ScheduleService } from './services/schedule.service.js';
 import { NotificationService } from './services/notification.service.js';
 import type { AnnouncementService } from '../announcements/services/announcement.service.js';
+import type { RetentionCleanupService } from './services/retention-cleanup.service.js';
 import { logger } from '../shared/logger.js';
 
 export interface SchedulerWorkerOptions {
   pollIntervalMs?: number; // default: 30000 (30s)
   batchSize?: number; // default: 10
   projectionIntervalMs?: number; // default: 43200000 (12 hours)
+  retentionService?: RetentionCleanupService;
 }
 
 export interface WorkerProjectionStatus {
@@ -74,16 +76,34 @@ export class SchedulerWorker {
   private lastProjectionTotalGenerated: number = 0;
   private lastProjectionFailedGuilds: number = 0;
 
+  private readonly retentionService?: RetentionCleanupService;
+
   constructor(
     private readonly reminderRepo: ReminderRepository,
     readonly scheduleService: ScheduleService,
     private readonly notificationService: NotificationService,
     private readonly announcementService?: AnnouncementService,
-    options?: SchedulerWorkerOptions,
+    optionsOrRetention?: SchedulerWorkerOptions | RetentionCleanupService,
+    maybeOptions?: SchedulerWorkerOptions,
   ) {
+    let options: SchedulerWorkerOptions | undefined;
+    if (optionsOrRetention && 'executeCleanup' in optionsOrRetention) {
+      this.retentionService = optionsOrRetention as RetentionCleanupService;
+      options = maybeOptions;
+    } else {
+      options = optionsOrRetention as SchedulerWorkerOptions | undefined;
+      this.retentionService = options?.retentionService;
+    }
     this.pollIntervalMs = options?.pollIntervalMs ?? 30000;
     this.batchSize = options?.batchSize ?? 10;
     this.projectionIntervalMs = options?.projectionIntervalMs ?? 12 * 60 * 60 * 1000; // 12 hours
+  }
+
+  /**
+   * Returns the attached RetentionCleanupService if configured.
+   */
+  getRetentionService(): RetentionCleanupService | undefined {
+    return this.retentionService;
   }
 
   /**
@@ -196,6 +216,17 @@ export class SchedulerWorker {
           logger.error('Error during AnnouncementService background tick in SchedulerWorker', {
             error:
               announcementErr instanceof Error ? announcementErr.message : String(announcementErr),
+          });
+        }
+      }
+
+      // 5. Periodic Data Retention & Cleanup tick (isolated from other background tasks)
+      if (this.retentionService) {
+        try {
+          await this.retentionService.executeCleanup();
+        } catch (retentionErr) {
+          logger.error('Error during RetentionCleanupService background tick in SchedulerWorker', {
+            error: retentionErr instanceof Error ? retentionErr.message : String(retentionErr),
           });
         }
       }

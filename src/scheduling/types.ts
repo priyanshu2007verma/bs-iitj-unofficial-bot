@@ -166,3 +166,47 @@ export interface UpcomingOccurrenceQuery {
   subjectCode?: string;
   limit?: number;
 }
+
+export interface SystemJobLease {
+  job_name: string;
+  locked_by: string | null;
+  locked_at: Date | null;
+  lease_expires_at: Date | null;
+  last_run_at: Date | null;
+  last_success_at: Date | null;
+  last_error: string | null;
+  created_at: Date;
+  updated_at: Date;
+}
+
+export interface CleanupAuditRecord {
+  id?: string;
+  job_name: string;
+  run_by: string;
+  started_at: Date;
+  completed_at: Date;
+  is_dry_run: boolean;
+  occurrences_deleted: number;
+  reminder_jobs_deleted: number;
+  announcement_deliveries_deleted: number;
+  status: 'success' | 'partial_failure' | 'failed';
+  error_message?: string | null;
+  metadata?: Record<string, unknown> | null;
+}
+
+export interface RetentionCleanupOptions {
+  retentionDays?: number; // default: 10
+  batchSize?: number; // default: 500 (max 500)
+  isDryRun?: boolean; // default: false
+  workerId?: string;
+}
+
+export interface RetentionCleanupResult {
+  isDryRun: boolean;
+  occurrencesDeleted: number;
+  reminderJobsDeleted: number;
+  announcementDeliveriesDeleted: number;
+  status: 'success' | 'partial_failure' | 'failed';
+  durationMs: number;
+  error?: string;
+}

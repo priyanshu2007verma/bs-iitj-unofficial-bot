@@ -56,6 +56,14 @@ export const configSchema = z
     ENABLE_REMINDER_TEST_COMMAND: z
       .preprocess((val) => String(val).toLowerCase() === 'true', z.boolean())
       .default(false),
+    ENABLE_DATA_RETENTION_CLEANUP: z
+      .preprocess((val) => String(val).toLowerCase() === 'true', z.boolean())
+      .default(false),
+    DATA_RETENTION_DRY_RUN: z
+      .preprocess((val) => String(val).toLowerCase() === 'true', z.boolean())
+      .default(false),
+    DATA_RETENTION_DAYS: z.coerce.number().int().positive().default(10),
+    DATA_RETENTION_BATCH_SIZE: z.coerce.number().int().positive().max(500).default(500),
     PORT: z.coerce.number().int().min(1).max(65535).default(10000),
     GOOGLE_DRIVE_CLIENT_ID: z.string().min(1).optional(),
     GOOGLE_DRIVE_CLIENT_SECRET: z.string().min(1).optional(),
