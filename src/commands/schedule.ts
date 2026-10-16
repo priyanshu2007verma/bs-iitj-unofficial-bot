@@ -82,6 +82,15 @@ export const handleSchedule: CommandHandler = async (
       let desc = `🕒 **${timeStr}**\nType: \`${item.event.event_type.replace('_', ' ').toUpperCase()}\``;
       if (item.occurrence.location) desc += ` • 📍 ${item.occurrence.location}`;
       if (item.occurrence.meet_url) desc += ` • [🔗 Link](${item.occurrence.meet_url})`;
+
+      const eventIdStr = item.event?.id ? `\`${item.event.id}\`` : '*(Not available)*';
+      const occurrenceIdStr = item.occurrence?.id ? `\`${item.occurrence.id}\`` : '*(Not available)*';
+      desc += `\n**Event ID:** ${eventIdStr}\n**Occurrence ID:** ${occurrenceIdStr}`;
+
+      if (desc.length > 1024) {
+        desc = desc.slice(0, 1021) + '...';
+      }
+
       embed.addFields({
         name: `${subBadge}${item.event.title}`,
         value: desc,
