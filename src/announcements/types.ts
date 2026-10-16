@@ -25,6 +25,7 @@ export interface Announcement {
   lockedBy: string | null;
   lockedAt: Date | null;
   leaseExpiresAt: Date | null;
+  scheduledFor?: Date | null;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -51,6 +52,7 @@ export interface CreateAnnouncementInput {
   targetChannelId: string;
   targetRoleId?: string | null;
   dmBroadcast?: boolean;
+  scheduledFor?: Date | null;
 }
 
 export interface AnnouncementDeliveryStats {

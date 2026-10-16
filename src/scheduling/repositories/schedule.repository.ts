@@ -1,12 +1,18 @@
 import { Pool, PoolClient } from 'pg';
+import { logger } from '../../shared/logger.js';
 import {
+  AcademicAuditLogInput,
   AcademicEvent,
+  CorrectionNoticeOutboxEntry,
   CreateEventInput,
+  EnqueueCorrectionNoticeInput,
   EventOccurrence,
   EventType,
   OccurrenceStatus,
   RecurrenceRule,
   UpcomingOccurrenceQuery,
+  UpdateEventInput,
+  UpdateOccurrenceInput,
 } from '../types.js';
 
 export class ScheduleRepository {
@@ -65,14 +71,19 @@ export class ScheduleRepository {
   /**
    * Retrieves an event by ID strictly scoped to guild.
    */
-  async getEventById(guildId: string, eventId: string): Promise<AcademicEvent | null> {
+  async getEventById(
+    guildId: string,
+    eventId: string,
+    client?: PoolClient,
+  ): Promise<AcademicEvent | null> {
+    const executor = client || this.pool;
     const query = `
       SELECT e.*, s.code as subject_code, s.name as subject_name
       FROM academic_events e
       LEFT JOIN subjects s ON s.id = e.subject_id AND s.guild_id = e.guild_id
       WHERE e.guild_id = $1 AND e.id = $2;
     `;
-    const res = await this.pool.query(query, [guildId, eventId]);
+    const res = await executor.query(query, [guildId, eventId]);
     if (res.rowCount === 0) return null;
     return this.mapEvent(res.rows[0]);
   }
@@ -206,12 +217,14 @@ export class ScheduleRepository {
     guildId: string,
     eventId: string,
     occurrenceDate: string,
+    client?: PoolClient,
   ): Promise<EventOccurrence | null> {
+    const executor = client || this.pool;
     const query = `
       SELECT * FROM event_occurrences
       WHERE guild_id = $1 AND event_id = $2 AND occurrence_date = $3;
     `;
-    const res = await this.pool.query(query, [guildId, eventId, occurrenceDate]);
+    const res = await executor.query(query, [guildId, eventId, occurrenceDate]);
     if (res.rowCount === 0) return null;
     return this.mapOccurrence(res.rows[0]);
   }
@@ -236,6 +249,302 @@ export class ScheduleRepository {
     const res = await executor.query(query, [status, reason ?? null, guildId, occurrenceId]);
     if (res.rowCount === 0) return null;
     return this.mapOccurrence(res.rows[0]);
+  }
+
+  /**
+   * Retrieves an occurrence by ID strictly scoped to guild.
+   */
+  async getOccurrenceById(
+    guildId: string,
+    occurrenceId: string,
+    client?: PoolClient,
+  ): Promise<EventOccurrence | null> {
+    const executor = client || this.pool;
+    const query = `
+      SELECT * FROM event_occurrences
+      WHERE guild_id = $1 AND id = $2;
+    `;
+    const res = await executor.query(query, [guildId, occurrenceId]);
+    if (res.rowCount === 0 || !res.rows[0]) return null;
+    return this.mapOccurrence(res.rows[0]);
+  }
+
+  /**
+   * Retrieves all occurrences belonging to an event.
+   */
+  async getOccurrencesByEventId(
+    guildId: string,
+    eventId: string,
+    client?: PoolClient,
+  ): Promise<EventOccurrence[]> {
+    const executor = client || this.pool;
+    const query = `
+      SELECT * FROM event_occurrences
+      WHERE guild_id = $1 AND event_id = $2
+      ORDER BY start_time ASC;
+    `;
+    const res = await executor.query(query, [guildId, eventId]);
+    return res.rows.map((r) => this.mapOccurrence(r));
+  }
+
+  /**
+   * Updates an academic event series with optional staff override provenance.
+   * Sets is_manually_edited only when explicitly requested by an authorized staff action.
+   */
+  async updateEvent(
+    guildId: string,
+    eventId: string,
+    updates: UpdateEventInput,
+    client?: PoolClient,
+  ): Promise<AcademicEvent | null> {
+    const executor = client || this.pool;
+    const setClauses: string[] = ['updated_at = NOW()'];
+    const values: unknown[] = [guildId, eventId];
+
+    if (updates.title !== undefined) {
+      values.push(updates.title);
+      setClauses.push(`title = $${values.length}`);
+    }
+    if (updates.description !== undefined) {
+      values.push(updates.description);
+      setClauses.push(`description = $${values.length}`);
+    }
+    if (updates.event_type !== undefined) {
+      values.push(updates.event_type);
+      setClauses.push(`event_type = $${values.length}`);
+    }
+    if (updates.start_time !== undefined) {
+      values.push(updates.start_time);
+      setClauses.push(`start_time = $${values.length}`);
+    }
+    if (updates.end_time !== undefined) {
+      values.push(updates.end_time);
+      setClauses.push(`end_time = $${values.length}`);
+    }
+    if (updates.location !== undefined || updates.venue !== undefined) {
+      const loc = updates.location ?? updates.venue;
+      values.push(loc);
+      setClauses.push(`location = $${values.length}`);
+      values.push(loc);
+      setClauses.push(`venue = $${values.length}`);
+    }
+    if (updates.meet_url !== undefined) {
+      values.push(updates.meet_url);
+      setClauses.push(`meet_url = $${values.length}`);
+    }
+    if (updates.lead_time_minutes !== undefined) {
+      values.push(updates.lead_time_minutes);
+      setClauses.push(`lead_time_minutes = $${values.length}`);
+    }
+    if (updates.target_role_id !== undefined) {
+      values.push(updates.target_role_id);
+      setClauses.push(`target_role_id = $${values.length}`);
+    }
+    if (updates.is_active !== undefined) {
+      values.push(updates.is_active);
+      setClauses.push(`is_active = $${values.length}`);
+      setClauses.push(`status = CASE WHEN $${values.length} = TRUE THEN 'active' ELSE 'cancelled' END`);
+    }
+    // Deliberate staff override provenance
+    if (updates.is_manually_edited !== undefined) {
+      values.push(updates.is_manually_edited);
+      setClauses.push(`is_manually_edited = $${values.length}`);
+      if (updates.is_manually_edited) {
+        setClauses.push(`manually_edited_at = NOW()`);
+        if (updates.manually_edited_by !== undefined) {
+          values.push(updates.manually_edited_by);
+          setClauses.push(`manually_edited_by = $${values.length}`);
+        }
+      }
+    }
+
+    const query = `
+      UPDATE academic_events
+      SET ${setClauses.join(', ')}
+      WHERE guild_id = $1 AND id = $2
+      RETURNING *;
+    `;
+
+    const hasSavepoint = Boolean(client) && updates.is_manually_edited !== undefined;
+    if (hasSavepoint && client) {
+      await client.query('SAVEPOINT update_event_provenance_savepoint');
+    }
+
+    try {
+      const res = await executor.query(query, values);
+      if (hasSavepoint && client) {
+        await client.query('RELEASE SAVEPOINT update_event_provenance_savepoint');
+      }
+      if (res.rowCount === 0 || !res.rows[0]) return null;
+      return this.mapEvent(res.rows[0]);
+    } catch (err) {
+      const isColumnNotFound =
+        typeof err === 'object' &&
+        err !== null &&
+        (('code' in err && (err as { code: string }).code === '42703') ||
+          ('message' in err &&
+            String((err as { message: string }).message).includes('is_manually_edited')));
+
+      if (isColumnNotFound && updates.is_manually_edited !== undefined) {
+        if (hasSavepoint && client) {
+          await client.query('ROLLBACK TO SAVEPOINT update_event_provenance_savepoint');
+        }
+        logger.warn(
+          'academic_events.is_manually_edited column does not exist (pre-014 environment). Updating event without manual edit provenance.',
+          { guildId, eventId },
+        );
+        const fallbackUpdates = { ...updates };
+        delete fallbackUpdates.is_manually_edited;
+        delete fallbackUpdates.manually_edited_at;
+        delete fallbackUpdates.manually_edited_by;
+        return this.updateEvent(guildId, eventId, fallbackUpdates, client);
+      }
+
+      if (hasSavepoint && client) {
+        await client.query('ROLLBACK TO SAVEPOINT update_event_provenance_savepoint');
+      }
+      throw err;
+    }
+  }
+
+  /**
+   * Updates a single event occurrence instance.
+   */
+  async updateOccurrence(
+    guildId: string,
+    occurrenceId: string,
+    updates: UpdateOccurrenceInput,
+    client?: PoolClient,
+  ): Promise<EventOccurrence | null> {
+    const executor = client || this.pool;
+    const setClauses: string[] = ['updated_at = NOW()'];
+    const values: unknown[] = [guildId, occurrenceId];
+
+    if (updates.occurrence_date !== undefined) {
+      values.push(updates.occurrence_date);
+      setClauses.push(`occurrence_date = $${values.length}`);
+    }
+    if (updates.start_time !== undefined) {
+      values.push(updates.start_time);
+      setClauses.push(`start_time = $${values.length}`);
+    }
+    if (updates.end_time !== undefined) {
+      values.push(updates.end_time);
+      setClauses.push(`end_time = $${values.length}`);
+    }
+    if (updates.title !== undefined) {
+      values.push(updates.title);
+      setClauses.push(`title = $${values.length}`);
+    }
+    if (updates.description !== undefined) {
+      values.push(updates.description);
+      setClauses.push(`description = $${values.length}`);
+    }
+    if (updates.location !== undefined || updates.venue !== undefined) {
+      const loc = updates.location ?? updates.venue;
+      values.push(loc);
+      setClauses.push(`location = $${values.length}`);
+      values.push(loc);
+      setClauses.push(`venue = $${values.length}`);
+    }
+    if (updates.meet_url !== undefined) {
+      values.push(updates.meet_url);
+      setClauses.push(`meet_url = $${values.length}`);
+    }
+    if (updates.status !== undefined) {
+      values.push(updates.status);
+      setClauses.push(`status = $${values.length}`);
+    }
+    if (updates.cancellation_reason !== undefined) {
+      values.push(updates.cancellation_reason);
+      setClauses.push(`cancellation_reason = $${values.length}`);
+    }
+    if (updates.rescheduled_from_id !== undefined) {
+      values.push(updates.rescheduled_from_id);
+      setClauses.push(`rescheduled_from_id = $${values.length}`);
+    }
+
+    const query = `
+      UPDATE event_occurrences
+      SET ${setClauses.join(', ')}
+      WHERE guild_id = $1 AND id = $2
+      RETURNING *;
+    `;
+    const res = await executor.query(query, values);
+    if (res.rowCount === 0 || !res.rows[0]) return null;
+    return this.mapOccurrence(res.rows[0]);
+  }
+
+  /**
+   * Records an audit log entry for staff schedule or announcement mutations.
+   * Uses SAVEPOINT when executed within a transaction to isolate missing-table errors (pre-014)
+   * without aborting the parent transaction. Unrelated database errors are rethrown.
+   */
+  async recordAuditLog(log: AcademicAuditLogInput, client?: PoolClient): Promise<void> {
+    const executor = client || this.pool;
+    const hasSavepoint = Boolean(client);
+
+    if (hasSavepoint && client) {
+      await client.query('SAVEPOINT audit_log_savepoint');
+    }
+
+    const query = `
+      INSERT INTO academic_audit_logs (
+        guild_id,
+        entity_type,
+        entity_id,
+        action,
+        actor_id,
+        changes,
+        reason
+      )
+      VALUES ($1, $2, $3, $4, $5, $6, $7);
+    `;
+
+    try {
+      await executor.query(query, [
+        log.guild_id,
+        log.entity_type,
+        log.entity_id,
+        log.action,
+        log.actor_id,
+        JSON.stringify(log.changes),
+        log.reason ?? null,
+      ]);
+      if (hasSavepoint && client) {
+        await client.query('RELEASE SAVEPOINT audit_log_savepoint');
+      }
+    } catch (err) {
+      const isRelationNotFound =
+        typeof err === 'object' &&
+        err !== null &&
+        (('code' in err && (err as { code: string }).code === '42P01') ||
+          ('message' in err &&
+            String((err as { message: string }).message).includes(
+              'relation "academic_audit_logs" does not exist',
+            )));
+
+      if (isRelationNotFound) {
+        if (hasSavepoint && client) {
+          await client.query('ROLLBACK TO SAVEPOINT audit_log_savepoint');
+        }
+        logger.warn(
+          'academic_audit_logs table does not exist (pre-014 environment). Audit log record skipped.',
+          {
+            guildId: log.guild_id,
+            entityId: log.entity_id,
+            action: log.action,
+          },
+        );
+        return;
+      }
+
+      // Any other error (connection error, constraint violation, syntax error, etc.) must rethrow!
+      if (hasSavepoint && client) {
+        await client.query('ROLLBACK TO SAVEPOINT audit_log_savepoint');
+      }
+      throw err;
+    }
   }
 
   /**
@@ -359,7 +668,291 @@ export class ScheduleRepository {
       lead_time_minutes: (row.lead_time_minutes as number[]) || [1440, 60],
       target_role_id: row.target_role_id ? String(row.target_role_id) : null,
       is_active: Boolean(row.is_active),
+      is_manually_edited: Boolean(row.is_manually_edited),
+      manually_edited_at: row.manually_edited_at
+        ? new Date(row.manually_edited_at as string | Date)
+        : null,
+      manually_edited_by: row.manually_edited_by ? String(row.manually_edited_by) : null,
       created_by: String(row.created_by ?? row.creator_id),
+      created_at: new Date(row.created_at as string | Date),
+      updated_at: new Date(row.updated_at as string | Date),
+    };
+  }
+
+  /**
+   * Enqueues a schedule correction notice to the durable outbox table within a database transaction.
+   * Uses SAVEPOINT when executed within a transaction to isolate missing-table errors (pre-014)
+   * without aborting the parent transaction. Unrelated database errors are rethrown.
+   */
+  async enqueueCorrectionNotice(
+    notice: EnqueueCorrectionNoticeInput,
+    client?: PoolClient,
+  ): Promise<CorrectionNoticeOutboxEntry | null> {
+    const executor = client || this.pool;
+    const hasSavepoint = Boolean(client);
+
+    if (hasSavepoint && client) {
+      await client.query('SAVEPOINT outbox_enqueue_savepoint');
+    }
+
+    const query = `
+      INSERT INTO schedule_correction_outbox (
+        guild_id,
+        event_id,
+        occurrence_id,
+        action,
+        target_channel_id,
+        target_role_id,
+        notice_title,
+        notice_content,
+        embed_data,
+        status,
+        attempts,
+        max_attempts
+      )
+      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'pending', 0, 5)
+      RETURNING *;
+    `;
+
+    try {
+      const res = await executor.query(query, [
+        notice.guild_id,
+        notice.event_id,
+        notice.occurrence_id,
+        notice.action,
+        notice.target_channel_id,
+        notice.target_role_id ?? null,
+        notice.notice_title,
+        notice.notice_content,
+        JSON.stringify(notice.embed_data),
+      ]);
+      if (hasSavepoint && client) {
+        await client.query('RELEASE SAVEPOINT outbox_enqueue_savepoint');
+      }
+      return this.mapCorrectionNotice(res.rows[0]);
+    } catch (err) {
+      const isRelationNotFound =
+        typeof err === 'object' &&
+        err !== null &&
+        (('code' in err && (err as { code: string }).code === '42P01') ||
+          ('message' in err &&
+            String((err as { message: string }).message).includes(
+              'relation "schedule_correction_outbox" does not exist',
+            )));
+
+      if (isRelationNotFound) {
+        if (hasSavepoint && client) {
+          await client.query('ROLLBACK TO SAVEPOINT outbox_enqueue_savepoint');
+        }
+        logger.warn(
+          'schedule_correction_outbox table does not exist (pre-014 environment). Skipping durable outbox queuing.',
+          {
+            guildId: notice.guild_id,
+            eventId: notice.event_id,
+            occurrenceId: notice.occurrence_id,
+          },
+        );
+        return null;
+      }
+
+      if (hasSavepoint && client) {
+        await client.query('ROLLBACK TO SAVEPOINT outbox_enqueue_savepoint');
+      }
+      throw err;
+    }
+  }
+
+  /**
+   * Claims pending correction notices for processing using FOR UPDATE SKIP LOCKED.
+   */
+  async claimPendingCorrectionNotices(
+    workerId: string,
+    limit: number = 10,
+    leaseSeconds: number = 300,
+  ): Promise<CorrectionNoticeOutboxEntry[]> {
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+
+      const selectSql = `
+        SELECT *
+        FROM schedule_correction_outbox
+        WHERE (
+          status = 'pending'
+          OR (status = 'processing' AND lease_expires_at < NOW())
+        )
+        AND attempts < max_attempts
+        ORDER BY created_at ASC
+        LIMIT $1
+        FOR UPDATE SKIP LOCKED;
+      `;
+
+      const res = await client.query(selectSql, [limit]);
+      if (res.rowCount === 0) {
+        await client.query('COMMIT');
+        return [];
+      }
+
+      const ids = res.rows.map((r: { id: string | number }) => r.id);
+      await client.query(
+        `
+        UPDATE schedule_correction_outbox
+        SET status = 'processing',
+            locked_by = $1,
+            locked_at = NOW(),
+            lease_expires_at = NOW() + ($2 || ' seconds')::INTERVAL,
+            attempts = attempts + 1,
+            updated_at = NOW()
+        WHERE id = ANY($3::bigint[]);
+        `,
+        [workerId, leaseSeconds, ids],
+      );
+
+      await client.query('COMMIT');
+      return res.rows.map((row: Record<string, unknown>) => this.mapCorrectionNotice(row));
+    } catch (err) {
+      await client.query('ROLLBACK');
+      const isRelationNotFound =
+        typeof err === 'object' &&
+        err !== null &&
+        (('code' in err && (err as { code: string }).code === '42P01') ||
+          ('message' in err &&
+            String((err as { message: string }).message).includes(
+              'relation "schedule_correction_outbox" does not exist',
+            )));
+      if (isRelationNotFound) {
+        return [];
+      }
+      throw err;
+    } finally {
+      client.release();
+    }
+  }
+
+  /**
+   * Marks a correction notice as successfully sent in Discord.
+   */
+  async markCorrectionNoticeSent(id: string, discordMessageId: string): Promise<void> {
+    try {
+      await this.pool.query(
+        `
+        UPDATE schedule_correction_outbox
+        SET status = 'sent',
+            discord_message_id = $2,
+            locked_by = NULL,
+            locked_at = NULL,
+            lease_expires_at = NULL,
+            updated_at = NOW()
+        WHERE id = $1;
+        `,
+        [id, discordMessageId],
+      );
+    } catch (err) {
+      const isRelationNotFound =
+        typeof err === 'object' &&
+        err !== null &&
+        (('code' in err && (err as { code: string }).code === '42P01') ||
+          ('message' in err &&
+            String((err as { message: string }).message).includes(
+              'relation "schedule_correction_outbox" does not exist',
+            )));
+      if (!isRelationNotFound) {
+        throw err;
+      }
+    }
+  }
+
+  /**
+   * Marks a correction notice attempt as failed. If terminal or max attempts reached, status becomes 'failed'.
+   */
+  async markCorrectionNoticeFailed(
+    id: string,
+    errorMessage: string,
+    isTerminal = false,
+  ): Promise<void> {
+    try {
+      await this.pool.query(
+        `
+        UPDATE schedule_correction_outbox
+        SET status = CASE WHEN $2 = TRUE OR attempts >= max_attempts THEN 'failed' ELSE 'pending' END,
+            error_message = $3,
+            locked_by = NULL,
+            locked_at = NULL,
+            lease_expires_at = NULL,
+            updated_at = NOW()
+        WHERE id = $1;
+        `,
+        [id, isTerminal, errorMessage],
+      );
+    } catch (err) {
+      const isRelationNotFound =
+        typeof err === 'object' &&
+        err !== null &&
+        (('code' in err && (err as { code: string }).code === '42P01') ||
+          ('message' in err &&
+            String((err as { message: string }).message).includes(
+              'relation "schedule_correction_outbox" does not exist',
+            )));
+      if (!isRelationNotFound) {
+        throw err;
+      }
+    }
+  }
+
+  /**
+   * Retrieves an outbox notice entry by ID.
+   */
+  async getCorrectionNoticeById(id: string): Promise<CorrectionNoticeOutboxEntry | null> {
+    try {
+      const res = await this.pool.query(
+        `
+        SELECT *
+        FROM schedule_correction_outbox
+        WHERE id = $1;
+        `,
+        [id],
+      );
+      if (res.rowCount === 0 || !res.rows[0]) return null;
+      return this.mapCorrectionNotice(res.rows[0]);
+    } catch (err) {
+      const isRelationNotFound =
+        typeof err === 'object' &&
+        err !== null &&
+        (('code' in err && (err as { code: string }).code === '42P01') ||
+          ('message' in err &&
+            String((err as { message: string }).message).includes(
+              'relation "schedule_correction_outbox" does not exist',
+            )));
+      if (isRelationNotFound) return null;
+      throw err;
+    }
+  }
+
+  private mapCorrectionNotice(row: Record<string, unknown>): CorrectionNoticeOutboxEntry {
+    return {
+      id: String(row.id),
+      guild_id: String(row.guild_id),
+      event_id: String(row.event_id),
+      occurrence_id: String(row.occurrence_id),
+      action: row.action as 'rescheduled' | 'cancelled',
+      target_channel_id: String(row.target_channel_id),
+      target_role_id: row.target_role_id ? String(row.target_role_id) : null,
+      notice_title: String(row.notice_title),
+      notice_content: String(row.notice_content),
+      embed_data:
+        typeof row.embed_data === 'string'
+          ? (JSON.parse(row.embed_data) as Record<string, unknown>)
+          : (row.embed_data as Record<string, unknown>),
+      status: row.status as 'pending' | 'processing' | 'sent' | 'failed',
+      attempts: Number(row.attempts ?? 0),
+      max_attempts: Number(row.max_attempts ?? 5),
+      discord_message_id: row.discord_message_id ? String(row.discord_message_id) : null,
+      error_message: row.error_message ? String(row.error_message) : null,
+      locked_at: row.locked_at ? new Date(row.locked_at as string | Date) : null,
+      locked_by: row.locked_by ? String(row.locked_by) : null,
+      lease_expires_at: row.lease_expires_at
+        ? new Date(row.lease_expires_at as string | Date)
+        : null,
       created_at: new Date(row.created_at as string | Date),
       updated_at: new Date(row.updated_at as string | Date),
     };

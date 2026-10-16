@@ -73,13 +73,17 @@ export class CalendarPolicyService {
       };
     }
 
-    // 2. Feedback markers
-    if (summaryUpper.includes('FEEDBACK')) {
+    // 2. Feedback and informational markers (no automatic announcements by default)
+    if (
+      summaryUpper.includes('FEEDBACK') ||
+      summaryUpper.includes('SURVEY') ||
+      summaryUpper.includes('COURSE EVALUATION')
+    ) {
       eventType = 'other';
       leadTimeMinutes = [];
       isStudyMarker = true;
-      if (summaryUpper.includes('OPENS')) isOpeningMarker = true;
-      if (summaryUpper.includes('CLOSES')) isClosingDeadline = true;
+      isOpeningMarker = false; // Suppress automatic announcement for feedback openings
+      isClosingDeadline = false;
       return {
         parsed: event,
         subjectCode,
@@ -115,21 +119,25 @@ export class CalendarPolicyService {
       };
     }
 
-    // 4. Closing deadlines ("closes", "is due")
-    if (summaryUpper.includes('CLOSES') || summaryUpper.includes('IS DUE') || summaryUpper.includes('DEADLINE')) {
+    // 4. Closing deadlines ("closes", "is due", "deadline") - 12h and 2h before closing
+    if (
+      summaryUpper.includes('CLOSES') ||
+      summaryUpper.includes('IS DUE') ||
+      summaryUpper.includes('DEADLINE')
+    ) {
       isClosingDeadline = true;
       if (summaryUpper.includes('TEST') || summaryUpper.includes('EXAM')) {
         eventType = 'exam';
-        leadTimeMinutes = [1440, 120]; // 24h and 2h before closing
+        leadTimeMinutes = [1440, 60]; // 24h and 1h for exams
       } else if (summaryUpper.includes('QUIZ')) {
         eventType = 'quiz';
-        leadTimeMinutes = [1440, 120]; // 24h and 2h before closing
+        leadTimeMinutes = [720, 120]; // 12h and 2h before closing
       } else if (summaryUpper.includes('ASSIGNMENT') || summaryUpper.includes('ACTIVITY')) {
         eventType = 'assignment_deadline';
-        leadTimeMinutes = [1440, 120]; // 24h and 2h before closing
+        leadTimeMinutes = [720, 120]; // 12h and 2h before closing
       } else {
         eventType = 'assignment_deadline';
-        leadTimeMinutes = [1440, 120];
+        leadTimeMinutes = [720, 120]; // 12h and 2h before closing
       }
       return {
         parsed: event,
@@ -142,10 +150,10 @@ export class CalendarPolicyService {
       };
     }
 
-    // 5. Practical Sessions
+    // 5. Practical Sessions - 24h and 1h before start
     if (summaryUpper.includes('PRACTICAL') || summaryUpper.includes('LAB')) {
       eventType = 'practical';
-      leadTimeMinutes = [1440, 30]; // 24h and 30m before session
+      leadTimeMinutes = [1440, 60]; // 24h and 1h before session
       return {
         parsed: event,
         subjectCode,
@@ -157,14 +165,15 @@ export class CalendarPolicyService {
       };
     }
 
-    // 6. Doubt Clearing / Live Discussion Sessions
+    // 6. Doubt Clearing / Live Discussion / Tutorial Sessions - 24h and 60m before start
     if (
       summaryUpper.includes('DOUBT CLEARING') ||
       summaryUpper.includes('DOUBT') ||
+      summaryUpper.includes('TUTORIAL') ||
       summaryUpper.includes('OPEN DISCUSSION')
     ) {
       eventType = 'tutorial';
-      leadTimeMinutes = [60]; // 1 hour before session
+      leadTimeMinutes = [1440, 60]; // 24h and 60m before session
       return {
         parsed: event,
         subjectCode,
@@ -176,10 +185,10 @@ export class CalendarPolicyService {
       };
     }
 
-    // 7. General Lectures or Classes
+    // 7. General Lectures or Classes - 24h and 1h before start
     if (summaryUpper.includes('LECTURE') || summaryUpper.includes('CLASS')) {
       eventType = 'lecture';
-      leadTimeMinutes = [1440, 30]; // 24h and 30m
+      leadTimeMinutes = [1440, 60]; // 24h and 1h before session
       return {
         parsed: event,
         subjectCode,
@@ -191,7 +200,7 @@ export class CalendarPolicyService {
       };
     }
 
-    // Fallback default
+    // Fallback default - 24h and 1h before session
     return {
       parsed: event,
       subjectCode,
@@ -201,5 +210,29 @@ export class CalendarPolicyService {
       isClosingDeadline: false,
       isStudyMarker: false,
     };
+  }
+
+  /**
+   * Returns approved notification lead time policy by EventType.
+   */
+  public getDefaultLeadTimes(eventType: EventType): number[] {
+    return getPolicyLeadTimes(eventType);
+  }
+}
+
+export function getPolicyLeadTimes(eventType: EventType): number[] {
+  switch (eventType) {
+    case 'lecture':
+    case 'practical':
+    case 'tutorial':
+    case 'exam':
+    case 'project_presentation':
+      return [1440, 60];
+    case 'assignment_deadline':
+    case 'quiz':
+      return [720, 120];
+    case 'other':
+    default:
+      return [];
   }
 }

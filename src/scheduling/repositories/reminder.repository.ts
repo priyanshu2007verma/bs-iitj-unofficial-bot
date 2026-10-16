@@ -1,4 +1,5 @@
 import { Pool, PoolClient } from 'pg';
+import { logger } from '../../shared/logger.js';
 import { ReminderJobWithDetails } from '../types.js';
 
 export class ReminderRepository {
@@ -246,17 +247,183 @@ export class ReminderRepository {
   /**
    * Cancels pending reminder jobs for an occurrence or event (e.g. when cancelled by staff).
    */
-  async cancelPendingJobsForOccurrence(occurrenceId: string, client?: PoolClient): Promise<number> {
+  async cancelPendingJobsForOccurrence(
+    occurrenceId: string,
+    client?: PoolClient,
+    reason: string = 'Event occurrence cancelled',
+  ): Promise<number> {
     const executor = client || this.pool;
     const res = await executor.query(
       `
       UPDATE reminder_jobs
-      SET status = 'cancelled', channel_delivery_status = 'cancelled', error_message = 'Event occurrence cancelled', updated_at = NOW()
+      SET status = 'cancelled', channel_delivery_status = 'cancelled', error_message = $2, updated_at = NOW()
       WHERE occurrence_id = $1 AND status IN ('pending', 'processing');
       `,
-      [occurrenceId],
+      [occurrenceId, reason],
     );
     return res.rowCount ?? 0;
+  }
+
+  /**
+   * Atomically reconciles reminder jobs for a rescheduled occurrence:
+   * 1. Cancels eligible pending/processing reminder jobs that are obsolete or whose scheduled time has passed.
+   * 2. For each approved lead time, recalculates scheduled_for = newStartTime - leadTime.
+   * 3. Upserts pending reminder jobs if scheduled_for > NOW().
+   * 4. Strictly preserves already delivered ('completed') reminder jobs and prevents duplicate DMs.
+   */
+  async reconcileRemindersForRescheduledOccurrence(
+    params: {
+      guild_id: string;
+      event_id: string;
+      occurrence_id: string;
+      start_time: Date;
+      lead_time_minutes: number[];
+    },
+    client?: PoolClient,
+    reason?: string,
+  ): Promise<{ cancelledCount: number; createdOrUpdatedCount: number }> {
+    const executor = client || this.pool;
+    let cancelledCount = 0;
+    let createdOrUpdatedCount = 0;
+
+    // 1. Cancel pending/processing jobs whose lead time is no longer in lead_time_minutes
+    const obsoleteRes = await executor.query(
+      `
+      UPDATE reminder_jobs
+      SET status = 'cancelled',
+          channel_delivery_status = 'cancelled',
+          error_message = $2,
+          updated_at = NOW()
+      WHERE occurrence_id = $1
+        AND status IN ('pending', 'processing')
+        AND NOT (lead_time_minutes = ANY($3::int[]));
+      `,
+      [
+        params.occurrence_id,
+        reason || 'Occurrence rescheduled (lead time superseded)',
+        params.lead_time_minutes,
+      ],
+    );
+    cancelledCount += obsoleteRes.rowCount ?? 0;
+
+    // 2. For each lead time in the approved policy:
+    for (const leadTime of params.lead_time_minutes) {
+      const scheduledFor = new Date(params.start_time.getTime() - leadTime * 60 * 1000);
+      const isFuture = scheduledFor.getTime() > Date.now();
+
+      if (!isFuture) {
+        // If the new scheduled time would be in the past, cancel any active pending job for this lead time
+        const pastRes = await executor.query(
+          `
+          UPDATE reminder_jobs
+          SET status = 'cancelled',
+              channel_delivery_status = 'cancelled',
+              error_message = 'Rescheduled reminder scheduled_for is in the past (missed policy)',
+              updated_at = NOW()
+          WHERE occurrence_id = $1
+            AND lead_time_minutes = $2
+            AND status IN ('pending', 'processing');
+          `,
+          [params.occurrence_id, leadTime],
+        );
+        cancelledCount += pastRes.rowCount ?? 0;
+        continue;
+      }
+
+      // Check if a job already exists for (occurrence_id, lead_time_minutes) with row lock
+      const existingRes = await executor.query(
+        `
+        SELECT id, status, channel_delivery_status
+        FROM reminder_jobs
+        WHERE occurrence_id = $1 AND lead_time_minutes = $2
+        ${client ? 'FOR UPDATE' : ''};
+        `,
+        [params.occurrence_id, leadTime],
+      );
+
+      const existingJob = existingRes.rows[0];
+
+      if (!existingJob) {
+        // Insert brand new pending reminder job
+        const insertRes = await executor.query(
+          `
+          INSERT INTO reminder_jobs (
+            guild_id,
+            event_id,
+            occurrence_id,
+            lead_time_minutes,
+            scheduled_for,
+            status,
+            channel_delivery_status
+          ) VALUES ($1, $2, $3, $4, $5, 'pending', 'pending')
+          ON CONFLICT (occurrence_id, lead_time_minutes) DO NOTHING
+          RETURNING id;
+          `,
+          [
+            params.guild_id,
+            params.event_id,
+            params.occurrence_id,
+            leadTime,
+            scheduledFor,
+          ],
+        );
+        if ((insertRes.rowCount ?? 0) > 0) {
+          createdOrUpdatedCount++;
+        }
+      } else {
+        // Check if ANY component of this reminder has already been delivered:
+        // 1. Is overall status 'completed'?
+        // 2. Was channel announcement already confirmed delivered?
+        // 3. Were member DMs already confirmed delivered?
+        const isCompleted = existingJob.status === 'completed';
+        const isChannelDelivered = ['sent', 'delivered'].includes(existingJob.channel_delivery_status);
+
+        let hasDeliveredDms = false;
+        try {
+          const dmCheckRes = await executor.query(
+            `SELECT 1 FROM reminder_dm_deliveries WHERE job_id = $1 AND status IN ('delivered', 'sent') LIMIT 1;`,
+            [existingJob.id],
+          );
+          hasDeliveredDms = (dmCheckRes.rowCount ?? 0) > 0;
+        } catch {
+          // Non-fatal if table not created yet in pre-migration/test env
+        }
+
+        if (isCompleted || isChannelDelivered || hasDeliveredDms) {
+          // NEVER touch, reset, or resend an already delivered or partially delivered reminder job!
+          logger.info('Skipping reminder reconciliation for already delivered job', {
+            jobId: existingJob.id,
+            occurrenceId: params.occurrence_id,
+            leadTime,
+            status: existingJob.status,
+            channelDeliveryStatus: existingJob.channel_delivery_status,
+            hasDeliveredDms,
+          });
+          continue;
+        }
+
+        // Job exists and was NEVER delivered (e.g. cancelled before execution or pending in future):
+        // safely reactivate and update scheduled_for to the revised time
+        const updateRes = await executor.query(
+          `
+          UPDATE reminder_jobs
+          SET scheduled_for = $1,
+              status = 'pending',
+              channel_delivery_status = 'pending',
+              attempts = 0,
+              error_message = NULL,
+              updated_at = NOW()
+          WHERE id = $2;
+          `,
+          [scheduledFor, existingJob.id],
+        );
+        if ((updateRes.rowCount ?? 0) > 0) {
+          createdOrUpdatedCount++;
+        }
+      }
+    }
+
+    return { cancelledCount, createdOrUpdatedCount };
   }
 
   async cancelPendingJobsForEvent(eventId: string, client?: PoolClient): Promise<number> {

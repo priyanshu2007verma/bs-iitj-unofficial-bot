@@ -75,9 +75,61 @@ export interface AcademicEvent {
   lead_time_minutes: number[];
   target_role_id?: string | null;
   is_active: boolean;
+  is_manually_edited?: boolean;
+  manually_edited_at?: Date | null;
+  manually_edited_by?: string | null;
+  source_type?: string;
+  source_uid?: string;
+  source_metadata?: Record<string, unknown> | null;
   created_by: string;
   created_at: Date;
   updated_at: Date;
+}
+
+export interface UpdateEventInput {
+  title?: string;
+  description?: string | null;
+  event_type?: EventType;
+  start_time?: Date;
+  end_time?: Date;
+  location?: string | null;
+  venue?: string | null;
+  meet_url?: string | null;
+  lead_time_minutes?: number[];
+  target_role_id?: string | null;
+  is_active?: boolean;
+  is_manually_edited?: boolean;
+  manually_edited_at?: Date | null;
+  manually_edited_by?: string | null;
+}
+
+export interface UpdateOccurrenceInput {
+  occurrence_date?: string;
+  start_time?: Date;
+  end_time?: Date;
+  title?: string | null;
+  description?: string | null;
+  location?: string | null;
+  venue?: string | null;
+  meet_url?: string | null;
+  status?: OccurrenceStatus;
+  cancellation_reason?: string | null;
+  rescheduled_from_id?: string | null;
+}
+
+export interface AcademicAuditLogInput {
+  guild_id: string;
+  entity_type: 'academic_event' | 'event_occurrence' | 'announcement';
+  entity_id: string;
+  action: 'create' | 'edit' | 'reschedule' | 'cancel';
+  actor_id: string;
+  changes: Record<string, { old: unknown; new: unknown }>;
+  reason?: string | null;
+}
+
+export interface AcademicAuditLog extends AcademicAuditLogInput {
+  id: string;
+  created_at: Date;
 }
 
 export interface EventOccurrence {
@@ -209,4 +261,72 @@ export interface RetentionCleanupResult {
   status: 'success' | 'partial_failure' | 'failed';
   durationMs: number;
   error?: string;
+}
+
+export interface RescheduleOccurrenceInput {
+  guildId: string;
+  occurrenceId: string;
+  newStartTime: Date;
+  newEndTime?: Date;
+  actorId: string;
+  reason?: string | null;
+  publishCorrectionNotice?: boolean;
+}
+
+export interface RescheduleOccurrenceResult {
+  occurrence: EventOccurrence;
+  event: AcademicEvent;
+  cancelledPendingRemindersCount: number;
+  newRemindersCreatedCount: number;
+  originalAnnouncementEdited: boolean;
+  originalAnnouncementEditError?: string | null;
+  correctionNoticeSent: boolean;
+  correctionNoticeMessageId?: string | null;
+}
+
+export interface EditScheduleInput {
+  guildId: string;
+  eventId: string;
+  occurrenceId?: string;
+  title?: string;
+  description?: string | null;
+  location?: string | null;
+  meetUrl?: string | null;
+  actorId: string;
+  reason?: string | null;
+  publishCorrectionNotice?: boolean;
+}
+
+export interface EditScheduleResult {
+  event: AcademicEvent;
+  occurrence?: EventOccurrence;
+  auditLogged: boolean;
+  correctionNoticeSent: boolean;
+  correctionNoticeMessageId?: string | null;
+}
+
+export interface EnqueueCorrectionNoticeInput {
+  guild_id: string;
+  event_id: string;
+  occurrence_id: string;
+  action: 'rescheduled' | 'cancelled';
+  target_channel_id: string;
+  target_role_id?: string | null;
+  notice_title: string;
+  notice_content: string;
+  embed_data: Record<string, unknown>;
+}
+
+export interface CorrectionNoticeOutboxEntry extends EnqueueCorrectionNoticeInput {
+  id: string;
+  status: 'pending' | 'processing' | 'sent' | 'failed';
+  attempts: number;
+  max_attempts: number;
+  discord_message_id: string | null;
+  error_message: string | null;
+  locked_at: Date | null;
+  locked_by: string | null;
+  lease_expires_at: Date | null;
+  created_at: Date;
+  updated_at: Date;
 }

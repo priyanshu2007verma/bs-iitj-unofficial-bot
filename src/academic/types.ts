@@ -235,6 +235,7 @@ export interface Subject {
   code: string;
   name: string;
   description: string | null;
+  defaultRoleId?: string | null;
   isActive: boolean;
   createdAt: Date;
   updatedAt: Date;

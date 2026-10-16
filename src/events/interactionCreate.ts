@@ -57,7 +57,7 @@ export async function sendSafeInteractionError(
     return;
   }
 
-  if (!interaction.isRepliable()) {
+  if (typeof interaction.isRepliable !== 'function' || !interaction.isRepliable()) {
     return;
   }
 

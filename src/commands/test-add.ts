@@ -157,8 +157,10 @@ export const handleTestAdd: CommandHandler = async (
     is_recurring: false,
     start_time: startTime,
     end_time: endTime,
-    location,
-    lead_time_minutes: [1440, 60], // 24h and 1h prior
+    lead_time_minutes:
+      eventType === 'quiz' || eventType === 'assignment_deadline'
+        ? [720, 120] // 12h and 2h prior for deadlines and quizzes
+        : [1440, 60], // 24h and 1h prior for exams and presentations
     target_role_id: targetRole?.id ?? null,
     created_by: interaction.user.id,
   });

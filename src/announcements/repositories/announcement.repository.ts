@@ -29,6 +29,7 @@ interface RawAnnouncementRow {
   locked_by?: string | null;
   locked_at?: Date | string | null;
   lease_expires_at?: Date | string | null;
+  scheduled_for?: Date | string | null;
   created_at: Date | string;
   updated_at: Date | string;
 }
@@ -67,6 +68,7 @@ function mapAnnouncementRow(row: RawAnnouncementRow): Announcement {
     lockedBy: row.locked_by ?? null,
     lockedAt: row.locked_at ? new Date(row.locked_at) : null,
     leaseExpiresAt: row.lease_expires_at ? new Date(row.lease_expires_at) : null,
+    scheduledFor: row.scheduled_for ? new Date(row.scheduled_for) : null,
     createdAt: new Date(row.created_at),
     updatedAt: new Date(row.updated_at),
   };
@@ -100,33 +102,91 @@ export class AnnouncementRepository {
    */
   async createDraft(input: CreateAnnouncementInput, client?: pg.PoolClient): Promise<Announcement> {
     const executor = client || this.pool;
-    const query = `
-      INSERT INTO announcements (
-        guild_id,
-        creator_id,
-        title,
-        content,
-        target_channel_id,
-        target_role_id,
-        dm_broadcast,
-        status,
-        channel_status
-      ) VALUES ($1, $2, $3, $4, $5, $6, $7, 'draft', 'pending')
-      RETURNING *;
-    `;
-    const res = await executor.query<RawAnnouncementRow>(query, [
-      input.guildId,
-      input.creatorId,
-      input.title,
-      input.content,
-      input.targetChannelId,
-      input.targetRoleId ?? null,
-      input.dmBroadcast ?? false,
-    ]);
-    if (!res.rows[0]) {
-      throw new Error('Failed to create announcement draft');
+    const hasSavepoint = Boolean(client);
+
+    if (hasSavepoint && client) {
+      await client.query('SAVEPOINT create_announcement_draft_savepoint');
     }
-    return mapAnnouncementRow(res.rows[0]);
+
+    try {
+      const query = `
+        INSERT INTO announcements (
+          guild_id,
+          creator_id,
+          title,
+          content,
+          target_channel_id,
+          target_role_id,
+          dm_broadcast,
+          status,
+          channel_status,
+          scheduled_for
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, 'draft', 'pending', $8)
+        RETURNING *;
+      `;
+      const res = await executor.query<RawAnnouncementRow>(query, [
+        input.guildId,
+        input.creatorId,
+        input.title,
+        input.content,
+        input.targetChannelId,
+        input.targetRoleId ?? null,
+        input.dmBroadcast ?? false,
+        input.scheduledFor ?? null,
+      ]);
+      if (hasSavepoint && client) {
+        await client.query('RELEASE SAVEPOINT create_announcement_draft_savepoint');
+      }
+      if (!res.rows[0]) {
+        throw new Error('Failed to create announcement draft');
+      }
+      return mapAnnouncementRow(res.rows[0]);
+    } catch (err) {
+      const isColumnNotFound =
+        typeof err === 'object' &&
+        err !== null &&
+        (('code' in err && (err as { code: string }).code === '42703') ||
+          ('message' in err &&
+            String((err as { message: string }).message).includes('scheduled_for')));
+
+      if (isColumnNotFound) {
+        if (hasSavepoint && client) {
+          await client.query('ROLLBACK TO SAVEPOINT create_announcement_draft_savepoint');
+        }
+        const fallbackQuery = `
+          INSERT INTO announcements (
+            guild_id,
+            creator_id,
+            title,
+            content,
+            target_channel_id,
+            target_role_id,
+            dm_broadcast,
+            status,
+            channel_status
+          ) VALUES ($1, $2, $3, $4, $5, $6, $7, 'draft', 'pending')
+          RETURNING *;
+        `;
+        const res = await executor.query<RawAnnouncementRow>(fallbackQuery, [
+          input.guildId,
+          input.creatorId,
+          input.title,
+          input.content,
+          input.targetChannelId,
+          input.targetRoleId ?? null,
+          input.dmBroadcast ?? false,
+        ]);
+        if (!res.rows[0]) {
+          throw new Error('Failed to create announcement draft');
+        }
+        return mapAnnouncementRow(res.rows[0]);
+      }
+
+      if (hasSavepoint && client) {
+        await client.query('ROLLBACK TO SAVEPOINT create_announcement_draft_savepoint');
+      }
+      throw err;
+    }
   }
 
   /**
@@ -781,16 +841,43 @@ export class AnnouncementRepository {
     try {
       await client.query('BEGIN');
 
-      const selectSql = `
-        SELECT *
-        FROM announcements
-        WHERE status = 'queued'
-        ORDER BY created_at ASC
-        LIMIT $1
-        FOR UPDATE SKIP LOCKED;
-      `;
+      let res: pg.QueryResult<RawAnnouncementRow>;
+      try {
+        const selectSql = `
+          SELECT *
+          FROM announcements
+          WHERE status = 'queued'
+            AND (scheduled_for IS NULL OR scheduled_for <= NOW())
+          ORDER BY COALESCE(scheduled_for, created_at) ASC, created_at ASC
+          LIMIT $1
+          FOR UPDATE SKIP LOCKED;
+        `;
+        res = await client.query<RawAnnouncementRow>(selectSql, [limit]);
+      } catch (err) {
+        const isColumnNotFound =
+          typeof err === 'object' &&
+          err !== null &&
+          (('code' in err && (err as { code: string }).code === '42703') ||
+            ('message' in err &&
+              String((err as { message: string }).message).includes('scheduled_for')));
 
-      const res = await client.query<RawAnnouncementRow>(selectSql, [limit]);
+        if (isColumnNotFound) {
+          await client.query('ROLLBACK');
+          await client.query('BEGIN');
+          const fallbackSql = `
+            SELECT *
+            FROM announcements
+            WHERE status = 'queued'
+            ORDER BY created_at ASC
+            LIMIT $1
+            FOR UPDATE SKIP LOCKED;
+          `;
+          res = await client.query<RawAnnouncementRow>(fallbackSql, [limit]);
+        } else {
+          throw err;
+        }
+      }
+
       if (res.rowCount === 0) {
         await client.query('COMMIT');
         return [];

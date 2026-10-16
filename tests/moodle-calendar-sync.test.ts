@@ -210,12 +210,12 @@ describe('CHANCELLOR SHIBA — Moodle Calendar Automation Test Suite', () => {
       });
 
       expect(classified.eventType).toBe('practical');
-      expect(classified.leadTimeMinutes).toEqual([1440, 30]);
+      expect(classified.leadTimeMinutes).toEqual([1440, 60]);
       expect(classified.isOpeningMarker).toBe(false);
       expect(classified.isClosingDeadline).toBe(false);
     });
 
-    it('classifies doubt clearing sessions, assigns 1h lead time', () => {
+    it('classifies doubt clearing sessions, assigns 24h & 60m lead times', () => {
       const classified = policy.classifyEvent({
         uid: '124@futurense.com',
         summary: 'LANA Doubt Clearing Session',
@@ -232,10 +232,10 @@ describe('CHANCELLOR SHIBA — Moodle Calendar Automation Test Suite', () => {
       });
 
       expect(classified.eventType).toBe('tutorial');
-      expect(classified.leadTimeMinutes).toEqual([60]);
+      expect(classified.leadTimeMinutes).toEqual([1440, 60]);
     });
 
-    it('classifies closing deadlines (is closing / due), assigns 24h & 2h lead times', () => {
+    it('classifies closing deadlines (is closing / due), assigns 12h & 2h lead times', () => {
       const classified = policy.classifyEvent({
         uid: '125@futurense.com',
         summary: 'Assignment 1 is due',
@@ -252,7 +252,7 @@ describe('CHANCELLOR SHIBA — Moodle Calendar Automation Test Suite', () => {
       });
 
       expect(classified.eventType).toBe('assignment_deadline');
-      expect(classified.leadTimeMinutes).toEqual([1440, 120]);
+      expect(classified.leadTimeMinutes).toEqual([720, 120]);
       expect(classified.isClosingDeadline).toBe(true);
       expect(classified.isOpeningMarker).toBe(false);
     });
@@ -380,7 +380,7 @@ describe('CHANCELLOR SHIBA — Moodle Calendar Automation Test Suite', () => {
           end_time: new Date('2026-10-02T18:29:00.000Z'),
           location: null,
           meet_url: null,
-          lead_time_minutes: [1440, 120],
+          lead_time_minutes: [720, 120],
           target_role_id: null,
           is_active: true,
           source_type: 'moodle',

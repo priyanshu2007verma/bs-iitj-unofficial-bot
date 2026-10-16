@@ -105,6 +105,19 @@ describe('Academic Slash Command Handlers', () => {
   describe('/resources command', () => {
     it('defers reply promptly and delivers paginated resources via editReply', async () => {
       const interaction = createMockInteraction({ subject: 'BDA', page: 1 });
+      vi.spyOn(AcademicService.prototype, 'listSubjects').mockResolvedValueOnce([
+        {
+          id: 'sub-1',
+          guildId: sampleGuildId,
+          code: 'BDA',
+          name: 'Big Data Analytics',
+          semester: 1,
+          isActive: true,
+          defaultRoleId: null,
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        },
+      ]);
       vi.spyOn(AcademicService.prototype, 'searchResources').mockResolvedValueOnce({
         items: [
           {

@@ -404,7 +404,18 @@ describe('Interaction Lifecycle and Timeout Prevention', () => {
         pageSize: 5,
         totalPages: 1,
       });
-      vi.spyOn(AcademicService.prototype, 'listSubjects').mockResolvedValueOnce([]);
+      vi.spyOn(AcademicService.prototype, 'getSubjectByCodeOrId').mockResolvedValueOnce({
+        id: 'sub-1',
+        guildId: '123456789012345678',
+        code: 'BDA',
+        name: 'Big Data Analytics',
+        semester: 1,
+        isActive: true,
+        defaultRoleId: null,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      });
+      vi.spyOn(AcademicService.prototype, 'getSubjectCategoryResourceCounts').mockResolvedValueOnce({});
 
       // Shared button from permanent panel has userId = '_'
       const panelButtonInteraction = {
@@ -412,6 +423,7 @@ describe('Interaction Lifecycle and Timeout Prevention', () => {
         isStringSelectMenu: () => false,
         isModalSubmit: () => false,
         isChatInputCommand: () => false,
+        isRepliable: () => true,
         guildId: '123456789012345678',
         user: { id: 'student_user_456' },
         customId: 'rhub:panel_sub:BDA:_:1:_',

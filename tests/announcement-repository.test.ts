@@ -59,6 +59,7 @@ describe('AnnouncementRepository (Parameterized SQL & State Transitions)', () =>
       'channel-announcements',
       'role-students',
       true,
+      null,
     ]);
   });
 

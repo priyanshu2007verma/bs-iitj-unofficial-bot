@@ -9,6 +9,7 @@ interface RawSubjectRow {
   code: string;
   name: string;
   description: string | null;
+  default_role_id?: string | null;
   is_active: boolean;
   created_at: Date;
   updated_at: Date;
@@ -22,6 +23,7 @@ function mapSubjectRow(row: RawSubjectRow): Subject {
     code: row.code,
     name: row.name,
     description: row.description,
+    defaultRoleId: row.default_role_id ? String(row.default_role_id) : null,
     isActive: row.is_active,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
@@ -127,5 +129,25 @@ export class SubjectRepository {
     `;
     const res = await this.pool.query<RawSubjectRow>(query, [guildId, semester, code]);
     return res.rows[0] ? mapSubjectRow(res.rows[0]) : null;
+  }
+
+  /**
+   * Updates the configured default Discord role ID for a subject.
+   */
+  async updateDefaultRoleId(
+    guildId: string,
+    subjectCodeOrId: string,
+    roleId: string | null,
+    client?: pg.PoolClient,
+  ): Promise<boolean> {
+    const executor = client || this.pool;
+    const query = `
+      UPDATE subjects
+      SET default_role_id = $1, updated_at = NOW()
+      WHERE guild_id = $2 AND (UPPER(code) = UPPER($3) OR id::text = $3)
+      RETURNING id;
+    `;
+    const res = await executor.query(query, [roleId, guildId, subjectCodeOrId]);
+    return (res.rowCount ?? 0) > 0;
   }
 }

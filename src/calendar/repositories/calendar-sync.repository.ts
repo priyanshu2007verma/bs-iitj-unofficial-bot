@@ -16,6 +16,9 @@ export interface ExistingMoodleEventRow {
   lead_time_minutes: number[];
   target_role_id: string | null;
   is_active: boolean;
+  is_manually_edited?: boolean;
+  manually_edited_at?: Date | null;
+  manually_edited_by?: string | null;
   source_type: string;
   source_uid: string;
   source_metadata: Record<string, unknown> | null;
@@ -303,6 +306,65 @@ export class CalendarSyncRepository {
     `;
     const res = await executor.query<{ id: string }>(query, [guildId, code]);
     return res.rows[0]?.id ?? null;
+  }
+
+  /**
+   * Resolves subject UUID and optional default_role_id by subject code within a guild.
+   * Tolerates pre-014 database schema gracefully.
+   */
+  async getSubjectDetailsByCode(
+    guildId: string,
+    code: string,
+    client?: PoolClient,
+  ): Promise<{ id: string; defaultRoleId: string | null } | null> {
+    const executor = client || this.pool;
+    const query = `
+      SELECT *
+      FROM subjects
+      WHERE guild_id = $1 AND UPPER(code) = UPPER($2)
+      LIMIT 1;
+    `;
+    const res = await executor.query<{ id: string; default_role_id?: string | null }>(query, [
+      guildId,
+      code,
+    ]);
+    if (!res.rows[0]) return null;
+    return {
+      id: res.rows[0].id,
+      defaultRoleId: res.rows[0].default_role_id ? String(res.rows[0].default_role_id) : null,
+    };
+  }
+
+  /**
+   * Finds an active closing event occurrence for a subject matching a normalized title.
+   */
+  async findClosingEventByNormalizedTitle(
+    guildId: string,
+    subjectCode: string,
+    normalizedTitle: string,
+    client?: PoolClient,
+  ): Promise<ExistingMoodleEventRow | null> {
+    const executor = client || this.pool;
+    const query = `
+      SELECT e.*
+      FROM academic_events e
+      JOIN subjects s ON s.id = e.subject_id AND s.guild_id = e.guild_id
+      WHERE e.guild_id = $1
+        AND UPPER(s.code) = UPPER($2)
+        AND e.is_active = TRUE
+        AND (
+          UPPER(e.title) LIKE '%' || UPPER($3) || '%'
+          AND (UPPER(e.title) LIKE '%CLOS%' OR UPPER(e.title) LIKE '%DUE%' OR UPPER(e.title) LIKE '%DEADLINE%')
+        )
+      ORDER BY e.start_time ASC
+      LIMIT 1;
+    `;
+    const res = await executor.query<ExistingMoodleEventRow>(query, [
+      guildId,
+      subjectCode,
+      normalizedTitle,
+    ]);
+    return res.rows[0] ?? null;
   }
 
   /**

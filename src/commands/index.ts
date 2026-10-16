@@ -10,6 +10,7 @@ import { resourcePanelSetupCommand, resourcePanelSetupDefinition } from './resou
 import { classAddCommand, classAddDefinition } from './class-add.js';
 import { testAddCommand, testAddDefinition } from './test-add.js';
 import { scheduleRemoveCommand, scheduleRemoveDefinition } from './schedule-remove.js';
+import { scheduleEditCommand, scheduleEditDefinition } from './schedule-edit.js';
 import { scheduleStatusCommand, scheduleStatusDefinition } from './schedule-status.js';
 import { classesCommand, classesDefinition } from './classes.js';
 import { testsCommand, testsDefinition } from './tests.js';
@@ -36,6 +37,7 @@ export * from './resource-panel-setup.js';
 export * from './class-add.js';
 export * from './test-add.js';
 export * from './schedule-remove.js';
+export * from './schedule-edit.js';
 export * from './schedule-status.js';
 export * from './classes.js';
 export * from './tests.js';
@@ -76,6 +78,7 @@ export const commands: Command[] = [
   classAddCommand,
   testAddCommand,
   scheduleRemoveCommand,
+  scheduleEditCommand,
   scheduleStatusCommand,
   classesCommand,
   testsCommand,
@@ -103,6 +106,7 @@ export const baseCommandDefinitions: CommandDefinition[] = [
   classAddDefinition,
   testAddDefinition,
   scheduleRemoveDefinition,
+  scheduleEditDefinition,
   scheduleStatusDefinition,
   classesDefinition,
   testsDefinition,

@@ -243,11 +243,32 @@ export class AnnouncementService {
       }
 
       const embed = this.buildAnnouncementEmbed(announcement, false);
+      const targetRoleId = announcement.targetRoleId?.trim();
+      const isValidTargetRole = Boolean(
+        targetRoleId &&
+          /^\d{17,20}$/.test(targetRoleId) &&
+          targetRoleId !== announcement.guildId,
+      );
+
+      const sendPayload: {
+        content?: string;
+        embeds: EmbedBuilder[];
+        allowedMentions: { roles: string[]; parse: [] };
+      } = {
+        embeds: [embed],
+        allowedMentions:
+          isValidTargetRole && targetRoleId
+            ? { roles: [targetRoleId], parse: [] }
+            : { roles: [], parse: [] },
+      };
+
+      if (isValidTargetRole && targetRoleId) {
+        sendPayload.content = `<@&${targetRoleId}>`;
+      }
+
       const message = await (
         channel as TextBasedChannel & { send: (opts: unknown) => Promise<{ id: string }> }
-      ).send({
-        embeds: [embed],
-      });
+      ).send(sendPayload);
 
       // Update channel status with message ID and ownerToken fence
       await this.announcementRepo.updateChannelPublication(announcement.id, {

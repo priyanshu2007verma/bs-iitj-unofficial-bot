@@ -192,16 +192,20 @@ export class NotificationService {
 
       const embed = this.buildNotificationEmbed(job, false);
       const roleId = job.target_role_id?.trim();
+      const isValidRoleId = Boolean(
+        roleId && /^\d{17,20}$/.test(roleId) && roleId !== job.guild_id,
+      );
       const sendPayload: {
         content?: string;
         embeds: EmbedBuilder[];
         allowedMentions: { roles: string[]; parse: [] };
       } = {
         embeds: [embed],
-        allowedMentions: roleId ? { roles: [roleId], parse: [] } : { roles: [], parse: [] },
+        allowedMentions:
+          isValidRoleId && roleId ? { roles: [roleId], parse: [] } : { roles: [], parse: [] },
       };
 
-      if (roleId) {
+      if (isValidRoleId && roleId) {
         sendPayload.content = `<@&${roleId}>`;
       }
 
@@ -253,7 +257,37 @@ export class NotificationService {
           : Array.isArray(members)
             ? members
             : [];
-      const nonBots = memberList.filter((m) => !m.user?.bot);
+
+      const targetRoleId = job.target_role_id?.trim();
+      const isValidTargetRole = Boolean(
+        targetRoleId && /^\d{17,20}$/.test(targetRoleId) && targetRoleId !== job.guild_id,
+      );
+
+      // Approved fail-closed policy for academic reminder DMs:
+      // If target_role_id is NULL or not a valid role ID, suppress DM delivery to prevent guild-wide broadcast.
+      if (
+        job.target_role_id === null ||
+        (job.target_role_id !== undefined && (!isValidTargetRole || !targetRoleId))
+      ) {
+        logger.info(
+          'Skipping DM delivery for reminder job with unmapped target_role_id (fail-closed policy)',
+          {
+            jobId: job.id,
+            guildId: job.guild_id,
+            title: job.event_title,
+          },
+        );
+        return;
+      }
+
+      const nonBots = memberList.filter((m) => {
+        if (m.user?.bot) return false;
+        // Role-based recipient filtering: only members holding target role receive DMs
+        if (targetRoleId && (!m.roles?.cache || !m.roles.cache.has(targetRoleId))) {
+          return false;
+        }
+        return true;
+      });
 
       // Fetch previously delivered member IDs for this job to avoid duplicates during retries/recovery
       const deliveredMemberIds = await this.reminderRepo.getDeliveredMemberIdsForJob(job.id);
@@ -328,34 +362,94 @@ export class NotificationService {
   }
 
   /**
-   * Constructs a formatted Discord Embed for reminders.
+   * Constructs a formatted Discord Embed for reminders with event-specific semantic templates.
    */
   buildNotificationEmbed(job: ReminderJobWithDetails, isDm: boolean): EmbedBuilder {
-    const isExamOrQuiz =
-      job.event_type === 'exam' ||
-      job.event_type === 'quiz' ||
-      job.event_type === 'assignment_deadline';
-    const color = isExamOrQuiz ? 0xff4d4f : 0x1890ff; // Red for tests/deadlines, Blue for classes
-
     const leadTimeStr =
       job.lead_time_minutes >= 60
         ? `${Math.round(job.lead_time_minutes / 60)} hour(s)`
         : `${job.lead_time_minutes} minute(s)`;
 
+    const formattedTime = formatIstDateTime(job.occurrence_start_time);
     const subjectBadge = job.subject_code ? `[${job.subject_code}] ` : '';
-    const title = `🔔 Reminder: ${subjectBadge}${job.event_title}`;
+    const subjectName = job.subject_name
+      ? job.subject_name
+      : job.subject_code
+        ? job.subject_code
+        : 'scheduled';
+
+    const titleLower = job.event_title.toLowerCase();
+    const isClosingMarker =
+      titleLower.includes('closes') ||
+      titleLower.includes('is due') ||
+      titleLower.includes('deadline');
+    const isOpeningMarker =
+      titleLower.includes(' opens') ||
+      titleLower.endsWith(' opens') ||
+      titleLower.includes('is now open');
+
+    let title: string;
+    let description: string;
+    let color: number;
+    let timeFieldName = '📅 Date & Time';
+
+    if (job.occurrence_status === 'cancelled') {
+      title = `❌ Cancelled: ${subjectBadge}${job.event_title}`;
+      description = `This session has been cancelled.`;
+      color = 0xed4245;
+      timeFieldName = '📅 Original Date & Time';
+    } else if (job.occurrence_status === 'rescheduled') {
+      title = `⚠️ Rescheduled: ${subjectBadge}${job.event_title}`;
+      description = `This session has been rescheduled. Updated schedule: **${formattedTime}** (in approximately **${leadTimeStr}**).`;
+      color = 0xfee75c;
+      timeFieldName = '📅 Updated Date & Time';
+    } else if (isOpeningMarker) {
+      title = `📢 Now Open: ${subjectBadge}${job.event_title}`;
+      const assetWord = job.event_type === 'quiz' ? 'quiz' : 'assignment';
+      description = `Your ${assetWord} is now open.`;
+      color = 0x57f287;
+      timeFieldName = '🟢 Opens At';
+    } else if (
+      job.event_type === 'assignment_deadline' ||
+      (job.event_type === 'quiz' && isClosingMarker)
+    ) {
+      title = `⏰ Deadline Reminder: ${subjectBadge}${job.event_title}`;
+      const assetWord = job.event_type === 'quiz' ? 'quiz' : 'assignment';
+      description = `Your ${assetWord} closes on **${formattedTime}** (in approximately **${leadTimeStr}**). Submit before the deadline.`;
+      color = 0xff4d4f;
+      timeFieldName = '⏰ Closes At / Deadline';
+    } else if (job.event_type === 'lecture' || job.event_type === 'practical') {
+      title = `🔔 Reminder: ${subjectBadge}${job.event_title}`;
+      const sessionLabel = job.event_type === 'practical' ? 'practical session' : 'class';
+      description = `Your ${subjectName} ${sessionLabel} is scheduled for **${formattedTime}** (begins in approximately **${leadTimeStr}**).`;
+      color = 0x1890ff;
+    } else if (job.event_type === 'tutorial') {
+      title = `🔔 Reminder: ${subjectBadge}${job.event_title}`;
+      description = `Your ${subjectName} tutorial session begins in approximately **${leadTimeStr}** (${formattedTime}).`;
+      color = 0x1890ff;
+    } else if (job.event_type === 'exam') {
+      title = `🔔 Reminder: ${subjectBadge}${job.event_title}`;
+      description = `Your ${subjectName} exam is scheduled for **${formattedTime}** (begins in approximately **${leadTimeStr}**).`;
+      color = 0xff4d4f;
+    } else if (job.event_type === 'quiz') {
+      title = `🔔 Reminder: ${subjectBadge}${job.event_title}`;
+      description = `Your ${subjectName} quiz session begins in approximately **${leadTimeStr}** (${formattedTime}).`;
+      color = 0xff4d4f;
+    } else {
+      // Neutral fallback for project_presentation, other, or unclassified
+      title = `🔔 Reminder: ${subjectBadge}${job.event_title}`;
+      description = `Your ${subjectName} session is scheduled for **${formattedTime}** (begins in approximately **${leadTimeStr}**).`;
+      color = 0x1890ff;
+    }
 
     const embed = new EmbedBuilder()
       .setTitle(title)
       .setColor(color)
-      .setDescription(
-        `This event is scheduled to start in approximately **${leadTimeStr}**.\n` +
-          (isDm ? '_You are receiving this DM based on your notification settings._\n' : ''),
-      )
+      .setDescription(description)
       .addFields(
         {
-          name: '📅 Date & Time',
-          value: formatIstDateTime(job.occurrence_start_time),
+          name: timeFieldName,
+          value: formattedTime,
           inline: false,
         },
         {
@@ -368,7 +462,7 @@ export class NotificationService {
     if (job.subject_name) {
       embed.addFields({
         name: '📚 Subject',
-        value: `${job.subject_name} (${job.subject_code})`,
+        value: `${job.subject_name} (${job.subject_code ?? 'N/A'})`,
         inline: true,
       });
     }

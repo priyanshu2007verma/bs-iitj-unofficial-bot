@@ -47,7 +47,7 @@ export const announcementCreateDefinition: CommandDefinition = new SlashCommandB
   .addRoleOption((opt) =>
     opt
       .setName('role')
-      .setDescription('Optional target role for DM broadcast filter')
+      .setDescription('Optional target role to mention in channel and filter DM broadcast')
       .setRequired(false),
   )
   .addBooleanOption((opt) =>
@@ -80,6 +80,24 @@ export const handleAnnouncementCreate: CommandHandler = async (
   const role = interaction.options.getRole('role');
   const dmBroadcast = interaction.options.getBoolean('dm_broadcast') ?? false;
 
+  // Validate target role if provided
+  if (role) {
+    if (role.id === interaction.guildId || role.name === '@everyone') {
+      await interaction.editReply({
+        content:
+          '❌ The `@everyone` role cannot be targeted directly. To prevent unintended mass mentions, select a specific role or leave the role option empty for a general announcement without a role ping.',
+      });
+      return;
+    }
+
+    if (!/^\d{17,20}$/.test(role.id)) {
+      await interaction.editReply({
+        content: '❌ Invalid target role ID provided.',
+      });
+      return;
+    }
+  }
+
   // Validate target channel
   const fetchedChannel = await interaction.client.channels.fetch(channel.id).catch(() => null);
   if (
@@ -110,6 +128,17 @@ export const handleAnnouncementCreate: CommandHandler = async (
     if (!perms.has(requiredPerms)) {
       await interaction.editReply({
         content: `❌ Missing permissions in <#${channel.id}>. The bot requires **View Channel**, **Send Messages**, and **Embed Links** in that channel.`,
+      });
+      return;
+    }
+
+    if (
+      role &&
+      (role as { mentionable?: boolean }).mentionable === false &&
+      !perms.has([PermissionFlagsBits.MentionEveryone])
+    ) {
+      await interaction.editReply({
+        content: `⚠️ The role <@&${role.id}> is not set as mentionable, and the bot lacks the **Mention Everyone** permission in <#${channel.id}>. Discord will not deliver the ping. Please make the role mentionable or grant the permission to the bot.`,
       });
       return;
     }

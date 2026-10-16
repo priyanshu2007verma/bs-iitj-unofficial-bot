@@ -11,11 +11,19 @@ import type {
   CalendarSyncOptions,
   CalendarSyncResult,
   EventSyncDetail,
+  ParsedCalendarEvent,
 } from '../types.js';
 import { UrlCalendarSourceAdapter, redactSensitiveUrl } from '../adapters/url-calendar-source.js';
 import type { EventType } from '../../scheduling/types.js';
 import { logger } from '../../shared/logger.js';
 import { formatIstDateTime } from '../../scheduling/timezone.js';
+
+export function normalizeEventTitle(summary: string): string {
+  return summary
+    .replace(/\b(opens|closes|is due|deadline)\b/gi, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
 
 export class MoodleCalendarSyncService {
   private readonly parser: IcsParserService;
@@ -230,6 +238,16 @@ export class MoodleCalendarSyncService {
 
     const guildConfig = await this.guildConfigRepo.getGuildConfig(guildId);
 
+    // Build correlation lookup for closing events in current snapshot
+    const closingEventsByNormalizedKey = new Map<string, ParsedCalendarEvent>();
+    for (const ev of parsedEvents) {
+      const cls = this.policy.classifyEvent(ev);
+      if (cls.isClosingDeadline && cls.subjectCode) {
+        const norm = normalizeEventTitle(ev.summary).toUpperCase();
+        closingEventsByNormalizedKey.set(`${cls.subjectCode}::${norm}`, ev);
+      }
+    }
+
     // 2. Process each valid parsed event
     for (const parsed of parsedEvents) {
       seenUidsInSnapshot.add(parsed.uid);
@@ -289,13 +307,15 @@ export class MoodleCalendarSyncService {
               endTime: parsed.dtend,
             });
           } else {
-            const subjectId = classified.subjectCode
-              ? await this.syncRepo.getSubjectIdByCode(guildId, classified.subjectCode)
-              : null;
-
             const client = await this.pool.connect();
             try {
               await client.query('BEGIN');
+
+              const subjectDetails = classified.subjectCode
+                ? await this.syncRepo.getSubjectDetailsByCode(guildId, classified.subjectCode, client)
+                : null;
+              const subjectId = subjectDetails?.id ?? null;
+              const targetRoleId = subjectDetails?.defaultRoleId ?? null;
 
               const sourceMetadata: Record<string, unknown> = {
                 moodleUid: parsed.uid,
@@ -319,6 +339,7 @@ export class MoodleCalendarSyncService {
                   location: parsed.location,
                   meet_url: parsed.meetUrl,
                   lead_time_minutes: classified.leadTimeMinutes,
+                  target_role_id: targetRoleId,
                   source_uid: parsed.uid,
                   source_metadata: sourceMetadata,
                   creator_id: creatorId,
@@ -360,26 +381,60 @@ export class MoodleCalendarSyncService {
                 );
               }
 
+              // Correlate with closing marker if applicable
+              let closingDate: Date | null = null;
+              if (classified.isOpeningMarker && classified.subjectCode) {
+                const normKey = `${classified.subjectCode}::${normalizeEventTitle(parsed.summary).toUpperCase()}`;
+                const matchedClosing = closingEventsByNormalizedKey.get(normKey);
+                if (matchedClosing) {
+                  closingDate = matchedClosing.dtstart;
+                } else {
+                  const dbClosing = await this.syncRepo.findClosingEventByNormalizedTitle(
+                    guildId,
+                    classified.subjectCode,
+                    normalizeEventTitle(parsed.summary),
+                    client,
+                  );
+                  if (dbClosing) {
+                    closingDate = new Date(dbClosing.start_time);
+                  }
+                }
+              }
+
               // Check if an opening announcement should be queued
               if (classified.isOpeningMarker && this.isOpeningAnnouncementEligible(parsed.dtstart)) {
                 const targetChannelId = guildConfig?.testsChannelId || guildConfig?.announcementsChannelId;
                 if (targetChannelId) {
+                  const now = Date.now();
+                  const isFuture = parsed.dtstart.getTime() > now;
+                  const scheduledFor = isFuture ? parsed.dtstart : null;
+
                   const draft = await this.announcementRepo.createDraft(
                     {
                       guildId,
                       creatorId,
-                      title: `📢 Opened: ${parsed.summary}`,
-                      content: this.formatOpeningAnnouncementContent(parsed, classified.subjectCode),
+                      title: `📢 Now Open: ${parsed.summary}`,
+                      content: this.formatOpeningAnnouncementContent(
+                        parsed,
+                        classified.subjectCode,
+                        closingDate,
+                      ),
                       targetChannelId,
+                      targetRoleId,
+                      scheduledFor,
                     },
                     client,
                   );
                   await this.announcementRepo.transitionDraftStatus(guildId, draft.id, 'queued', client);
                   sourceMetadata['openingAnnouncementId'] = draft.id;
                   sourceMetadata['openingAnnouncementDispatched'] = true;
+                  sourceMetadata['openingAnnouncementScheduledFor'] = scheduledFor?.toISOString() ?? null;
                   await this.syncRepo.updateMoodleEvent(newEvent.id, { source_metadata: sourceMetadata }, client);
                   announcementsQueuedCount++;
                 }
+              } else if (classified.isOpeningMarker) {
+                sourceMetadata['openingAnnouncementSuppressed'] = 'stale_past_window';
+                await this.syncRepo.updateMoodleEvent(newEvent.id, { source_metadata: sourceMetadata }, client);
               }
 
               await client.query('COMMIT');
@@ -404,7 +459,20 @@ export class MoodleCalendarSyncService {
           continue;
         }
 
-        // C. Existing Event Update Check
+        // C. Protect staff manual overrides from unintended Moodle sync overwrites
+        if (existing.is_manually_edited) {
+          unchangedCount++;
+          details.push({
+            uid: parsed.uid,
+            summary: parsed.summary,
+            action: 'unchanged',
+            eventType: existing.event_type,
+            reason: 'Preserved staff manual edit (is_manually_edited = true)',
+          });
+          continue;
+        }
+
+        // D. Existing Event Update Check
         const changes = this.detectEventChanges(existing, parsed, classified.eventType, classified.leadTimeMinutes);
 
         if (!changes || Object.keys(changes).length === 0) {
@@ -793,10 +861,15 @@ export class MoodleCalendarSyncService {
   private formatOpeningAnnouncementContent(
     event: { summary: string; description: string; dtstart: Date },
     subjectCode: string | null,
+    closingDate?: Date | null,
   ): string {
     const timeStr = formatIstDateTime(event.dtstart);
     const badge = subjectCode ? `**Course:** \`${subjectCode}\`\n` : '';
     let content = `${badge}**Opened At:** ${timeStr} (IST)\n\n`;
+
+    if (closingDate) {
+      content += `**⏰ Closes At / Deadline:** ${formatIstDateTime(closingDate)} (IST)\n\n`;
+    }
 
     if (event.description) {
       // Redact credentials safely
@@ -804,7 +877,12 @@ export class MoodleCalendarSyncService {
       content += `${safeDesc.slice(0, 1000)}\n\n`;
     }
 
-    content += '*Please review course instructions on Moodle and plan your schedule accordingly.*';
+    if (closingDate) {
+      content +=
+        '*Please review course instructions on Moodle and submit before the closing deadline.*';
+    } else {
+      content += '*Please review closing times and course instructions on Moodle.*';
+    }
     return content;
   }
 
