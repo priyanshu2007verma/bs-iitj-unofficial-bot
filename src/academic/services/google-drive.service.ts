@@ -15,6 +15,7 @@ export interface DriveFileMetadata {
   sizeBytes?: number | null;
   webViewLink?: string | null;
   isFolder: boolean;
+  parents?: string[];
 }
 
 export interface DriveFolderMetadata {
@@ -71,6 +72,20 @@ export interface UploadFileInput {
   filename: string;
   mimeType: string;
   description?: string | null;
+  parentFolderId?: string;
+  subjectCode?: string;
+}
+
+export interface VerifyFileInput {
+  fileId: string;
+  expectedName?: string;
+  expectedParentFolderId?: string;
+}
+
+export interface VerifyFileResult {
+  verified: boolean;
+  file?: DriveFileMetadata;
+  reason?: string;
 }
 
 interface GoogleDriveApiResponseFile {
@@ -81,6 +96,7 @@ interface GoogleDriveApiResponseFile {
   size?: string | number;
   webViewLink?: string;
   trashed?: boolean;
+  parents?: string[];
 }
 
 interface GoogleDriveListResponse {
@@ -114,6 +130,7 @@ export class GoogleDriveService {
   private readonly client: OAuth2Client | null = null;
   private readonly rootFolderId: string | null = null;
   private readonly status: DriveServiceStatus;
+  private readonly subjectFolderCache = new Map<string, DriveFolderMetadata>();
 
   constructor(resolutionOrConfig: DriveCredentialResolution | Config) {
     let resolution: DriveCredentialResolution;
@@ -150,6 +167,20 @@ export class GoogleDriveService {
    */
   getStatus(): DriveServiceStatus {
     return this.status;
+  }
+
+  /**
+   * Returns configured root folder ID or null.
+   */
+  getRootFolderId(): string | null {
+    return this.rootFolderId;
+  }
+
+  /**
+   * Clears the in-memory cache of resolved subject subfolders.
+   */
+  clearSubjectFolderCache(): void {
+    this.subjectFolderCache.clear();
   }
 
   /**
@@ -459,14 +490,29 @@ export class GoogleDriveService {
       };
     }
 
-    // 4. Construct multipart body
+    // 4. Resolve destination parent folder
+    let targetFolderId = this.rootFolderId;
+    if (input.parentFolderId && input.parentFolderId.trim() && input.parentFolderId.trim() !== 'root') {
+      targetFolderId = input.parentFolderId.trim();
+    } else if (input.subjectCode && input.subjectCode.trim()) {
+      const subRes = await this.resolveOrCreateSubjectFolder(input.subjectCode);
+      if (subRes.success && subRes.data.id) {
+        targetFolderId = subRes.data.id;
+      }
+    }
+
+    if (!targetFolderId || targetFolderId === 'root') {
+      targetFolderId = this.rootFolderId;
+    }
+
+    // 5. Construct multipart body
     const boundary = `-------DriveHubBoundary${Date.now().toString(16)}${Math.random().toString(16).slice(2)}`;
     const delimiter = `\r\n--${boundary}\r\n`;
     const closeDelimiter = `\r\n--${boundary}--\r\n`;
 
     const metadata: Record<string, unknown> = {
       name: trimmedFilename,
-      parents: [this.rootFolderId],
+      parents: [targetFolderId],
       mimeType: normalizedMimeType,
     };
 
@@ -489,7 +535,7 @@ export class GoogleDriveService {
     ]);
 
     const uploadUrl =
-      'https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name,mimeType,modifiedTime,size,webViewLink,trashed';
+      'https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name,mimeType,modifiedTime,size,webViewLink,parents,trashed';
 
     try {
       const response = await this.client.request<GoogleDriveApiResponseFile>({
@@ -537,6 +583,7 @@ export class GoogleDriveService {
           sizeBytes: sizeBytes ?? input.content.length,
           webViewLink: uploaded.webViewLink ?? null,
           isFolder: false,
+          parents: Array.isArray(uploaded.parents) ? uploaded.parents : [targetFolderId],
         },
       };
     } catch (error) {
@@ -572,6 +619,282 @@ export class GoogleDriveService {
         error: this.sanitizeAndMapError(error, 'uploadFile'),
       };
     }
+  }
+
+  /**
+   * Resolves or creates a dedicated subject subfolder directly inside the configured root folder.
+   * Caches resolved folders in memory for efficiency.
+   * Strict validation ensures subjectCode cannot contain path traversal or quotes.
+   */
+  async resolveOrCreateSubjectFolder(
+    subjectCode: string,
+  ): Promise<DriveOperationResult<DriveFolderMetadata>> {
+    if (!this.client || !this.rootFolderId) {
+      return {
+        success: false,
+        error: {
+          code: 'UNAVAILABLE',
+          message:
+            this.status.status === 'unavailable'
+              ? this.status.reason
+              : 'Google Drive client or root folder ID is not available',
+        },
+      };
+    }
+
+    const trimmedCode = (subjectCode ?? '').trim().toUpperCase();
+    if (!trimmedCode || /[^A-Z0-9_-]/i.test(trimmedCode)) {
+      return {
+        success: false,
+        error: {
+          code: 'INVALID_INPUT',
+          message: `Invalid subject code for Drive folder resolution: "${subjectCode}"`,
+        },
+      };
+    }
+
+    // Check in-memory cache first
+    const cached = this.subjectFolderCache.get(trimmedCode);
+    if (cached) {
+      return { success: true, data: cached };
+    }
+
+    // Search for existing subfolder inside root folder
+    const escapedName = trimmedCode.replace(/'/g, "\\'");
+    const escapedRoot = this.rootFolderId.replace(/'/g, "\\'");
+    const query = `'${escapedRoot}' in parents and name = '${escapedName}' and mimeType = '${FOLDER_MIME_TYPE}' and trashed = false`;
+    const fields = 'files(id,name,mimeType,modifiedTime,webViewLink,trashed)';
+    const url = `https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(
+      query,
+    )}&fields=${encodeURIComponent(fields)}&pageSize=10`;
+
+    try {
+      const listResponse = await this.client.request<GoogleDriveListResponse>({
+        url,
+        method: 'GET',
+      });
+
+      const files = listResponse.data?.files ?? [];
+      const existing = files.find((f) => f.name === trimmedCode && !f.trashed && f.id);
+
+      if (existing && existing.id) {
+        const folderMeta: DriveFolderMetadata = {
+          id: existing.id,
+          name: existing.name ?? trimmedCode,
+          mimeType: existing.mimeType ?? FOLDER_MIME_TYPE,
+          modifiedTime: existing.modifiedTime ?? null,
+          webViewLink: existing.webViewLink ?? null,
+        };
+        this.subjectFolderCache.set(trimmedCode, folderMeta);
+        return { success: true, data: folderMeta };
+      }
+
+      // Create new subfolder inside root folder
+      const createUrl =
+        'https://www.googleapis.com/drive/v3/files?fields=id,name,mimeType,modifiedTime,webViewLink,trashed';
+      const createResponse = await this.client.request<GoogleDriveApiResponseFile>({
+        url: createUrl,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        data: {
+          name: trimmedCode,
+          mimeType: FOLDER_MIME_TYPE,
+          parents: [this.rootFolderId],
+        },
+      });
+
+      const created = createResponse.data;
+      if (!created || !created.id) {
+        return {
+          success: false,
+          error: {
+            code: 'API_ERROR',
+            message: `Failed to create Drive subfolder for subject "${trimmedCode}"`,
+          },
+        };
+      }
+
+      const folderMeta: DriveFolderMetadata = {
+        id: created.id,
+        name: created.name ?? trimmedCode,
+        mimeType: created.mimeType ?? FOLDER_MIME_TYPE,
+        modifiedTime: created.modifiedTime ?? null,
+        webViewLink: created.webViewLink ?? null,
+      };
+      this.subjectFolderCache.set(trimmedCode, folderMeta);
+      return { success: true, data: folderMeta };
+    } catch (error) {
+      return {
+        success: false,
+        error: this.sanitizeAndMapError(error, 'resolveOrCreateSubjectFolder'),
+      };
+    }
+  }
+
+  /**
+   * Retrieves metadata for a specific file by ID, including its parents and trashed status.
+   */
+  async getFileMetadata(
+    fileId: string,
+  ): Promise<DriveOperationResult<DriveFileMetadata & { parents: string[] }>> {
+    if (!this.client) {
+      return {
+        success: false,
+        error: {
+          code: 'UNAVAILABLE',
+          message: 'Google Drive client is not available',
+        },
+      };
+    }
+
+    const trimmedId = (fileId ?? '').trim();
+    if (!trimmedId) {
+      return {
+        success: false,
+        error: {
+          code: 'INVALID_INPUT',
+          message: 'File ID must not be empty',
+        },
+      };
+    }
+
+    const fields = 'id,name,mimeType,modifiedTime,size,webViewLink,parents,trashed';
+    const url = `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(
+      trimmedId,
+    )}?fields=${encodeURIComponent(fields)}`;
+
+    try {
+      const response = await this.client.request<GoogleDriveApiResponseFile>({
+        url,
+        method: 'GET',
+      });
+
+      const data = response.data;
+      if (!data || !data.id) {
+        return {
+          success: false,
+          error: {
+            code: 'MALFORMED_RESPONSE',
+            message: 'Drive API returned an invalid response body for file',
+          },
+        };
+      }
+
+      if (data.trashed) {
+        return {
+          success: false,
+          error: {
+            code: 'NOT_FOUND',
+            message: `Google Drive file "${trimmedId}" is in trash`,
+            statusCode: 404,
+          },
+        };
+      }
+
+      let sizeBytes: number | null = null;
+      if (data.size !== undefined && data.size !== null) {
+        const parsed = Number(data.size);
+        if (!Number.isNaN(parsed)) sizeBytes = parsed;
+      }
+
+      return {
+        success: true,
+        data: {
+          id: data.id,
+          name: data.name ?? '',
+          mimeType: data.mimeType ?? '',
+          modifiedTime: data.modifiedTime ?? null,
+          sizeBytes,
+          webViewLink: data.webViewLink ?? null,
+          isFolder: data.mimeType === FOLDER_MIME_TYPE,
+          parents: Array.isArray(data.parents) ? data.parents : [],
+        },
+      };
+    } catch (error) {
+      return {
+        success: false,
+        error: this.sanitizeAndMapError(error, 'getFileMetadata'),
+      };
+    }
+  }
+
+  /**
+   * Verifies that a file actually exists in Google Drive, has matching name,
+   * and is located inside the expected parent folder.
+   *
+   * Security & Integrity Invariants:
+   * 1. Confirms file is not trashed.
+   * 2. Confirms file name matches expectedName (if specified).
+   * 3. Confirms file parents includes expectedParentFolderId (if specified).
+   * 4. Never reports verification success if any check fails.
+   */
+  async verifyUploadedFile(
+    input: VerifyFileInput,
+  ): Promise<DriveOperationResult<VerifyFileResult>> {
+    const metaRes = await this.getFileMetadata(input.fileId);
+    if (!metaRes.success) {
+      // If error is NOT_FOUND, return verified: false rather than failing the call
+      if (metaRes.error.code === 'NOT_FOUND') {
+        return {
+          success: true,
+          data: {
+            verified: false,
+            reason: `File "${input.fileId}" was not found in Google Drive (may have been deleted or trashed).`,
+          },
+        };
+      }
+      return {
+        success: false,
+        error: metaRes.error,
+      };
+    }
+
+    const file = metaRes.data;
+
+    // Check expected filename
+    if (input.expectedName && file.name !== input.expectedName) {
+      logger.warn('Google Drive file verification failed: filename mismatch', {
+        fileId: input.fileId,
+        actualName: file.name,
+        expectedName: input.expectedName,
+      });
+      return {
+        success: true,
+        data: {
+          verified: false,
+          file,
+          reason: `Filename mismatch: expected "${input.expectedName}", found "${file.name}"`,
+        },
+      };
+    }
+
+    // Check expected parent folder
+    if (input.expectedParentFolderId) {
+      const hasParent = file.parents.includes(input.expectedParentFolderId);
+      if (!hasParent) {
+        logger.warn('Google Drive file verification failed: parent folder mismatch', {
+          fileId: input.fileId,
+          actualParents: file.parents,
+          expectedParent: input.expectedParentFolderId,
+        });
+        return {
+          success: true,
+          data: {
+            verified: false,
+            file,
+            reason: `Parent folder mismatch: file "${input.fileId}" is not in expected folder "${input.expectedParentFolderId}" (actual parents: ${file.parents.join(', ') || 'none'})`,
+          },
+        };
+      }
+    }
+
+    return {
+      success: true,
+      data: {
+        verified: true,
+        file,
+      },
+    };
   }
 
   /**

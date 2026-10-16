@@ -1092,4 +1092,336 @@ describe('GoogleDriveService (Phase 3A & 3B Read-Only Inspection)', () => {
       }
     });
   });
+
+  describe('Subject Subfolder Resolution & Post-Upload Verification', () => {
+    it('returns root folder ID when subject code is invalid or empty', async () => {
+      const service = new GoogleDriveService({
+        status: 'ready',
+        client: mockClient,
+        source: 'environment',
+        rootFolderId: 'root-hub-folder-789',
+      });
+
+      const resEmpty = await service.resolveOrCreateSubjectFolder('');
+      expect(resEmpty.success).toBe(false);
+      if (!resEmpty.success) {
+        expect(resEmpty.error.code).toBe('INVALID_INPUT');
+      }
+
+      const resInvalid = await service.resolveOrCreateSubjectFolder('../traversal');
+      expect(resInvalid.success).toBe(false);
+      if (!resInvalid.success) {
+        expect(resInvalid.error.code).toBe('INVALID_INPUT');
+      }
+      expect(requestMock).not.toHaveBeenCalled();
+    });
+
+    it('resolves existing subject folder and caches the result', async () => {
+      requestMock.mockResolvedValueOnce({
+        status: 200,
+        data: {
+          files: [
+            {
+              id: 'folder-bda-123',
+              name: 'BDA',
+              mimeType: 'application/vnd.google-apps.folder',
+            },
+          ],
+        },
+      });
+
+      const service = new GoogleDriveService({
+        status: 'ready',
+        client: mockClient,
+        source: 'environment',
+        rootFolderId: 'root-hub-folder-789',
+      });
+
+      const res1 = await service.resolveOrCreateSubjectFolder('BDA');
+      expect(res1.success).toBe(true);
+      if (res1.success) {
+        expect(res1.data.id).toBe('folder-bda-123');
+        expect(res1.data.name).toBe('BDA');
+      }
+
+      // Second call should use cache, no additional API request
+      const res2 = await service.resolveOrCreateSubjectFolder('bda');
+      expect(res2.success).toBe(true);
+      if (res2.success) {
+        expect(res2.data.id).toBe('folder-bda-123');
+      }
+      expect(requestMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('creates new subject subfolder when not found and caches it', async () => {
+      // 1. Search returns empty
+      requestMock.mockResolvedValueOnce({
+        status: 200,
+        data: { files: [] },
+      });
+      // 2. Create returns created folder
+      requestMock.mockResolvedValueOnce({
+        status: 200,
+        data: {
+          id: 'folder-lana-456',
+          name: 'LANA',
+          mimeType: 'application/vnd.google-apps.folder',
+        },
+      });
+
+      const service = new GoogleDriveService({
+        status: 'ready',
+        client: mockClient,
+        source: 'environment',
+        rootFolderId: 'root-hub-folder-789',
+      });
+
+      const res = await service.resolveOrCreateSubjectFolder('LANA');
+      expect(res.success).toBe(true);
+      if (res.success) {
+        expect(res.data.id).toBe('folder-lana-456');
+        expect(res.data.name).toBe('LANA');
+      }
+      expect(requestMock).toHaveBeenCalledTimes(2);
+
+      // Verify create request body
+      const createCall = requestMock.mock.calls[1]![0];
+      expect(createCall.data).toEqual({
+        name: 'LANA',
+        mimeType: 'application/vnd.google-apps.folder',
+        parents: ['root-hub-folder-789'],
+      });
+    });
+
+    it('retrieves file metadata with parents', async () => {
+      requestMock.mockResolvedValueOnce({
+        status: 200,
+        data: {
+          id: 'file-123',
+          name: 'Notes.pdf',
+          mimeType: 'application/pdf',
+          size: '1048576',
+          parents: ['folder-bda-123'],
+          trashed: false,
+        },
+      });
+
+      const service = new GoogleDriveService({
+        status: 'ready',
+        client: mockClient,
+        source: 'environment',
+        rootFolderId: 'root-hub-folder-789',
+      });
+
+      const res = await service.getFileMetadata('file-123');
+      expect(res.success).toBe(true);
+      if (res.success) {
+        expect(res.data.id).toBe('file-123');
+        expect(res.data.name).toBe('Notes.pdf');
+        expect(res.data.parents).toEqual(['folder-bda-123']);
+        expect(res.data.sizeBytes).toBe(1048576);
+      }
+    });
+
+    it('verifies uploaded file successfully when name and parent match', async () => {
+      requestMock.mockResolvedValueOnce({
+        status: 200,
+        data: {
+          id: 'file-verify-1',
+          name: 'Math101.pdf',
+          mimeType: 'application/pdf',
+          parents: ['folder-bda-123'],
+          trashed: false,
+        },
+      });
+
+      const service = new GoogleDriveService({
+        status: 'ready',
+        client: mockClient,
+        source: 'environment',
+        rootFolderId: 'root-hub-folder-789',
+      });
+
+      const verifyRes = await service.verifyUploadedFile({
+        fileId: 'file-verify-1',
+        expectedName: 'Math101.pdf',
+        expectedParentFolderId: 'folder-bda-123',
+      });
+
+      expect(verifyRes.success).toBe(true);
+      if (verifyRes.success) {
+        expect(verifyRes.data.verified).toBe(true);
+        expect(verifyRes.data.file?.id).toBe('file-verify-1');
+      }
+    });
+
+    it('fails verification if file is not found (404)', async () => {
+      requestMock.mockRejectedValueOnce({
+        response: {
+          status: 404,
+          data: { error: { message: 'File not found' } },
+        },
+      });
+
+      const service = new GoogleDriveService({
+        status: 'ready',
+        client: mockClient,
+        source: 'environment',
+        rootFolderId: 'root-hub-folder-789',
+      });
+
+      const verifyRes = await service.verifyUploadedFile({
+        fileId: 'non-existent-file',
+        expectedName: 'Math101.pdf',
+      });
+
+      expect(verifyRes.success).toBe(true);
+      if (verifyRes.success) {
+        expect(verifyRes.data.verified).toBe(false);
+        expect(verifyRes.data.reason).toContain('was not found in Google Drive');
+      }
+    });
+
+    it('fails verification if file is trashed', async () => {
+      requestMock.mockResolvedValueOnce({
+        status: 200,
+        data: {
+          id: 'file-trashed',
+          name: 'Math101.pdf',
+          mimeType: 'application/pdf',
+          parents: ['folder-bda-123'],
+          trashed: true,
+        },
+      });
+
+      const service = new GoogleDriveService({
+        status: 'ready',
+        client: mockClient,
+        source: 'environment',
+        rootFolderId: 'root-hub-folder-789',
+      });
+
+      const verifyRes = await service.verifyUploadedFile({
+        fileId: 'file-trashed',
+        expectedName: 'Math101.pdf',
+      });
+
+      expect(verifyRes.success).toBe(true);
+      if (verifyRes.success) {
+        expect(verifyRes.data.verified).toBe(false);
+      }
+    });
+
+    it('fails verification if filename does not match', async () => {
+      requestMock.mockResolvedValueOnce({
+        status: 200,
+        data: {
+          id: 'file-wrong-name',
+          name: 'DifferentName.pdf',
+          mimeType: 'application/pdf',
+          parents: ['folder-bda-123'],
+          trashed: false,
+        },
+      });
+
+      const service = new GoogleDriveService({
+        status: 'ready',
+        client: mockClient,
+        source: 'environment',
+        rootFolderId: 'root-hub-folder-789',
+      });
+
+      const verifyRes = await service.verifyUploadedFile({
+        fileId: 'file-wrong-name',
+        expectedName: 'Math101.pdf',
+      });
+
+      expect(verifyRes.success).toBe(true);
+      if (verifyRes.success) {
+        expect(verifyRes.data.verified).toBe(false);
+        expect(verifyRes.data.reason).toContain('Filename mismatch');
+      }
+    });
+
+    it('fails verification if parent folder does not match', async () => {
+      requestMock.mockResolvedValueOnce({
+        status: 200,
+        data: {
+          id: 'file-wrong-parent',
+          name: 'Math101.pdf',
+          mimeType: 'application/pdf',
+          parents: ['wrong-parent-folder'],
+          trashed: false,
+        },
+      });
+
+      const service = new GoogleDriveService({
+        status: 'ready',
+        client: mockClient,
+        source: 'environment',
+        rootFolderId: 'root-hub-folder-789',
+      });
+
+      const verifyRes = await service.verifyUploadedFile({
+        fileId: 'file-wrong-parent',
+        expectedName: 'Math101.pdf',
+        expectedParentFolderId: 'folder-bda-123',
+      });
+
+      expect(verifyRes.success).toBe(true);
+      if (verifyRes.success) {
+        expect(verifyRes.data.verified).toBe(false);
+        expect(verifyRes.data.reason).toContain('Parent folder mismatch');
+      }
+    });
+
+    it('uploads to resolved subject subfolder when subjectCode is supplied', async () => {
+      // 1. Search for subfolder BDA returns existing folder
+      requestMock.mockResolvedValueOnce({
+        status: 200,
+        data: {
+          files: [
+            {
+              id: 'folder-bda-target',
+              name: 'BDA',
+              mimeType: 'application/vnd.google-apps.folder',
+            },
+          ],
+        },
+      });
+
+      // 2. Upload file
+      requestMock.mockResolvedValueOnce({
+        status: 200,
+        data: {
+          id: 'file-subfolder-upload',
+          name: 'Lecture1.pdf',
+          mimeType: 'application/pdf',
+          parents: ['folder-bda-target'],
+        },
+      });
+
+      const service = new GoogleDriveService({
+        status: 'ready',
+        client: mockClient,
+        source: 'environment',
+        rootFolderId: 'root-hub-folder-789',
+      });
+
+      const res = await service.uploadFile({
+        content: Buffer.from('PDF content here'),
+        filename: 'Lecture1.pdf',
+        mimeType: 'application/pdf',
+        subjectCode: 'BDA',
+      });
+
+      expect(res.success).toBe(true);
+      expect(requestMock).toHaveBeenCalledTimes(2);
+
+      // Verify the multipart payload contained the resolved subfolder ID in parents
+      const uploadCall = requestMock.mock.calls[1]![0];
+      const payloadString = (uploadCall.data as Buffer).toString('utf8');
+      expect(payloadString).toContain('"parents":["folder-bda-target"]');
+    });
+  });
 });

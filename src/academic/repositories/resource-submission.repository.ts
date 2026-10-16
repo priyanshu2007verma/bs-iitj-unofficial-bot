@@ -197,14 +197,28 @@ export class ResourceSubmissionRepository {
   /**
    * Atomically claims an eligible submission for upload transition ('pending_upload' -> 'uploading').
    * Prevents concurrent workers from launching duplicate uploads for the same submission.
+   *
+   * Stale Lease Recovery:
+   * Also permits claiming submissions stuck in 'uploading' whose updated_at is older than
+   * staleThresholdSeconds (default: 300s / 5 minutes), allowing automatic recovery from
+   * crashes, unhandled errors, or abandoned in-flight uploads.
    */
-  async claimForUpload(guildId: string, submissionId: string): Promise<StagedSubmission | null> {
+  async claimForUpload(
+    guildId: string,
+    submissionId: string,
+    staleThresholdSeconds: number = 300,
+  ): Promise<StagedSubmission | null> {
     const query = `
       UPDATE resource_submissions
       SET
         status = 'uploading',
         updated_at = NOW()
-      WHERE guild_id = $1 AND id = $2 AND status = 'pending_upload'
+      WHERE guild_id = $1
+        AND id = $2
+        AND (
+          status = 'pending_upload'
+          OR (status = 'uploading' AND updated_at < NOW() - ($3 || ' seconds')::INTERVAL)
+        )
       RETURNING
         id, idempotency_key, guild_id, contributor_id, subject_id,
         title, description, category, categories, filename, mime_type,
@@ -212,17 +226,21 @@ export class ResourceSubmissionRepository {
         is_staff_verified, failure_reason, created_at, updated_at;
     `;
 
-    const res = await this.pool.query<RawResourceSubmissionRow>(query, [guildId, submissionId]);
+    const res = await this.pool.query<RawResourceSubmissionRow>(query, [
+      guildId,
+      submissionId,
+      staleThresholdSeconds,
+    ]);
     const row = res.rows[0];
     return row ? mapResourceSubmissionRow(row) : null;
   }
 
   /**
-   * Atomically resets an eligible 'upload_failed' submission to 'pending_upload' for a retry attempt.
+   * Atomically resets an eligible 'upload_failed' or 'pending_verification' submission to 'pending_upload' for a retry attempt.
    * Safety invariants:
-   * - Only resets if status is currently 'upload_failed'.
+   * - Only resets if status is currently 'upload_failed' or 'pending_verification'.
    * - Does NOT reset if a Drive file was already created (drive_file_id IS NOT NULL) to prevent orphaned files.
-   * - Does NOT touch rows in 'uploading', 'pending_verification', 'pending_review', or 'approved'.
+   * - Does NOT touch rows in active 'uploading', 'pending_review', or 'approved'.
    * - Clears previous failure_reason and bumps updated_at atomically.
    */
   async resetFailedSubmissionForRetry(
@@ -237,7 +255,7 @@ export class ResourceSubmissionRepository {
         updated_at = NOW()
       WHERE guild_id = $1
         AND id = $2
-        AND status = 'upload_failed'
+        AND (status = 'upload_failed' OR status = 'pending_verification')
         AND drive_file_id IS NULL
         AND resource_id IS NULL
       RETURNING
@@ -370,11 +388,12 @@ export class ResourceSubmissionRepository {
   }
 
   /**
-   * Lists submissions eligible for recovery (e.g. uncertain outcome or confirmed upload missing resource).
+   * Lists submissions eligible for recovery (e.g. uncertain outcome, abandoned uploading, or confirmed upload missing resource).
    */
   async listSubmissionsForRecovery(
     guildId: string,
     limit: number = 20,
+    staleThresholdSeconds: number = 300,
   ): Promise<StagedSubmission[]> {
     const query = `
       SELECT
@@ -386,13 +405,18 @@ export class ResourceSubmissionRepository {
       WHERE guild_id = $1
         AND (
           status = 'pending_verification'
+          OR (status = 'uploading' AND updated_at < NOW() - ($3 || ' seconds')::INTERVAL)
           OR (drive_file_id IS NOT NULL AND resource_id IS NULL AND status IN ('pending_review', 'approved', 'upload_failed'))
         )
       ORDER BY created_at ASC
       LIMIT $2;
     `;
 
-    const res = await this.pool.query<RawResourceSubmissionRow>(query, [guildId, limit]);
+    const res = await this.pool.query<RawResourceSubmissionRow>(query, [
+      guildId,
+      limit,
+      staleThresholdSeconds,
+    ]);
     return res.rows.map(mapResourceSubmissionRow);
   }
 

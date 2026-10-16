@@ -540,7 +540,7 @@ describe('Academic Slash Command Handlers', () => {
           embeds: [
             expect.objectContaining({
               data: expect.objectContaining({
-                title: expect.stringMatching(/Document Submitted for Staff Moderation/),
+                title: expect.stringMatching(/Queued for Staff Moderation/),
               }),
             }),
           ],

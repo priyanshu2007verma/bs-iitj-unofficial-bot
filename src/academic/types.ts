@@ -125,8 +125,14 @@ export const VALID_SUBMISSION_TRANSITIONS: Record<
   readonly SubmissionLifecycleState[]
 > = {
   pending_upload: ['uploading', 'upload_failed'],
-  uploading: ['pending_review', 'approved', 'pending_verification', 'upload_failed'],
-  pending_verification: ['pending_review', 'approved', 'upload_failed'],
+  uploading: [
+    'pending_review',
+    'approved',
+    'pending_verification',
+    'upload_failed',
+    'uploading', // allows reclaiming stale lease
+  ],
+  pending_verification: ['pending_review', 'approved', 'upload_failed', 'pending_upload'],
   pending_review: ['approved', 'rejected'],
   approved: [], // Terminal published state
   rejected: [], // Terminal rejected state
@@ -209,6 +215,7 @@ export type SubmissionResult =
       message: string;
       error: string;
       filename: string;
+      driveFileId?: string | null;
     }
   | {
       status: 'upload_failed';

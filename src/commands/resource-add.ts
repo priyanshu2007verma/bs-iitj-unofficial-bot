@@ -375,7 +375,7 @@ export const handleResourceAdd: CommandHandler = async (
 
     if (submissionResult.status === 'pending_verification') {
       await interaction.editReply({
-        content: `⚠️ Upload was interrupted or timed out. Submission \`${submissionResult.submissionId}\` has been staged for staff recovery: ${submissionResult.message}`,
+        content: `⚠️ Upload verification could not be confirmed. Submission \`${submissionResult.submissionId}\` has been staged for staff recovery: ${submissionResult.message}`,
       });
       return;
     }
@@ -385,7 +385,7 @@ export const handleResourceAdd: CommandHandler = async (
     if (isStaff) {
       const driveLink = resource.url || `https://drive.google.com/file/d/${driveFileId}/view`;
       const embed = new EmbedBuilder()
-        .setTitle('✅ Document Uploaded & Published Successfully')
+        .setTitle('✅ Document Uploaded & Verified in Google Drive')
         .setColor(0x00ae86)
         .addFields(
           { name: 'Title', value: resource.title, inline: false },
@@ -393,9 +393,10 @@ export const handleResourceAdd: CommandHandler = async (
           { name: 'Category', value: resource.category, inline: true },
           { name: 'File', value: `\`${sanitizedFilename}\` (${(fileBuffer.length / 1024).toFixed(1)} KB)`, inline: true },
           { name: 'Google Drive Link', value: `[🔗 View in Drive](${driveLink})`, inline: true },
+          { name: 'Verification Status', value: 'Verified in Google Drive Folder', inline: true },
           { name: 'Resource ID', value: `\`${resource.id}\``, inline: false },
         )
-        .setFooter({ text: `Uploaded by staff ${interaction.user.tag}` })
+        .setFooter({ text: `Uploaded and published by staff ${interaction.user.tag}` })
         .setTimestamp();
 
       if (description) {
@@ -408,10 +409,10 @@ export const handleResourceAdd: CommandHandler = async (
     } else {
       // Student submission: Staged as pending review, unpublished. Do not expose private drive links.
       const embed = new EmbedBuilder()
-        .setTitle('📥 Document Submitted for Staff Moderation')
+        .setTitle('📥 Document Uploaded & Verified — Queued for Staff Moderation')
         .setColor(0xffaa00)
         .setDescription(
-          'Thank you for your contribution! Your document has been safely uploaded and queued for staff review. Once verified by a moderator, it will appear in `/resources`.',
+          'Thank you for your contribution! Your document has been verified in Google Drive and queued for staff review. Once verified by a moderator, it will appear in `/resources`.',
         )
         .addFields(
           { name: 'Title', value: resource.title, inline: false },
@@ -419,6 +420,7 @@ export const handleResourceAdd: CommandHandler = async (
           { name: 'Category', value: resource.category, inline: true },
           { name: 'File', value: `\`${sanitizedFilename}\` (${(fileBuffer.length / 1024).toFixed(1)} KB)`, inline: true },
           { name: 'Status', value: '⏳ Pending Review', inline: true },
+          { name: 'Verification Status', value: 'Verified in Google Drive Folder', inline: true },
           { name: 'Submission ID', value: `\`${submissionResult.submissionId}\``, inline: false },
         )
         .setFooter({ text: `Submitted by ${interaction.user.tag}` })

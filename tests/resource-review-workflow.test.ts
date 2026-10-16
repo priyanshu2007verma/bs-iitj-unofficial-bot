@@ -1590,7 +1590,7 @@ describe('Resource Review Workflow & Multi-Category Integration (Mocked Unit Tes
       }
 
       expect(resetSpy).toHaveBeenCalledWith(sampleGuildId, 'sub-failed-prev-1');
-      expect(claimSpy).toHaveBeenCalledWith(sampleGuildId, 'sub-failed-prev-1');
+      expect(claimSpy).toHaveBeenCalledWith(sampleGuildId, 'sub-failed-prev-1', 300);
       expect(mockDriveService.uploadFile).toHaveBeenCalledTimes(1);
     });
 
@@ -2082,7 +2082,7 @@ describe('Resource Review Workflow & Multi-Category Integration (Mocked Unit Tes
       if (result.status === 'upload_failed') {
         expect(result.errorCode).toBe('RESOURCE_CREATION_FAILED');
         expect(result.submissionId).toBe('sub-orphan-recovery');
-        expect(result.message).toContain('File was uploaded to Drive (drive-orphaned-1)');
+        expect(result.message).toContain('File was uploaded and verified in Drive (drive-orphaned-1)');
         expect(result.message).toContain('Staged for recovery');
       }
     });
@@ -2443,6 +2443,947 @@ describe('Resource Review Workflow & Multi-Category Integration (Mocked Unit Tes
         expect(queryMock).toHaveBeenCalledTimes(1);
         expect(queryMock.mock.calls[0]![1]).toEqual([sampleGuildId, sampleSubjectId]);
       });
+    });
+  });
+
+  describe('End-to-End Google Drive Pipeline & Stale Lease Recovery (12 Scenarios)', () => {
+    let mockDrive: GoogleDriveService;
+    let submissionRepo: ResourceSubmissionRepository;
+
+    beforeEach(() => {
+      mockDrive = {
+        getStatus: vi.fn().mockReturnValue({
+          status: 'ready',
+          rootFolderId: 'root-hub-folder-1Y3p',
+          source: 'environment',
+        }),
+        getRootFolderId: vi.fn().mockReturnValue('root-hub-folder-1Y3p'),
+        resolveOrCreateSubjectFolder: vi.fn().mockResolvedValue({
+          success: true,
+          data: {
+            id: 'folder-bda-subfolder-123',
+            name: 'BDA',
+            mimeType: 'application/vnd.google-apps.folder',
+            modifiedTime: null,
+            webViewLink: null,
+          },
+        }),
+        uploadFile: vi.fn().mockResolvedValue({
+          success: true,
+          data: {
+            id: 'drive-file-success-1',
+            name: 'VerifiedNotes.pdf',
+            mimeType: 'application/pdf',
+            sizeBytes: 2048,
+            webViewLink: 'https://drive.google.com/file/d/drive-file-success-1/view',
+            isFolder: false,
+            parents: ['folder-bda-subfolder-123'],
+          },
+        }),
+        verifyUploadedFile: vi.fn().mockResolvedValue({
+          success: true,
+          data: {
+            verified: true,
+            file: {
+              id: 'drive-file-success-1',
+              name: 'VerifiedNotes.pdf',
+              mimeType: 'application/pdf',
+              sizeBytes: 2048,
+              webViewLink: 'https://drive.google.com/file/d/drive-file-success-1/view',
+              isFolder: false,
+              parents: ['folder-bda-subfolder-123'],
+            },
+          },
+        }),
+      } as unknown as GoogleDriveService;
+
+      submissionRepo = new ResourceSubmissionRepository(fakePool);
+      service = new AcademicService(subjectRepo, resourceRepo, mockDrive, submissionRepo);
+
+      vi.spyOn(subjectRepo, 'getSubjectByCodeOrId').mockResolvedValue({
+        id: sampleSubjectId,
+        guildId: sampleGuildId,
+        semester: 1,
+        code: 'BDA',
+        name: 'Big Data Analytics',
+        description: null,
+        isActive: true,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      });
+    });
+
+    // Scenario 1: Normal staff upload with verification
+    it('Scenario 1: Normal staff upload with verification creates approved published catalog resource', async () => {
+      vi.spyOn(submissionRepo, 'createSubmissionIntent').mockResolvedValueOnce({
+        created: true,
+        submission: {
+          id: 'sub-staff-scen1',
+          idempotencyKey: 'key-staff-1',
+          guildId: sampleGuildId,
+          contributorId: sampleStaffId,
+          subjectId: sampleSubjectId,
+          title: 'Staff Lecture Slides',
+          description: null,
+          category: 'Slides',
+          categories: ['Slides'],
+          filename: 'VerifiedNotes.pdf',
+          mimeType: 'application/pdf',
+          fileSizeBytes: 2048,
+          contentSha256: 'sha-scen-1',
+          status: 'pending_upload',
+          driveFileId: null,
+          resourceId: null,
+          isStaffVerified: true,
+          failureReason: null,
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        },
+      });
+
+      vi.spyOn(submissionRepo, 'claimForUpload').mockResolvedValueOnce({} as any);
+      const recordConfirmedSpy = vi.spyOn(submissionRepo, 'recordConfirmedUpload').mockResolvedValueOnce({} as any);
+      const linkResourceSpy = vi.spyOn(submissionRepo, 'linkResourceId').mockResolvedValueOnce({} as any);
+
+      const createResourceSpy = vi.spyOn(resourceRepo, 'createResource').mockResolvedValueOnce({
+        id: 'res-staff-published-1',
+        guildId: sampleGuildId,
+        subjectId: sampleSubjectId,
+        title: 'Staff Lecture Slides',
+        url: 'https://drive.google.com/file/d/drive-file-success-1/view',
+        category: 'Slides',
+        contributorId: sampleStaffId,
+        isPublished: true,
+        isActive: true,
+        submitterRole: 'staff',
+        reviewStatus: 'approved',
+        syncStatus: 'synced',
+        driveFileId: 'drive-file-success-1',
+        isPotentialDuplicate: false,
+        replacementStatus: 'none',
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      });
+
+      const result = await service.submitFileResource({
+        guildId: sampleGuildId,
+        subjectCodeOrId: 'BDA',
+        title: 'Staff Lecture Slides',
+        category: 'Slides',
+        contributorId: sampleStaffId,
+        filename: 'VerifiedNotes.pdf',
+        mimeType: 'application/pdf',
+        fileBuffer: Buffer.from('%PDF-1.4 mock content'),
+        isStaffVerified: true,
+      });
+
+      expect(result.status).toBe('approved');
+      if (result.status === 'approved') {
+        expect(result.resource.isPublished).toBe(true);
+        expect(result.resource.reviewStatus).toBe('approved');
+        expect(result.driveFileId).toBe('drive-file-success-1');
+      }
+
+      // Assert post-upload verification was executed before recording confirmed upload
+      expect(mockDrive.verifyUploadedFile).toHaveBeenCalledTimes(1);
+      expect(recordConfirmedSpy).toHaveBeenCalledWith({
+        guildId: sampleGuildId,
+        submissionId: 'sub-staff-scen1',
+        driveFileId: 'drive-file-success-1',
+        nextStatus: 'approved',
+      });
+      expect(createResourceSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          reviewStatus: 'approved',
+          isPublished: true,
+          submitterRole: 'staff',
+        }),
+      );
+      expect(linkResourceSpy).toHaveBeenCalledWith(
+        sampleGuildId,
+        'sub-staff-scen1',
+        'res-staff-published-1',
+      );
+    });
+
+    // Scenario 2: Normal student upload with verification
+    it('Scenario 2: Normal student upload with verification enters pending_review and unpublished', async () => {
+      vi.spyOn(submissionRepo, 'createSubmissionIntent').mockResolvedValueOnce({
+        created: true,
+        submission: {
+          id: 'sub-student-scen2',
+          idempotencyKey: 'key-student-2',
+          guildId: sampleGuildId,
+          contributorId: sampleStudentId,
+          subjectId: sampleSubjectId,
+          title: 'Student Homework Notes',
+          description: null,
+          category: 'Notes',
+          categories: ['Notes'],
+          filename: 'VerifiedNotes.pdf',
+          mimeType: 'application/pdf',
+          fileSizeBytes: 2048,
+          contentSha256: 'sha-scen-2',
+          status: 'pending_upload',
+          driveFileId: null,
+          resourceId: null,
+          isStaffVerified: false,
+          failureReason: null,
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        },
+      });
+
+      vi.spyOn(submissionRepo, 'claimForUpload').mockResolvedValueOnce({} as any);
+      vi.spyOn(submissionRepo, 'recordConfirmedUpload').mockResolvedValueOnce({} as any);
+      const linkResourceSpy = vi.spyOn(submissionRepo, 'linkResourceId').mockResolvedValueOnce({} as any);
+
+      vi.spyOn(resourceRepo, 'createResource').mockResolvedValueOnce({
+        id: 'res-student-pending-2',
+        guildId: sampleGuildId,
+        subjectId: sampleSubjectId,
+        title: 'Student Homework Notes',
+        url: 'https://drive.google.com/file/d/drive-file-success-1/view',
+        category: 'Notes',
+        contributorId: sampleStudentId,
+        isPublished: false,
+        isActive: true,
+        submitterRole: 'student',
+        reviewStatus: 'pending',
+        syncStatus: 'synced',
+        driveFileId: 'drive-file-success-1',
+        isPotentialDuplicate: false,
+        replacementStatus: 'none',
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      });
+
+      const result = await service.submitFileResource({
+        guildId: sampleGuildId,
+        subjectCodeOrId: 'BDA',
+        title: 'Student Homework Notes',
+        category: 'Notes',
+        contributorId: sampleStudentId,
+        filename: 'VerifiedNotes.pdf',
+        mimeType: 'application/pdf',
+        fileBuffer: Buffer.from('%PDF-1.4 mock content'),
+        isStaffVerified: false,
+      });
+
+      expect(result.status).toBe('pending_review');
+      if (result.status === 'pending_review') {
+        expect(result.resource.isPublished).toBe(false);
+        expect(result.resource.reviewStatus).toBe('pending');
+        expect(result.driveFileId).toBe('drive-file-success-1');
+      }
+
+      expect(mockDrive.verifyUploadedFile).toHaveBeenCalledTimes(1);
+      expect(linkResourceSpy).toHaveBeenCalledWith(
+        sampleGuildId,
+        'sub-student-scen2',
+        'res-student-pending-2',
+      );
+    });
+
+    // Scenario 3: Destination folder resolution (subfolder vs root fallback)
+    it('Scenario 3: Resolves dedicated subject subfolder and falls back to root if subfolder fails', async () => {
+      // 3a. Successfully resolved subfolder
+      vi.spyOn(submissionRepo, 'createSubmissionIntent').mockResolvedValueOnce({
+        created: true,
+        submission: {
+          id: 'sub-folder-3a',
+          idempotencyKey: 'key-3a',
+          guildId: sampleGuildId,
+          contributorId: sampleStaffId,
+          subjectId: sampleSubjectId,
+          title: 'Notes',
+          description: null,
+          category: 'Notes',
+          categories: ['Notes'],
+          filename: 'VerifiedNotes.pdf',
+          mimeType: 'application/pdf',
+          fileSizeBytes: 2048,
+          contentSha256: 'sha-3a',
+          status: 'pending_upload',
+          driveFileId: null,
+          resourceId: null,
+          isStaffVerified: true,
+          failureReason: null,
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        },
+      });
+      vi.spyOn(submissionRepo, 'claimForUpload').mockResolvedValueOnce({} as any);
+      vi.spyOn(submissionRepo, 'recordConfirmedUpload').mockResolvedValueOnce({} as any);
+      vi.spyOn(submissionRepo, 'linkResourceId').mockResolvedValueOnce({} as any);
+      vi.spyOn(resourceRepo, 'createResource').mockResolvedValueOnce({} as any);
+
+      await service.submitFileResource({
+        guildId: sampleGuildId,
+        subjectCodeOrId: 'BDA',
+        title: 'Notes',
+        category: 'Notes',
+        contributorId: sampleStaffId,
+        filename: 'VerifiedNotes.pdf',
+        mimeType: 'application/pdf',
+        fileBuffer: Buffer.from('%PDF-1.4 mock content'),
+        isStaffVerified: true,
+      });
+
+      expect(mockDrive.resolveOrCreateSubjectFolder).toHaveBeenCalledWith('BDA');
+      expect(mockDrive.uploadFile).toHaveBeenCalledWith(
+        expect.objectContaining({
+          parentFolderId: 'folder-bda-subfolder-123',
+          subjectCode: 'BDA',
+        }),
+      );
+
+      // 3b. Subfolder resolution fails -> falls back to root folder ID
+      (mockDrive.resolveOrCreateSubjectFolder as any).mockResolvedValueOnce({
+        success: false,
+        error: { code: 'API_ERROR', message: 'Folder lookup error' },
+      });
+
+      vi.spyOn(submissionRepo, 'createSubmissionIntent').mockResolvedValueOnce({
+        created: true,
+        submission: {
+          id: 'sub-folder-3b',
+          idempotencyKey: 'key-3b',
+          guildId: sampleGuildId,
+          contributorId: sampleStaffId,
+          subjectId: sampleSubjectId,
+          title: 'Notes Root Fallback',
+          description: null,
+          category: 'Notes',
+          categories: ['Notes'],
+          filename: 'VerifiedNotes.pdf',
+          mimeType: 'application/pdf',
+          fileSizeBytes: 2048,
+          contentSha256: 'sha-3b',
+          status: 'pending_upload',
+          driveFileId: null,
+          resourceId: null,
+          isStaffVerified: true,
+          failureReason: null,
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        },
+      });
+      vi.spyOn(submissionRepo, 'claimForUpload').mockResolvedValueOnce({} as any);
+      vi.spyOn(submissionRepo, 'recordConfirmedUpload').mockResolvedValueOnce({} as any);
+      vi.spyOn(submissionRepo, 'linkResourceId').mockResolvedValueOnce({} as any);
+      vi.spyOn(resourceRepo, 'createResource').mockResolvedValueOnce({} as any);
+
+      await service.submitFileResource({
+        guildId: sampleGuildId,
+        subjectCodeOrId: 'BDA',
+        title: 'Notes Root Fallback',
+        category: 'Notes',
+        contributorId: sampleStaffId,
+        filename: 'VerifiedNotes.pdf',
+        mimeType: 'application/pdf',
+        fileBuffer: Buffer.from('%PDF-1.4 mock content'),
+        isStaffVerified: true,
+      });
+
+      expect(mockDrive.uploadFile).toHaveBeenCalledWith(
+        expect.objectContaining({
+          parentFolderId: 'root-hub-folder-1Y3p',
+        }),
+      );
+    });
+
+    // Scenario 4: Upload verification before success (rejects false success)
+    it('Scenario 4: Rejects reporting success if post-upload Drive verification fails', async () => {
+      vi.spyOn(submissionRepo, 'createSubmissionIntent').mockResolvedValueOnce({
+        created: true,
+        submission: {
+          id: 'sub-verify-fail-4',
+          idempotencyKey: 'key-4',
+          guildId: sampleGuildId,
+          contributorId: sampleStudentId,
+          subjectId: sampleSubjectId,
+          title: 'Missing File',
+          description: null,
+          category: 'Notes',
+          categories: ['Notes'],
+          filename: 'Missing.pdf',
+          mimeType: 'application/pdf',
+          fileSizeBytes: 2048,
+          contentSha256: 'sha-4',
+          status: 'pending_upload',
+          driveFileId: null,
+          resourceId: null,
+          isStaffVerified: false,
+          failureReason: null,
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        },
+      });
+
+      vi.spyOn(submissionRepo, 'claimForUpload').mockResolvedValueOnce({} as any);
+
+      // Drive upload returns an ID, but verifyUploadedFile reports verified: false!
+      (mockDrive.verifyUploadedFile as any).mockResolvedValueOnce({
+        success: true,
+        data: {
+          verified: false,
+          reason: 'File "drive-file-success-1" was not found in Google Drive (may have been deleted or trashed).',
+        },
+      });
+
+      const updateStatusSpy = vi.spyOn(submissionRepo, 'updateStatus').mockResolvedValueOnce({} as any);
+      const createResourceSpy = vi.spyOn(resourceRepo, 'createResource');
+
+      const result = await service.submitFileResource({
+        guildId: sampleGuildId,
+        subjectCodeOrId: 'BDA',
+        title: 'Missing File',
+        category: 'Notes',
+        contributorId: sampleStudentId,
+        filename: 'Missing.pdf',
+        mimeType: 'application/pdf',
+        fileBuffer: Buffer.from('%PDF-1.4 mock content'),
+        isStaffVerified: false,
+      });
+
+      // Must NOT report success or pending_review
+      expect(result.status).toBe('pending_verification');
+      if (result.status === 'pending_verification') {
+        expect(result.message).toContain('verification in destination folder failed');
+      }
+
+      // Catalog resource must NEVER have been created!
+      expect(createResourceSpy).not.toHaveBeenCalled();
+
+      // Submission status must be transitioned to pending_verification
+      expect(updateStatusSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          fromStatus: 'uploading',
+          toStatus: 'pending_verification',
+          driveFileId: 'drive-file-success-1',
+        }),
+      );
+    });
+
+    // Scenario 5: Verification failure handling
+    it('Scenario 5: Handles verification API network error by staging to pending_verification', async () => {
+      vi.spyOn(submissionRepo, 'createSubmissionIntent').mockResolvedValueOnce({
+        created: true,
+        submission: {
+          id: 'sub-verify-err-5',
+          idempotencyKey: 'key-5',
+          guildId: sampleGuildId,
+          contributorId: sampleStudentId,
+          subjectId: sampleSubjectId,
+          title: 'Network Timeout On Verify',
+          description: null,
+          category: 'Notes',
+          categories: ['Notes'],
+          filename: 'Notes.pdf',
+          mimeType: 'application/pdf',
+          fileSizeBytes: 2048,
+          contentSha256: 'sha-5',
+          status: 'pending_upload',
+          driveFileId: null,
+          resourceId: null,
+          isStaffVerified: false,
+          failureReason: null,
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        },
+      });
+
+      vi.spyOn(submissionRepo, 'claimForUpload').mockResolvedValueOnce({} as any);
+
+      (mockDrive.verifyUploadedFile as any).mockResolvedValueOnce({
+        success: false,
+        error: { code: 'UNCERTAIN_OUTCOME', message: 'Verification network timeout' },
+      });
+
+      const updateStatusSpy = vi.spyOn(submissionRepo, 'updateStatus').mockResolvedValueOnce({} as any);
+
+      const result = await service.submitFileResource({
+        guildId: sampleGuildId,
+        subjectCodeOrId: 'BDA',
+        title: 'Network Timeout On Verify',
+        category: 'Notes',
+        contributorId: sampleStudentId,
+        filename: 'Notes.pdf',
+        mimeType: 'application/pdf',
+        fileBuffer: Buffer.from('%PDF-1.4 mock content'),
+        isStaffVerified: false,
+      });
+
+      expect(result.status).toBe('pending_verification');
+      expect(updateStatusSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          fromStatus: 'uploading',
+          toStatus: 'pending_verification',
+          failureReason: expect.stringContaining('Verification network timeout'),
+        }),
+      );
+    });
+
+    // Scenario 6: Atomic claim and stale lease recovery (>5 min reclaims, <5 min rejects)
+    it('Scenario 6: Reclaims stale upload lease (>5m) and rejects active lease (<5m)', async () => {
+      const contentBuf = Buffer.from('%PDF-1.4 lease test content');
+      const contentSha = crypto.createHash('sha256').update(contentBuf).digest('hex');
+
+      // 6a. Fresh lease (2 minutes ago) -> CONCURRENT_UPLOAD
+      vi.spyOn(submissionRepo, 'createSubmissionIntent').mockResolvedValueOnce({
+        created: false,
+        submission: {
+          id: 'sub-active-lease',
+          idempotencyKey: `${sampleGuildId}:${sampleStudentId}:${contentSha}`,
+          guildId: sampleGuildId,
+          contributorId: sampleStudentId,
+          subjectId: sampleSubjectId,
+          title: 'Active Lease',
+          description: null,
+          category: 'Notes',
+          categories: ['Notes'],
+          filename: 'Lease.pdf',
+          mimeType: 'application/pdf',
+          fileSizeBytes: contentBuf.length,
+          contentSha256: contentSha,
+          status: 'uploading',
+          driveFileId: null,
+          resourceId: null,
+          isStaffVerified: false,
+          failureReason: null,
+          createdAt: new Date(Date.now() - 2 * 60 * 1000),
+          updatedAt: new Date(Date.now() - 2 * 60 * 1000), // 2 min ago
+        },
+      });
+
+      const resultActive = await service.submitFileResource({
+        guildId: sampleGuildId,
+        subjectCodeOrId: 'BDA',
+        title: 'Active Lease',
+        category: 'Notes',
+        contributorId: sampleStudentId,
+        filename: 'Lease.pdf',
+        mimeType: 'application/pdf',
+        fileBuffer: contentBuf,
+      });
+
+      expect(resultActive.status).toBe('upload_failed');
+      if (resultActive.status === 'upload_failed') {
+        expect(resultActive.errorCode).toBe('CONCURRENT_UPLOAD');
+        expect(resultActive.message).toContain('already in progress');
+      }
+
+      // 6b. Stale lease (10 minutes ago) -> reclaims and succeeds
+      vi.spyOn(submissionRepo, 'createSubmissionIntent').mockResolvedValueOnce({
+        created: false,
+        submission: {
+          id: 'sub-stale-lease',
+          idempotencyKey: `${sampleGuildId}:${sampleStudentId}:${contentSha}`,
+          guildId: sampleGuildId,
+          contributorId: sampleStudentId,
+          subjectId: sampleSubjectId,
+          title: 'Stale Lease Reclaimed',
+          description: null,
+          category: 'Notes',
+          categories: ['Notes'],
+          filename: 'Lease.pdf',
+          mimeType: 'application/pdf',
+          fileSizeBytes: contentBuf.length,
+          contentSha256: contentSha,
+          status: 'uploading',
+          driveFileId: null,
+          resourceId: null,
+          isStaffVerified: false,
+          failureReason: null,
+          createdAt: new Date(Date.now() - 10 * 60 * 1000),
+          updatedAt: new Date(Date.now() - 10 * 60 * 1000), // 10 min ago
+        },
+      });
+
+      const claimSpy = vi.spyOn(submissionRepo, 'claimForUpload').mockResolvedValueOnce({} as any);
+      vi.spyOn(submissionRepo, 'recordConfirmedUpload').mockResolvedValueOnce({} as any);
+      vi.spyOn(submissionRepo, 'linkResourceId').mockResolvedValueOnce({} as any);
+      vi.spyOn(resourceRepo, 'createResource').mockResolvedValueOnce({
+        id: 'res-stale-reclaimed',
+        guildId: sampleGuildId,
+        subjectId: sampleSubjectId,
+        title: 'Stale Lease Reclaimed',
+        url: 'https://drive.google.com/file/d/drive-file-success-1/view',
+        category: 'Notes',
+        contributorId: sampleStudentId,
+        isPublished: false,
+        isActive: true,
+        submitterRole: 'student',
+        reviewStatus: 'pending',
+        syncStatus: 'synced',
+        driveFileId: 'drive-file-success-1',
+        isPotentialDuplicate: false,
+        replacementStatus: 'none',
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      });
+
+      const resultStale = await service.submitFileResource({
+        guildId: sampleGuildId,
+        subjectCodeOrId: 'BDA',
+        title: 'Stale Lease Reclaimed',
+        category: 'Notes',
+        contributorId: sampleStudentId,
+        filename: 'Lease.pdf',
+        mimeType: 'application/pdf',
+        fileBuffer: contentBuf,
+      });
+
+      expect(resultStale.status).toBe('pending_review');
+      expect(claimSpy).toHaveBeenCalledWith(sampleGuildId, 'sub-stale-lease', 300);
+    });
+
+    // Scenario 7: Concurrent claim rejection
+    it('Scenario 7: Rejects submission when atomic claimForUpload fails to claim row', async () => {
+      vi.spyOn(submissionRepo, 'createSubmissionIntent').mockResolvedValueOnce({
+        created: true,
+        submission: {
+          id: 'sub-claim-lost',
+          idempotencyKey: 'key-lost',
+          guildId: sampleGuildId,
+          contributorId: sampleStudentId,
+          subjectId: sampleSubjectId,
+          title: 'Lost Race',
+          description: null,
+          category: 'Notes',
+          categories: ['Notes'],
+          filename: 'Race.pdf',
+          mimeType: 'application/pdf',
+          fileSizeBytes: 1024,
+          contentSha256: 'sha-lost',
+          status: 'pending_upload',
+          driveFileId: null,
+          resourceId: null,
+          isStaffVerified: false,
+          failureReason: null,
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        },
+      });
+
+      // Another worker claimed it first
+      vi.spyOn(submissionRepo, 'claimForUpload').mockResolvedValueOnce(null);
+
+      const result = await service.submitFileResource({
+        guildId: sampleGuildId,
+        subjectCodeOrId: 'BDA',
+        title: 'Lost Race',
+        category: 'Notes',
+        contributorId: sampleStudentId,
+        filename: 'Race.pdf',
+        mimeType: 'application/pdf',
+        fileBuffer: Buffer.from('%PDF-1.4 race content'),
+        isStaffVerified: false,
+      });
+
+      expect(result.status).toBe('upload_failed');
+      if (result.status === 'upload_failed') {
+        expect(result.errorCode).toBe('CLAIM_FAILED');
+      }
+      expect(mockDrive.uploadFile).not.toHaveBeenCalled();
+    });
+
+    // Scenario 8: Idempotent re-submission (reuses verified existing Drive file)
+    it('Scenario 8: Reuses existing verified Google Drive file without re-uploading', async () => {
+      const contentBuf = Buffer.from('%PDF-1.4 idempotent content');
+      const contentSha = crypto.createHash('sha256').update(contentBuf).digest('hex');
+
+      vi.spyOn(submissionRepo, 'createSubmissionIntent').mockResolvedValueOnce({
+        created: false,
+        submission: {
+          id: 'sub-idempotent-reuse',
+          idempotencyKey: `${sampleGuildId}:${sampleStudentId}:${contentSha}`,
+          guildId: sampleGuildId,
+          contributorId: sampleStudentId,
+          subjectId: sampleSubjectId,
+          title: 'Idempotent File',
+          description: null,
+          category: 'Notes',
+          categories: ['Notes'],
+          filename: 'Idempotent.pdf',
+          mimeType: 'application/pdf',
+          fileSizeBytes: contentBuf.length,
+          contentSha256: contentSha,
+          status: 'upload_failed',
+          driveFileId: 'existing-drive-file-888',
+          resourceId: null,
+          isStaffVerified: false,
+          failureReason: 'Previous catalog insert had a glitch',
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        },
+      });
+
+      (mockDrive.verifyUploadedFile as any).mockResolvedValueOnce({
+        success: true,
+        data: {
+          verified: true,
+          file: {
+            id: 'existing-drive-file-888',
+            name: 'Idempotent.pdf',
+            mimeType: 'application/pdf',
+            sizeBytes: contentBuf.length,
+            webViewLink: 'https://drive.google.com/file/d/existing-drive-file-888/view',
+            isFolder: false,
+            parents: ['folder-bda-subfolder-123'],
+          },
+        },
+      });
+
+      vi.spyOn(submissionRepo, 'resetFailedSubmissionForRetry').mockResolvedValueOnce({} as any);
+      vi.spyOn(submissionRepo, 'claimForUpload').mockResolvedValueOnce({} as any);
+      vi.spyOn(submissionRepo, 'recordConfirmedUpload').mockResolvedValueOnce({} as any);
+      vi.spyOn(submissionRepo, 'linkResourceId').mockResolvedValueOnce({} as any);
+
+      vi.spyOn(resourceRepo, 'createResource').mockResolvedValueOnce({
+        id: 'res-reused-catalog',
+        guildId: sampleGuildId,
+        subjectId: sampleSubjectId,
+        title: 'Idempotent File',
+        url: 'https://drive.google.com/file/d/existing-drive-file-888/view',
+        category: 'Notes',
+        contributorId: sampleStudentId,
+        isPublished: false,
+        isActive: true,
+        submitterRole: 'student',
+        reviewStatus: 'pending',
+        syncStatus: 'synced',
+        driveFileId: 'existing-drive-file-888',
+        isPotentialDuplicate: false,
+        replacementStatus: 'none',
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      });
+
+      const result = await service.submitFileResource({
+        guildId: sampleGuildId,
+        subjectCodeOrId: 'BDA',
+        title: 'Idempotent File',
+        category: 'Notes',
+        contributorId: sampleStudentId,
+        filename: 'Idempotent.pdf',
+        mimeType: 'application/pdf',
+        fileBuffer: contentBuf,
+      });
+
+      expect(result.status).toBe('pending_review');
+      if (result.status === 'pending_review') {
+        expect(result.driveFileId).toBe('existing-drive-file-888');
+      }
+
+      // Invariant: verifyUploadedFile was called to verify existence, but uploadFile was NOT called!
+      expect(mockDrive.verifyUploadedFile).toHaveBeenCalledWith(
+        expect.objectContaining({ fileId: 'existing-drive-file-888' }),
+      );
+      expect(mockDrive.uploadFile).not.toHaveBeenCalled();
+    });
+
+    // Scenario 9: Drive API failure modes
+    it('Scenario 9: Handles timeout as pending_verification and quota/auth as upload_failed', async () => {
+      // 9a: Timeout
+      vi.spyOn(submissionRepo, 'createSubmissionIntent').mockResolvedValueOnce({
+        created: true,
+        submission: { id: 'sub-timeout', status: 'pending_upload' } as any,
+      });
+      vi.spyOn(submissionRepo, 'claimForUpload').mockResolvedValueOnce({} as any);
+      (mockDrive.uploadFile as any).mockResolvedValueOnce({
+        success: false,
+        error: { code: 'UNCERTAIN_OUTCOME', message: 'Upload connection timed out' },
+      });
+      const updateTimeoutSpy = vi.spyOn(submissionRepo, 'updateStatus').mockResolvedValueOnce({} as any);
+
+      const resTimeout = await service.submitFileResource({
+        guildId: sampleGuildId,
+        subjectCodeOrId: 'BDA',
+        title: 'Timeout Test',
+        category: 'Notes',
+        contributorId: sampleStudentId,
+        filename: 'Timeout.pdf',
+        mimeType: 'application/pdf',
+        fileBuffer: Buffer.from('%PDF-1.4 content'),
+      });
+
+      expect(resTimeout.status).toBe('pending_verification');
+      expect(updateTimeoutSpy).toHaveBeenCalledWith(
+        expect.objectContaining({ toStatus: 'pending_verification' }),
+      );
+
+      // 9b: Quota exceeded (403)
+      vi.spyOn(submissionRepo, 'createSubmissionIntent').mockResolvedValueOnce({
+        created: true,
+        submission: { id: 'sub-quota', status: 'pending_upload' } as any,
+      });
+      vi.spyOn(submissionRepo, 'claimForUpload').mockResolvedValueOnce({} as any);
+      (mockDrive.uploadFile as any).mockResolvedValueOnce({
+        success: false,
+        error: {
+          code: 'QUOTA_EXCEEDED',
+          statusCode: 403,
+          reason: 'storageQuotaExceeded',
+          message: 'Drive storage quota exceeded',
+        },
+      });
+      const updateQuotaSpy = vi.spyOn(submissionRepo, 'updateStatus').mockResolvedValueOnce({} as any);
+
+      const resQuota = await service.submitFileResource({
+        guildId: sampleGuildId,
+        subjectCodeOrId: 'BDA',
+        title: 'Quota Test',
+        category: 'Notes',
+        contributorId: sampleStudentId,
+        filename: 'Quota.pdf',
+        mimeType: 'application/pdf',
+        fileBuffer: Buffer.from('%PDF-1.4 content'),
+      });
+
+      expect(resQuota.status).toBe('upload_failed');
+      if (resQuota.status === 'upload_failed') {
+        expect(resQuota.errorCode).toBe('QUOTA_EXCEEDED');
+      }
+      expect(updateQuotaSpy).toHaveBeenCalledWith(
+        expect.objectContaining({ toStatus: 'upload_failed' }),
+      );
+    });
+
+    // Scenario 10: Moderation queue visibility explanation
+    it('Scenario 10: Explains empty review queue by verifying getPendingResources queries resources only', async () => {
+      // /resource-review queue queries resourceRepo.getPendingResources
+      // Staged submissions that fail upload or verification NEVER reach resources catalog,
+      // which is why the staff review queue was empty despite user upload failures!
+      queryMock.mockResolvedValueOnce({ rows: [] });
+
+      const pendingItems = await resourceRepo.getPendingResources(sampleGuildId, 10, 0);
+      expect(pendingItems).toEqual([]);
+
+      // Verify the query targeted the resources catalog table
+      expect(queryMock).toHaveBeenCalledTimes(1);
+      const sqlCall = queryMock.mock.calls[0]![0];
+      expect(sqlCall).toContain('FROM resources');
+      expect(sqlCall).toContain("review_status = 'pending'");
+    });
+
+    // Scenario 11: Recovery queue visibility
+    it('Scenario 11: listSubmissionsForRecovery discovers pending_verification and stale uploading items', async () => {
+      queryMock.mockResolvedValueOnce({
+        rows: [
+          {
+            id: 'sub-rec-1',
+            idempotency_key: 'key-rec-1',
+            guild_id: sampleGuildId,
+            contributor_id: sampleStudentId,
+            subject_id: sampleSubjectId,
+            title: 'Stuck in Verification',
+            description: null,
+            category: 'Notes',
+            categories: ['Notes'],
+            filename: 'Notes.pdf',
+            mime_type: 'application/pdf',
+            file_size_bytes: '1024',
+            content_sha256: 'sha-rec-1',
+            status: 'pending_verification',
+            drive_file_id: 'drive-rec-1',
+            resource_id: null,
+            is_staff_verified: false,
+            failure_reason: 'Destination folder mismatch',
+            created_at: new Date(),
+            updated_at: new Date(),
+          },
+          {
+            id: 'sub-rec-2',
+            idempotency_key: 'key-rec-2',
+            guild_id: sampleGuildId,
+            contributor_id: sampleStudentId,
+            subject_id: sampleSubjectId,
+            title: 'Stale Abandoned Lease',
+            description: null,
+            category: 'Notes',
+            categories: ['Notes'],
+            filename: 'Notes2.pdf',
+            mime_type: 'application/pdf',
+            file_size_bytes: '1024',
+            content_sha256: 'sha-rec-2',
+            status: 'uploading',
+            drive_file_id: null,
+            resource_id: null,
+            is_staff_verified: false,
+            failure_reason: null,
+            created_at: new Date(Date.now() - 600000),
+            updated_at: new Date(Date.now() - 600000),
+          },
+        ],
+      });
+
+      const recoveryItems = await submissionRepo.listSubmissionsForRecovery(sampleGuildId, 10);
+      expect(recoveryItems).toHaveLength(2);
+      expect(recoveryItems[0]!.status).toBe('pending_verification');
+      expect(recoveryItems[1]!.status).toBe('uploading');
+
+      // Verify SQL contains the 5-minute stale uploading condition
+      const sqlCall = queryMock.mock.calls[0]![0];
+      expect(sqlCall).toContain("status = 'pending_verification'");
+      expect(sqlCall).toContain("status = 'uploading'");
+      expect(sqlCall).toContain("($3 || ' seconds')::INTERVAL");
+    });
+
+    // Scenario 12: Security validations
+    it('Scenario 12: Rejects path traversal filenames, disallowed MIME types, and oversized files', async () => {
+      // 12a: Path traversal filename
+      const resTraversal = await service.submitFileResource({
+        guildId: sampleGuildId,
+        subjectCodeOrId: 'BDA',
+        title: 'Traversal',
+        category: 'Notes',
+        contributorId: sampleStudentId,
+        filename: '../../etc/passwd',
+        mimeType: 'application/pdf',
+        fileBuffer: Buffer.from('%PDF-1.4 safe content'),
+      });
+      expect(resTraversal.status).toBe('upload_failed');
+      if (resTraversal.status === 'upload_failed') {
+        expect(resTraversal.errorCode).toBe('INVALID_FILENAME');
+      }
+
+      // 12b: Disallowed MIME type (executable)
+      const resMime = await service.submitFileResource({
+        guildId: sampleGuildId,
+        subjectCodeOrId: 'BDA',
+        title: 'Malware',
+        category: 'Notes',
+        contributorId: sampleStudentId,
+        filename: 'malicious.exe',
+        mimeType: 'application/x-msdownload',
+        fileBuffer: Buffer.from('MZ binary executable content'),
+      });
+      expect(resMime.status).toBe('upload_failed');
+      if (resMime.status === 'upload_failed') {
+        expect(resMime.errorCode).toBe('INVALID_MIME_TYPE');
+      }
+
+      // 12c: File too large (>25 MB)
+      const oversizedBuf = Buffer.alloc(26 * 1024 * 1024);
+      const resOversized = await service.submitFileResource({
+        guildId: sampleGuildId,
+        subjectCodeOrId: 'BDA',
+        title: 'Huge File',
+        category: 'Notes',
+        contributorId: sampleStudentId,
+        filename: 'Huge.pdf',
+        mimeType: 'application/pdf',
+        fileBuffer: oversizedBuf,
+      });
+      expect(resOversized.status).toBe('upload_failed');
+      if (resOversized.status === 'upload_failed') {
+        expect(resOversized.errorCode).toBe('FILE_TOO_LARGE');
+      }
+
+      // None of these reached Drive
+      expect(mockDrive.uploadFile).not.toHaveBeenCalled();
     });
   });
 });

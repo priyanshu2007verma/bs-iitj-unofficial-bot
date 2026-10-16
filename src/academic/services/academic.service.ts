@@ -10,7 +10,12 @@ import {
 import { SubjectRepository } from '../repositories/subject.repository.js';
 import { ResourceRepository } from '../repositories/resource.repository.js';
 import { ResourceSubmissionRepository } from '../repositories/resource-submission.repository.js';
-import { GoogleDriveService } from './google-drive.service.js';
+import {
+  GoogleDriveService,
+  ALLOWED_MIME_TYPES,
+  MAX_UPLOAD_SIZE_BYTES,
+} from './google-drive.service.js';
+import { logger } from '../../shared/logger.js';
 import {
   createResourceSchema,
   CreateResourceInput,
@@ -159,6 +164,52 @@ export class AcademicService {
   async submitFileResource(input: SubmitFileResourceInput): Promise<SubmissionResult> {
     const validated = submitFileResourceSchema.parse(input);
 
+    // Validate filename (no path traversal, non-empty, max 255 chars)
+    const trimmedFilename = (validated.filename ?? '').trim();
+    if (
+      !trimmedFilename ||
+      trimmedFilename.includes('/') ||
+      trimmedFilename.includes('\\') ||
+      trimmedFilename.includes('..')
+    ) {
+      return {
+        status: 'upload_failed',
+        submissionId: '',
+        message: 'Invalid filename: path traversal sequences and separators are not permitted.',
+        errorCode: 'INVALID_FILENAME',
+      };
+    }
+
+    // Validate MIME type
+    const normalizedMimeType = (validated.mimeType ?? '').trim().toLowerCase();
+    if (!normalizedMimeType || !ALLOWED_MIME_TYPES.has(normalizedMimeType)) {
+      return {
+        status: 'upload_failed',
+        submissionId: '',
+        message: `MIME type "${validated.mimeType}" is not permitted for study resource uploads.`,
+        errorCode: 'INVALID_MIME_TYPE',
+      };
+    }
+
+    // Validate file buffer
+    if (!input.fileBuffer || !Buffer.isBuffer(input.fileBuffer) || input.fileBuffer.length === 0) {
+      return {
+        status: 'upload_failed',
+        submissionId: '',
+        message: 'File content must be a non-empty Buffer.',
+        errorCode: 'EMPTY_FILE',
+      };
+    }
+
+    if (input.fileBuffer.length > MAX_UPLOAD_SIZE_BYTES) {
+      return {
+        status: 'upload_failed',
+        submissionId: '',
+        message: `File size (${input.fileBuffer.length} bytes) exceeds maximum permitted limit of 25 MB.`,
+        errorCode: 'FILE_TOO_LARGE',
+      };
+    }
+
     // 1. Resolve subject first (fail-fast before any Drive API operation)
     const subject = await this.subjectRepo.getSubjectByCodeOrId(
       validated.guildId,
@@ -181,9 +232,30 @@ export class AcademicService {
     const submitterRole = isStaff ? 'staff' : 'student';
     const reviewStatus = isStaff ? 'approved' : 'pending';
     const isPublished = isStaff;
+    const STALE_LEASE_THRESHOLD_MS = 5 * 60 * 1000; // 5 minutes
+
+    let activeSubmissionId: string = submissionId;
+    let reusableVerifiedDriveFile: import('./google-drive.service.js').DriveFileMetadata | null = null;
+    let targetParentFolderId: string | undefined = undefined;
+
+    // Resolve Drive service
+    const driveService = this.driveService;
+
+    // Resolve target destination folder if Drive is available
+    if (
+      driveService &&
+      driveService.getStatus().status === 'ready' &&
+      typeof driveService.resolveOrCreateSubjectFolder === 'function'
+    ) {
+      const folderRes = await driveService.resolveOrCreateSubjectFolder(subject.code);
+      if (folderRes.success && folderRes.data.id) {
+        targetParentFolderId = folderRes.data.id;
+      } else if (typeof driveService.getRootFolderId === 'function') {
+        targetParentFolderId = driveService.getRootFolderId() ?? undefined;
+      }
+    }
 
     // 3. Staging persistence before upload (if submissionRepo is injected)
-    let activeSubmissionId: string = submissionId;
     if (this.submissionRepo) {
       try {
         const intentResult = await this.submissionRepo.createSubmissionIntent({
@@ -224,14 +296,28 @@ export class AcademicService {
             };
           }
 
+          // In-flight upload check with stale lease recovery
           if (existing.status === 'uploading') {
-            return {
-              status: 'upload_failed',
+            const updatedAtTime = existing.updatedAt ? new Date(existing.updatedAt).getTime() : 0;
+            const isStale = Date.now() - updatedAtTime > STALE_LEASE_THRESHOLD_MS;
+
+            if (!isStale) {
+              return {
+                status: 'upload_failed',
+                submissionId: existing.id,
+                message: 'An upload for this file is already in progress. Please wait a moment.',
+                errorCode: 'CONCURRENT_UPLOAD',
+              };
+            }
+
+            logger.warn('Reclaiming stale/abandoned upload lease for submission', {
               submissionId: existing.id,
-              message: 'An upload for this file is already in progress. Please wait a moment.',
-              errorCode: 'CONCURRENT_UPLOAD',
-            };
+              lastUpdated: existing.updatedAt,
+            });
+            // Eligible for stale lease reclamation in claimForUpload
           }
+
+          // If already published or reviewed, return existing resource
           if (existing.status === 'approved' || existing.status === 'pending_review') {
             if (existing.resourceId) {
               const res = await this.resourceRepo.getResourceById(
@@ -250,115 +336,154 @@ export class AcademicService {
               }
             }
           }
-          if (existing.status === 'pending_verification') {
-            return {
-              status: 'pending_verification',
-              submissionId: existing.id,
-              message:
-                'A previous upload attempt for this file is pending verification. Please await manual reconciliation before retrying.',
-              error: existing.failureReason ?? 'Uncertain outcome awaiting reconciliation',
-              filename: existing.filename,
-            };
+
+          // If existing submission already has a driveFileId, verify before re-uploading (idempotent reuse)
+          if (
+            existing.driveFileId &&
+            driveService &&
+            driveService.getStatus().status === 'ready' &&
+            typeof driveService.verifyUploadedFile === 'function'
+          ) {
+            const verifyExisting = await driveService.verifyUploadedFile({
+              fileId: existing.driveFileId,
+              expectedName: validated.filename,
+              expectedParentFolderId: targetParentFolderId,
+            });
+
+            if (verifyExisting.success && verifyExisting.data?.verified && verifyExisting.data.file) {
+              reusableVerifiedDriveFile = verifyExisting.data.file;
+              logger.info('Reusing existing verified Google Drive file for idempotent submission', {
+                submissionId: existing.id,
+                driveFileId: existing.driveFileId,
+              });
+            }
           }
 
-          if (existing.status === 'upload_failed') {
-            // Safety invariant: if a Drive file was created before failure, do not retry blindly
-            if (existing.driveFileId) {
-              const updated = await this.submissionRepo.updateStatus({
-                guildId: validated.guildId,
-                submissionId: existing.id,
-                fromStatus: 'upload_failed',
-                toStatus: 'pending_verification',
-                failureReason:
-                  existing.failureReason ?? 'Drive file created without catalog linkage',
-              });
-
-              if (!updated) {
-                // Concurrent status change occurred; re-read latest state
-                const latest = await this.submissionRepo.getById(
-                  validated.guildId,
-                  existing.id,
-                );
-                if (latest) {
-                  if (latest.status === 'pending_verification') {
-                    return {
-                      status: 'pending_verification',
-                      submissionId: latest.id,
-                      message:
-                        'A previous upload attempt for this file is pending verification. Please await manual reconciliation before retrying.',
-                      error: latest.failureReason ?? 'Uncertain outcome awaiting reconciliation',
-                      filename: latest.filename,
-                    };
-                  }
-                  if (latest.status === 'approved' || latest.status === 'pending_review') {
-                    if (latest.resourceId) {
-                      const res = await this.resourceRepo.getResourceById(
-                        validated.guildId,
-                        latest.resourceId,
-                        { requireApproved: false },
-                      );
-                      if (res) {
-                        return {
-                          status: latest.status,
-                          submissionId: latest.id,
-                          resource: res,
-                          driveFileId: latest.driveFileId ?? '',
-                          message: `Submission already processed (${latest.status}).`,
-                        };
-                      }
-                    }
-                  }
-                  if (latest.status === 'uploading') {
-                    return {
-                      status: 'upload_failed',
-                      submissionId: latest.id,
-                      message:
-                        'An upload for this file is already in progress. Please wait a moment.',
-                      errorCode: 'CONCURRENT_UPLOAD',
-                    };
-                  }
-                }
-
+          if (existing.status === 'upload_failed' || existing.status === 'pending_verification') {
+            if (reusableVerifiedDriveFile) {
+              // Atomically reset the submission back to 'pending_upload' so it can be claimed and finalized
+              const reset = await this.submissionRepo.resetFailedSubmissionForRetry(
+                validated.guildId,
+                existing.id,
+              );
+              if (!reset) {
                 return {
                   status: 'upload_failed',
                   submissionId: existing.id,
                   message:
-                    'Could not stage failed submission for verification. The submission state changed concurrently.',
+                    'Could not claim submission for retry. Another process or upload is already handling this submission.',
                   errorCode: 'CONCURRENT_UPLOAD',
                 };
               }
-
+            } else if (existing.status === 'pending_verification') {
               return {
                 status: 'pending_verification',
-                submissionId: updated.id,
-                message:
-                  'A previous upload attempt created a Drive file but failed to complete. Staged for staff reconciliation; do not retry blindly.',
-                error: updated.failureReason ?? 'Drive file created without catalog linkage',
-                filename: updated.filename,
-              };
-            }
-
-            // Atomically reset the failed submission back to 'pending_upload'
-            const reset = await this.submissionRepo.resetFailedSubmissionForRetry(
-              validated.guildId,
-              existing.id,
-            );
-            if (!reset) {
-              return {
-                status: 'upload_failed',
                 submissionId: existing.id,
                 message:
-                  'Could not claim submission for retry. Another process or upload is already handling this submission.',
-                errorCode: 'CONCURRENT_UPLOAD',
+                  'A previous upload attempt for this file is pending verification. Please await manual reconciliation before retrying.',
+                error: existing.failureReason ?? 'Uncertain outcome awaiting reconciliation',
+                filename: existing.filename,
               };
+            } else if (existing.status === 'upload_failed') {
+              // Safety invariant: if a Drive file was created before failure, do not retry blindly
+              if (existing.driveFileId) {
+                const updated = await this.submissionRepo.updateStatus({
+                  guildId: validated.guildId,
+                  submissionId: existing.id,
+                  fromStatus: 'upload_failed',
+                  toStatus: 'pending_verification',
+                  failureReason:
+                    existing.failureReason ?? 'Drive file created without catalog linkage',
+                });
+
+                if (!updated) {
+                  // Concurrent status change occurred; re-read latest state
+                  const latest = await this.submissionRepo.getById(
+                    validated.guildId,
+                    existing.id,
+                  );
+                  if (latest) {
+                    if (latest.status === 'pending_verification') {
+                      return {
+                        status: 'pending_verification',
+                        submissionId: latest.id,
+                        message:
+                          'A previous upload attempt for this file is pending verification. Please await manual reconciliation before retrying.',
+                        error: latest.failureReason ?? 'Uncertain outcome awaiting reconciliation',
+                        filename: latest.filename,
+                      };
+                    }
+                    if (latest.status === 'approved' || latest.status === 'pending_review') {
+                      if (latest.resourceId) {
+                        const res = await this.resourceRepo.getResourceById(
+                          validated.guildId,
+                          latest.resourceId,
+                          { requireApproved: false },
+                        );
+                        if (res) {
+                          return {
+                            status: latest.status,
+                            submissionId: latest.id,
+                            resource: res,
+                            driveFileId: latest.driveFileId ?? '',
+                            message: `Submission already processed (${latest.status}).`,
+                          };
+                        }
+                      }
+                    }
+                    if (latest.status === 'uploading') {
+                      return {
+                        status: 'upload_failed',
+                        submissionId: latest.id,
+                        message:
+                          'An upload for this file is already in progress. Please wait a moment.',
+                        errorCode: 'CONCURRENT_UPLOAD',
+                      };
+                    }
+                  }
+
+                  return {
+                    status: 'upload_failed',
+                    submissionId: existing.id,
+                    message:
+                      'Could not stage failed submission for verification. The submission state changed concurrently.',
+                    errorCode: 'CONCURRENT_UPLOAD',
+                  };
+                }
+
+                return {
+                  status: 'pending_verification',
+                  submissionId: updated.id,
+                  message:
+                    'A previous upload attempt created a Drive file but failed to complete. Staged for staff reconciliation; do not retry blindly.',
+                  error: updated.failureReason ?? 'Drive file created without catalog linkage',
+                  filename: updated.filename,
+                };
+              }
+
+              // Atomically reset the failed submission back to 'pending_upload'
+              const reset = await this.submissionRepo.resetFailedSubmissionForRetry(
+                validated.guildId,
+                existing.id,
+              );
+              if (!reset) {
+                return {
+                  status: 'upload_failed',
+                  submissionId: existing.id,
+                  message:
+                    'Could not claim submission for retry. Another process or upload is already handling this submission.',
+                  errorCode: 'CONCURRENT_UPLOAD',
+                };
+              }
             }
           }
         }
 
-        // Atomically claim the submission for upload ('pending_upload' -> 'uploading')
+        // Atomically claim the submission for upload ('pending_upload' -> 'uploading' or reclaim stale 'uploading')
         const claimed = await this.submissionRepo.claimForUpload(
           validated.guildId,
           activeSubmissionId,
+          300,
         );
         if (!claimed) {
           if (!intentResult.created) {
@@ -406,7 +531,6 @@ export class AcademicService {
     }
 
     // 4. Resolve Drive service
-    const driveService = this.driveService;
     if (!driveService) {
       if (this.submissionRepo) {
         await this.submissionRepo
@@ -427,8 +551,8 @@ export class AcademicService {
       };
     }
 
-    const status = driveService.getStatus();
-    if (status.status !== 'ready') {
+    const driveStatus = driveService.getStatus();
+    if (driveStatus.status !== 'ready') {
       if (this.submissionRepo) {
         await this.submissionRepo
           .updateStatus({
@@ -436,83 +560,148 @@ export class AcademicService {
             submissionId: activeSubmissionId,
             fromStatus: 'uploading',
             toStatus: 'upload_failed',
-            failureReason: `Google Drive is unavailable: ${status.reason}`,
+            failureReason: `Google Drive is unavailable: ${driveStatus.reason}`,
           })
           .catch(() => {});
       }
       return {
         status: 'upload_failed',
         submissionId: activeSubmissionId,
-        message: `Google Drive is unavailable: ${status.reason}`,
+        message: `Google Drive is unavailable: ${driveStatus.reason}`,
         errorCode: 'UNAVAILABLE',
       };
     }
 
-    // 5. Perform Drive upload (State: uploading)
-    const uploadResult = await driveService.uploadFile({
-      content: input.fileBuffer,
-      filename: validated.filename,
-      mimeType: validated.mimeType,
-      description: validated.description ?? undefined,
-    });
+    let uploadedFile: import('./google-drive.service.js').DriveFileMetadata;
 
-    // 6. Handle Uncertain Outcome (Network timeouts, socket resets after transmission)
-    if (!uploadResult.success && uploadResult.error.code === 'UNCERTAIN_OUTCOME') {
-      if (this.submissionRepo) {
-        await this.submissionRepo
-          .updateStatus({
-            guildId: validated.guildId,
-            submissionId: activeSubmissionId,
-            fromStatus: 'uploading',
-            toStatus: 'pending_verification',
-            failureReason: uploadResult.error.message,
-          })
-          .catch(() => {});
-      }
-      return {
-        status: 'pending_verification',
-        submissionId: activeSubmissionId,
-        message:
-          'Upload connection timed out or was interrupted. The file may or may not have been saved in Google Drive. Submission has entered pending verification for reconciliation.',
-        error: uploadResult.error.message,
+    // 5. If we have a verified reusable Drive file from a retried submission, skip upload
+    if (reusableVerifiedDriveFile) {
+      uploadedFile = reusableVerifiedDriveFile;
+    } else {
+      // 6. Perform Drive upload (State: uploading)
+      const uploadResult = await driveService.uploadFile({
+        content: input.fileBuffer,
         filename: validated.filename,
-      };
-    }
+        mimeType: validated.mimeType,
+        description: validated.description ?? undefined,
+        parentFolderId: targetParentFolderId,
+        subjectCode: subject.code,
+      });
 
-    // 7. Handle Definite Failure (State: upload_failed)
-    if (!uploadResult.success) {
-      if (this.submissionRepo) {
-        await this.submissionRepo
-          .updateStatus({
-            guildId: validated.guildId,
-            submissionId: activeSubmissionId,
-            fromStatus: 'uploading',
-            toStatus: 'upload_failed',
-            failureReason: uploadResult.error.message,
-          })
-          .catch(() => {});
+      // Handle Uncertain Outcome (Network timeouts, socket resets after transmission)
+      if (!uploadResult.success && uploadResult.error.code === 'UNCERTAIN_OUTCOME') {
+        if (this.submissionRepo) {
+          await this.submissionRepo
+            .updateStatus({
+              guildId: validated.guildId,
+              submissionId: activeSubmissionId,
+              fromStatus: 'uploading',
+              toStatus: 'pending_verification',
+              failureReason: uploadResult.error.message,
+            })
+            .catch(() => {});
+        }
+        return {
+          status: 'pending_verification',
+          submissionId: activeSubmissionId,
+          message:
+            'Upload connection timed out or was interrupted. The file may or may not have been saved in Google Drive. Submission has entered pending verification for reconciliation.',
+          error: uploadResult.error.message,
+          filename: validated.filename,
+        };
       }
-      return {
-        status: 'upload_failed',
-        submissionId: activeSubmissionId,
-        message: uploadResult.error.message,
-        errorCode: uploadResult.error.code,
-        statusCode: uploadResult.error.statusCode,
-        reason: uploadResult.error.reason,
-      };
+
+      // Handle Definite Failure (State: upload_failed)
+      if (!uploadResult.success) {
+        if (this.submissionRepo) {
+          await this.submissionRepo
+            .updateStatus({
+              guildId: validated.guildId,
+              submissionId: activeSubmissionId,
+              fromStatus: 'uploading',
+              toStatus: 'upload_failed',
+              failureReason: uploadResult.error.message,
+            })
+            .catch(() => {});
+        }
+        return {
+          status: 'upload_failed',
+          submissionId: activeSubmissionId,
+          message: uploadResult.error.message,
+          errorCode: uploadResult.error.code,
+          statusCode: uploadResult.error.statusCode,
+          reason: uploadResult.error.reason,
+        };
+      }
+
+      uploadedFile = uploadResult.data;
     }
 
-    // 8. Upload Succeeded - Record confirmed Drive file ID in staging BEFORE resource insertion!
-    const uploadedFile = uploadResult.data;
+    // 7. MANDATORY POST-UPLOAD VERIFICATION BEFORE PERSISTING SUCCESS
+    // Confirm the file actually exists in Google Drive, has matching name, and is in target folder
+    const expectedParent =
+      targetParentFolderId ||
+      (typeof driveService.getRootFolderId === 'function' ? driveService.getRootFolderId() : '') ||
+      '';
+
+    let verifiedFile = uploadedFile;
+
+    if (!reusableVerifiedDriveFile && typeof driveService.verifyUploadedFile === 'function') {
+      const verifyResult = await driveService.verifyUploadedFile({
+        fileId: uploadedFile.id,
+        expectedName: validated.filename,
+        expectedParentFolderId: expectedParent,
+      });
+
+      if (!verifyResult.success || !verifyResult.data?.verified) {
+        const verifyReason =
+          !verifyResult.success
+            ? `Post-upload verification request failed: ${verifyResult.error.message}`
+            : `Post-upload verification failed: ${verifyResult.data?.reason ?? 'file not verified in destination folder'}`;
+
+        logger.warn('Google Drive post-upload verification failed', {
+          submissionId: activeSubmissionId,
+          driveFileId: uploadedFile.id,
+          expectedFolder: expectedParent,
+          reason: verifyReason,
+        });
+
+        if (this.submissionRepo) {
+          await this.submissionRepo
+            .updateStatus({
+              guildId: validated.guildId,
+              submissionId: activeSubmissionId,
+              fromStatus: 'uploading',
+              toStatus: 'pending_verification',
+              driveFileId: uploadedFile.id,
+              failureReason: verifyReason,
+            })
+            .catch(() => {});
+        }
+
+        return {
+          status: 'pending_verification',
+          submissionId: activeSubmissionId,
+          driveFileId: uploadedFile.id,
+          filename: validated.filename,
+          message: `File upload succeeded but verification in destination folder failed. Staged for staff recovery: ${verifyReason}`,
+          error: verifyReason,
+        };
+      }
+
+      verifiedFile = verifyResult.data.file ?? uploadedFile;
+    }
+
+    // 8. Upload Verified - Record confirmed Drive file ID in staging BEFORE resource insertion!
     const driveUrl =
-      uploadedFile.webViewLink ?? `https://drive.google.com/file/d/${uploadedFile.id}/view`;
+      verifiedFile.webViewLink ?? `https://drive.google.com/file/d/${verifiedFile.id}/view`;
 
     if (this.submissionRepo) {
       await this.submissionRepo
         .recordConfirmedUpload({
           guildId: validated.guildId,
           submissionId: activeSubmissionId,
-          driveFileId: uploadedFile.id,
+          driveFileId: verifiedFile.id,
           nextStatus: isStaff ? 'approved' : 'pending_review',
         })
         .catch(() => {});
@@ -533,7 +722,7 @@ export class AcademicService {
         reviewStatus,
         isPublished,
         isActive: true,
-        driveFileId: uploadedFile.id,
+        driveFileId: verifiedFile.id,
         categories: validated.categories,
       });
     } catch (err: unknown) {
@@ -544,7 +733,7 @@ export class AcademicService {
       return {
         status: 'upload_failed',
         submissionId: activeSubmissionId,
-        message: `File was uploaded to Drive (${uploadedFile.id}), but resource catalog record creation failed: ${errorMsg}. Staged for recovery.`,
+        message: `File was uploaded and verified in Drive (${verifiedFile.id}), but resource catalog record creation failed: ${errorMsg}. Staged for recovery.`,
         errorCode: 'RESOURCE_CREATION_FAILED',
       };
     }
@@ -561,8 +750,8 @@ export class AcademicService {
         status: 'approved',
         submissionId: activeSubmissionId,
         resource,
-        driveFileId: uploadedFile.id,
-        message: `Resource "${resource.title}" uploaded and published successfully.`,
+        driveFileId: verifiedFile.id,
+        message: `Resource "${resource.title}" uploaded, verified in Google Drive, and published successfully.`,
       };
     }
 
@@ -570,8 +759,8 @@ export class AcademicService {
       status: 'pending_review',
       submissionId: activeSubmissionId,
       resource,
-      driveFileId: uploadedFile.id,
-      message: `Resource "${resource.title}" uploaded successfully and queued for staff moderation.`,
+      driveFileId: verifiedFile.id,
+      message: `Resource "${resource.title}" uploaded, verified in Google Drive, and queued for staff moderation.`,
     };
   }
 
