@@ -830,6 +830,72 @@ export class ScheduleRepository {
   }
 
   /**
+   * Atomically claims a specific correction notice for immediate dispatch using FOR UPDATE SKIP LOCKED.
+   * Prevents concurrent dispatch with background outbox workers.
+   */
+  async claimCorrectionNoticeById(
+    id: string,
+    workerId: string = 'immediate-dispatch',
+    leaseSeconds: number = 300,
+  ): Promise<CorrectionNoticeOutboxEntry | null> {
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+
+      const selectSql = `
+        SELECT *
+        FROM schedule_correction_outbox
+        WHERE id = $1
+          AND (
+            status = 'pending'
+            OR (status = 'processing' AND lease_expires_at < NOW())
+          )
+          AND attempts < max_attempts
+        FOR UPDATE SKIP LOCKED;
+      `;
+
+      const res = await client.query(selectSql, [id]);
+      if (res.rowCount === 0 || !res.rows[0]) {
+        await client.query('COMMIT');
+        return null;
+      }
+
+      await client.query(
+        `
+        UPDATE schedule_correction_outbox
+        SET status = 'processing',
+            locked_by = $1,
+            locked_at = NOW(),
+            lease_expires_at = NOW() + ($2 || ' seconds')::INTERVAL,
+            attempts = attempts + 1,
+            updated_at = NOW()
+        WHERE id = $3;
+        `,
+        [workerId, leaseSeconds, id],
+      );
+
+      await client.query('COMMIT');
+      return this.mapCorrectionNotice(res.rows[0]);
+    } catch (err) {
+      await client.query('ROLLBACK');
+      const isRelationNotFound =
+        typeof err === 'object' &&
+        err !== null &&
+        (('code' in err && (err as { code: string }).code === '42P01') ||
+          ('message' in err &&
+            String((err as { message: string }).message).includes(
+              'relation "schedule_correction_outbox" does not exist',
+            )));
+      if (isRelationNotFound) {
+        return null;
+      }
+      throw err;
+    } finally {
+      client.release();
+    }
+  }
+
+  /**
    * Marks a correction notice as successfully sent in Discord.
    */
   async markCorrectionNoticeSent(id: string, discordMessageId: string): Promise<void> {

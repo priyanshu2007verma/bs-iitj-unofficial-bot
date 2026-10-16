@@ -238,7 +238,26 @@ export class SchedulerWorker {
         }
       }
 
-      // 5. Periodic Data Retention & Cleanup tick (isolated from other background tasks)
+      // 5. Periodic Schedule Correction Outbox recovery sweep (isolated from other background tasks)
+      if (typeof this.scheduleService?.processPendingCorrectionNotices === 'function') {
+        try {
+          const outboxResult =
+            await this.scheduleService.processPendingCorrectionNotices('scheduler-worker');
+          if (outboxResult.processed > 0) {
+            logger.info('Processed pending schedule correction notices from outbox', {
+              processed: outboxResult.processed,
+              sent: outboxResult.sent,
+              failed: outboxResult.failed,
+            });
+          }
+        } catch (outboxErr) {
+          logger.error('Error during schedule correction outbox processing in SchedulerWorker', {
+            error: outboxErr instanceof Error ? outboxErr.message : String(outboxErr),
+          });
+        }
+      }
+
+      // 6. Periodic Data Retention & Cleanup tick (isolated from other background tasks)
       if (this.retentionService) {
         try {
           await this.retentionService.executeCleanup();
@@ -249,7 +268,7 @@ export class SchedulerWorker {
         }
       }
 
-      // 6. Periodic Moodle Calendar Sync tick (isolated from reminder jobs and retention cleanup)
+      // 7. Periodic Moodle Calendar Sync tick (isolated from reminder jobs and retention cleanup)
       if (this.calendarSyncService && this.enableCalendarSync) {
         const now = Date.now();
         if (now - this.lastCalendarSyncAt >= this.calendarSyncIntervalMs) {

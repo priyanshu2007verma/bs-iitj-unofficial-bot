@@ -31,6 +31,8 @@ export class ScheduleService {
     private readonly discordClient?: Client,
   ) {}
 
+  private isProcessingOutbox = false;
+
   /**
    * Creates an academic event and immediately materializes occurrences and reminder jobs
    * for the next 28 days forward.
@@ -389,9 +391,26 @@ export class ScheduleService {
       // 2. Publish separate correction notice if requested (defaults to true)
       if (input.publishCorrectionNotice !== false) {
         if (enqueuedNotice) {
-          const dispatchRes = await this.dispatchCorrectionNotice(enqueuedNotice);
-          correctionNoticeSent = dispatchRes.sent;
-          correctionNoticeMessageId = dispatchRes.messageId ?? null;
+          let noticeToDispatch: CorrectionNoticeOutboxEntry | null = enqueuedNotice;
+          if (typeof this.scheduleRepo.claimCorrectionNoticeById === 'function') {
+            const claimed = await this.scheduleRepo.claimCorrectionNoticeById(
+              enqueuedNotice.id,
+              'immediate-dispatch',
+              300,
+            );
+            if (claimed) {
+              noticeToDispatch = claimed;
+            } else {
+              // Another worker (e.g. background tick) claimed it concurrently; skip immediate send
+              noticeToDispatch = null;
+            }
+          }
+
+          if (noticeToDispatch) {
+            const dispatchRes = await this.dispatchCorrectionNotice(noticeToDispatch);
+            correctionNoticeSent = dispatchRes.sent;
+            correctionNoticeMessageId = dispatchRes.messageId ?? null;
+          }
         } else {
           const noticeResult = await this.sendCorrectionNoticeDirect(
             input.guildId,
@@ -720,7 +739,23 @@ export class ScheduleService {
           reason,
         });
         if (enqueuedCancelNotice) {
-          await this.dispatchCorrectionNotice(enqueuedCancelNotice);
+          let noticeToDispatch: CorrectionNoticeOutboxEntry | null = enqueuedCancelNotice;
+          if (typeof this.scheduleRepo.claimCorrectionNoticeById === 'function') {
+            const claimed = await this.scheduleRepo.claimCorrectionNoticeById(
+              enqueuedCancelNotice.id,
+              'immediate-dispatch',
+              300,
+            );
+            if (claimed) {
+              noticeToDispatch = claimed;
+            } else {
+              noticeToDispatch = null;
+            }
+          }
+
+          if (noticeToDispatch) {
+            await this.dispatchCorrectionNotice(noticeToDispatch);
+          }
         } else {
           await this.sendCorrectionNoticeDirect(
             guildId,
@@ -941,6 +976,18 @@ export class ScheduleService {
       return { sent: true, messageId: notice.discord_message_id };
     }
 
+    // Double-check latest DB state if repository supports it to avoid resending an already-sent notice
+    if (typeof this.scheduleRepo.getCorrectionNoticeById === 'function') {
+      try {
+        const latest = await this.scheduleRepo.getCorrectionNoticeById(notice.id);
+        if (latest?.discord_message_id) {
+          return { sent: true, messageId: latest.discord_message_id };
+        }
+      } catch {
+        // Fall through cautiously if query fails non-fatally
+      }
+    }
+
     if (!this.discordClient) {
       await this.scheduleRepo.markCorrectionNoticeFailed(
         notice.id,
@@ -1018,32 +1065,42 @@ export class ScheduleService {
       return { processed: 0, sent: 0, failed: 0 };
     }
 
-    const pendingNotices = await this.scheduleRepo.claimPendingCorrectionNotices(workerId, 10, 300);
-    let sentCount = 0;
-    let failedCount = 0;
-
-    for (const notice of pendingNotices) {
-      try {
-        const result = await this.dispatchCorrectionNotice(notice);
-        if (result.sent) {
-          sentCount++;
-        } else {
-          failedCount++;
-        }
-      } catch (err) {
-        failedCount++;
-        logger.error('Unexpected error dispatching pending correction notice', {
-          noticeId: notice.id,
-          err,
-        });
-      }
+    if (this.isProcessingOutbox) {
+      logger.debug('Skipping overlapping outbox sweep; sweep already in progress', { workerId });
+      return { processed: 0, sent: 0, failed: 0 };
     }
 
-    return {
-      processed: pendingNotices.length,
-      sent: sentCount,
-      failed: failedCount,
-    };
+    this.isProcessingOutbox = true;
+    try {
+      const pendingNotices = await this.scheduleRepo.claimPendingCorrectionNotices(workerId, 10, 300);
+      let sentCount = 0;
+      let failedCount = 0;
+
+      for (const notice of pendingNotices) {
+        try {
+          const result = await this.dispatchCorrectionNotice(notice);
+          if (result.sent) {
+            sentCount++;
+          } else {
+            failedCount++;
+          }
+        } catch (err) {
+          failedCount++;
+          logger.error('Unexpected error dispatching pending correction notice', {
+            noticeId: notice.id,
+            err,
+          });
+        }
+      }
+
+      return {
+        processed: pendingNotices.length,
+        sent: sentCount,
+        failed: failedCount,
+      };
+    } finally {
+      this.isProcessingOutbox = false;
+    }
   }
 
   /**

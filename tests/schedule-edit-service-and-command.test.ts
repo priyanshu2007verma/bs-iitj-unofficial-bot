@@ -13,6 +13,7 @@ import { ReminderRepository } from '../src/scheduling/repositories/reminder.repo
 import { AnnouncementRepository } from '../src/announcements/repositories/announcement.repository.js';
 import { GuildConfigRepository } from '../src/database/repositories/guild-config.repository.js';
 import { CalendarSyncRepository } from '../src/calendar/repositories/calendar-sync.repository.js';
+import { SchedulerWorker } from '../src/scheduling/worker.js';
 import { handleScheduleEdit, scheduleEditDefinition } from '../src/commands/schedule-edit.js';
 import * as poolModule from '../src/database/pool.js';
 import type { AcademicEvent, CorrectionNoticeOutboxEntry, EventOccurrence } from '../src/scheduling/types.js';
@@ -263,6 +264,8 @@ describe('ScheduleService & /schedule-edit Command (Step 4)', () => {
       markCorrectionNoticeSent: vi.fn().mockResolvedValue(undefined),
       markCorrectionNoticeFailed: vi.fn().mockResolvedValue(undefined),
       getCorrectionNoticeById: vi.fn().mockResolvedValue(null),
+      getDistinctGuildIdsWithActiveEvents: vi.fn().mockResolvedValue([]),
+      getActiveEvents: vi.fn().mockResolvedValue([]),
     };
 
     mockReminderRepo = {
@@ -1370,6 +1373,315 @@ describe('ScheduleService & /schedule-edit Command (Step 4)', () => {
       expect(result).not.toBeNull();
       expect(result?.id).toBe('sub-pre-014');
       expect(result?.defaultRoleId).toBeNull();
+    });
+  });
+
+  describe('Step 14A Hardening: Correction Notice Outbox Background Recovery & Concurrency', () => {
+    const sampleOutboxEntry: CorrectionNoticeOutboxEntry = {
+      id: 'outbox-101',
+      guild_id: sampleGuildId,
+      event_id: sampleEventId,
+      occurrence_id: sampleOccurrenceId,
+      action: 'rescheduled',
+      target_channel_id: 'channel-999',
+      target_role_id: '1538571109430075499',
+      notice_title: 'Schedule Correction: Linear Algebra Lecture',
+      notice_content: '',
+      embed_data: {
+        title: '🗓️ Academic Schedule Rescheduled',
+        color: 0x5865f2,
+        description: 'Notice of schedule update.',
+      },
+      status: 'pending',
+      attempts: 0,
+      max_attempts: 5,
+      discord_message_id: null,
+      error_message: null,
+      locked_at: null,
+      locked_by: null,
+      lease_expires_at: null,
+      created_at: new Date(),
+      updated_at: new Date(),
+    };
+
+    it('processes pending correction notices during scheduled worker tick', async () => {
+      const mockOutboxEntry: CorrectionNoticeOutboxEntry = {
+        ...sampleOutboxEntry,
+        id: 'outbox-worker-tick-1',
+        notice_content: '📢 Attention <@&1538571109430075499> — Schedule Correction:',
+      };
+      mockScheduleRepo.claimPendingCorrectionNotices.mockResolvedValue([mockOutboxEntry]);
+
+      const mockChannel = {
+        isTextBased: () => true,
+        send: vi.fn().mockResolvedValue({ id: 'msg-worker-tick-1' }),
+      };
+      mockDiscordClient.channels.fetch.mockResolvedValue(mockChannel);
+
+      const service = new ScheduleService(
+        mockPool as unknown as Pool,
+        mockScheduleRepo as unknown as ScheduleRepository,
+        mockReminderRepo as unknown as ReminderRepository,
+        mockAnnouncementRepo as unknown as AnnouncementRepository,
+        mockGuildConfigRepo as unknown as GuildConfigRepository,
+        mockDiscordClient as unknown as import('discord.js').Client,
+      );
+
+      const reminderRepoMock = {
+        recoverStaleJobs: vi.fn().mockResolvedValue(0),
+        claimDueJobs: vi.fn().mockResolvedValue([]),
+      };
+      const notificationServiceMock = {
+        processJob: vi.fn().mockResolvedValue(undefined),
+      };
+
+      const worker = new SchedulerWorker(
+        reminderRepoMock as unknown as ReminderRepository,
+        service,
+        notificationServiceMock as unknown as import('../src/scheduling/services/notification.service.js').NotificationService,
+      );
+
+      worker.start();
+      await worker.tick();
+      await worker.stop();
+
+      expect(mockScheduleRepo.claimPendingCorrectionNotices).toHaveBeenCalledWith(
+        'scheduler-worker',
+        10,
+        300,
+      );
+      expect(mockChannel.send).toHaveBeenCalledTimes(1);
+      expect(mockScheduleRepo.markCorrectionNoticeSent).toHaveBeenCalledWith(
+        'outbox-worker-tick-1',
+        'msg-worker-tick-1',
+      );
+    });
+
+    it('recovers expired processing leases where lease_expires_at < NOW()', async () => {
+      const expiredLeaseEntry: CorrectionNoticeOutboxEntry = {
+        ...sampleOutboxEntry,
+        id: 'outbox-expired-lease-1',
+        status: 'processing',
+        lease_expires_at: new Date(Date.now() - 60000),
+        attempts: 1,
+      };
+      mockScheduleRepo.claimPendingCorrectionNotices.mockResolvedValue([expiredLeaseEntry]);
+
+      const mockChannel = {
+        isTextBased: () => true,
+        send: vi.fn().mockResolvedValue({ id: 'msg-lease-recovered' }),
+      };
+      mockDiscordClient.channels.fetch.mockResolvedValue(mockChannel);
+
+      const service = new ScheduleService(
+        mockPool as unknown as Pool,
+        mockScheduleRepo as unknown as ScheduleRepository,
+        mockReminderRepo as unknown as ReminderRepository,
+        mockAnnouncementRepo as unknown as AnnouncementRepository,
+        mockGuildConfigRepo as unknown as GuildConfigRepository,
+        mockDiscordClient as unknown as import('discord.js').Client,
+      );
+
+      const result = await service.processPendingCorrectionNotices('worker-lease-sweep');
+
+      expect(result.processed).toBe(1);
+      expect(result.sent).toBe(1);
+      expect(mockScheduleRepo.markCorrectionNoticeSent).toHaveBeenCalledWith(
+        'outbox-expired-lease-1',
+        'msg-lease-recovered',
+      );
+    });
+
+    it('prevents overlapping outbox sweeps within the same process', async () => {
+      let resolveFirstSweep: () => void;
+      const firstSweepPromise = new Promise<CorrectionNoticeOutboxEntry[]>((resolve) => {
+        resolveFirstSweep = () =>
+          resolve([
+            {
+              ...sampleOutboxEntry,
+              id: 'outbox-slow-1',
+            },
+          ]);
+      });
+
+      mockScheduleRepo.claimPendingCorrectionNotices.mockImplementationOnce(() => firstSweepPromise);
+
+      const mockChannel = {
+        isTextBased: () => true,
+        send: vi.fn().mockResolvedValue({ id: 'msg-slow-1' }),
+      };
+      mockDiscordClient.channels.fetch.mockResolvedValue(mockChannel);
+
+      const service = new ScheduleService(
+        mockPool as unknown as Pool,
+        mockScheduleRepo as unknown as ScheduleRepository,
+        mockReminderRepo as unknown as ReminderRepository,
+        mockAnnouncementRepo as unknown as AnnouncementRepository,
+        mockGuildConfigRepo as unknown as GuildConfigRepository,
+        mockDiscordClient as unknown as import('discord.js').Client,
+      );
+
+      const sweep1 = service.processPendingCorrectionNotices('worker-1');
+      const sweep2 = await service.processPendingCorrectionNotices('worker-2');
+      expect(sweep2).toEqual({ processed: 0, sent: 0, failed: 0 });
+
+      resolveFirstSweep!();
+      const sweep1Result = await sweep1;
+      expect(sweep1Result.processed).toBe(1);
+      expect(sweep1Result.sent).toBe(1);
+    });
+
+    it('isolates transient outbox sweep failure so scheduler tick does not crash or fail', async () => {
+      const service = new ScheduleService(
+        mockPool as unknown as Pool,
+        mockScheduleRepo as unknown as ScheduleRepository,
+        mockReminderRepo as unknown as ReminderRepository,
+        mockAnnouncementRepo as unknown as AnnouncementRepository,
+        mockGuildConfigRepo as unknown as GuildConfigRepository,
+        mockDiscordClient as unknown as import('discord.js').Client,
+      );
+
+      vi.spyOn(service, 'processPendingCorrectionNotices').mockRejectedValueOnce(
+        new Error('Database network timeout during outbox claim'),
+      );
+
+      const reminderRepoMock = {
+        recoverStaleJobs: vi.fn().mockResolvedValue(0),
+        claimDueJobs: vi.fn().mockResolvedValue([]),
+      };
+      const notificationServiceMock = {
+        processJob: vi.fn().mockResolvedValue(undefined),
+      };
+
+      const worker = new SchedulerWorker(
+        reminderRepoMock as unknown as ReminderRepository,
+        service,
+        notificationServiceMock as unknown as import('../src/scheduling/services/notification.service.js').NotificationService,
+      );
+
+      worker.start();
+      await expect(worker.tick()).resolves.not.toThrow();
+
+      const status = worker.getStatus();
+      expect(status.lastTickError).toBeNull();
+      await worker.stop();
+    });
+
+    it('skips immediate post-commit dispatch if background worker already claimed the notice', async () => {
+      mockScheduleRepo.claimCorrectionNoticeById = vi.fn().mockResolvedValue(null);
+
+      const mockChannel = {
+        isTextBased: () => true,
+        send: vi.fn().mockResolvedValue({ id: 'msg-immediate-should-not-fire' }),
+      };
+      mockDiscordClient.channels.fetch.mockResolvedValue(mockChannel);
+
+      const service = new ScheduleService(
+        mockPool as unknown as Pool,
+        mockScheduleRepo as unknown as ScheduleRepository,
+        mockReminderRepo as unknown as ReminderRepository,
+        mockAnnouncementRepo as unknown as AnnouncementRepository,
+        mockGuildConfigRepo as unknown as GuildConfigRepository,
+        mockDiscordClient as unknown as import('discord.js').Client,
+      );
+
+      const result = await service.rescheduleOccurrence({
+        guildId: sampleGuildId,
+        occurrenceId: sampleOccurrenceId,
+        newStartTime: new Date('2026-10-21T14:00:00.000Z'),
+        actorId: sampleUserId,
+        publishCorrectionNotice: true,
+      });
+
+      expect(mockScheduleRepo.claimCorrectionNoticeById).toHaveBeenCalledWith(
+        'outbox-test-1',
+        'immediate-dispatch',
+        300,
+      );
+      expect(mockChannel.send).not.toHaveBeenCalled();
+      expect(result.correctionNoticeSent).toBe(false);
+    });
+
+    it('skips Discord send if notice discord_message_id is already set in DB', async () => {
+      mockScheduleRepo.getCorrectionNoticeById = vi.fn().mockResolvedValue({
+        ...sampleOutboxEntry,
+        id: 'outbox-already-sent',
+        discord_message_id: 'discord-msg-existing-123',
+        status: 'sent',
+      });
+
+      const mockChannel = {
+        isTextBased: () => true,
+        send: vi.fn(),
+      };
+      mockDiscordClient.channels.fetch.mockResolvedValue(mockChannel);
+
+      const service = new ScheduleService(
+        mockPool as unknown as Pool,
+        mockScheduleRepo as unknown as ScheduleRepository,
+        mockReminderRepo as unknown as ReminderRepository,
+        mockAnnouncementRepo as unknown as AnnouncementRepository,
+        mockGuildConfigRepo as unknown as GuildConfigRepository,
+        mockDiscordClient as unknown as import('discord.js').Client,
+      );
+
+      const res = await service.dispatchCorrectionNotice({
+        ...sampleOutboxEntry,
+        id: 'outbox-already-sent',
+        discord_message_id: null,
+      });
+
+      expect(res.sent).toBe(true);
+      expect(res.messageId).toBe('discord-msg-existing-123');
+      expect(mockChannel.send).not.toHaveBeenCalled();
+    });
+
+    it('ScheduleRepository claim queries verify FOR UPDATE SKIP LOCKED and lease expiration semantics', async () => {
+      const testClient = {
+        query: vi.fn().mockImplementation((sql: string) => {
+          if (sql.includes('SELECT *')) {
+            return Promise.resolve({
+              rows: [
+                {
+                  id: 42,
+                  guild_id: sampleGuildId,
+                  event_id: sampleEventId,
+                  occurrence_id: sampleOccurrenceId,
+                  action: 'rescheduled',
+                  target_channel_id: 'channel-999',
+                  notice_title: 'Notice',
+                  notice_content: 'Content',
+                  embed_data: {},
+                  status: 'pending',
+                  attempts: 0,
+                  max_attempts: 5,
+                },
+              ],
+              rowCount: 1,
+            });
+          }
+          return Promise.resolve({ rows: [], rowCount: 1 });
+        }),
+        release: vi.fn(),
+      };
+      const testPool = {
+        connect: vi.fn().mockResolvedValue(testClient),
+        query: vi.fn(),
+      };
+
+      const repo = new ScheduleRepository(testPool as unknown as Pool);
+      const claimed = await repo.claimPendingCorrectionNotices('test-worker-node', 5, 120);
+
+      expect(claimed.length).toBe(1);
+      expect(claimed[0].id).toBe('42');
+      expect(testClient.query).toHaveBeenCalledWith(
+        expect.stringContaining('FOR UPDATE SKIP LOCKED'),
+        [5],
+      );
+      expect(testClient.query).toHaveBeenCalledWith(
+        expect.stringContaining("lease_expires_at = NOW() + ($2 || ' seconds')::INTERVAL"),
+        ['test-worker-node', 120, [42]],
+      );
     });
   });
 });
