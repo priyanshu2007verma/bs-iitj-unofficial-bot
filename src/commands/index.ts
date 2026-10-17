@@ -22,6 +22,7 @@ import { announcementStatusCommand, announcementStatusDefinition } from './annou
 import { announcementRetryCommand, announcementRetryDefinition } from './announcement-retry.js';
 import { resourceReviewCommand, resourceReviewDefinition } from './resource-review.js';
 import { resourceRecoverCommand, resourceRecoverDefinition } from './resource-recover.js';
+import { resourceAuditDriveCommand, resourceAuditDriveDefinition } from './resource-audit-drive.js';
 import { myDashboardCommand, myDashboardDefinition } from './my-dashboard.js';
 import { calendarSyncCommand, calendarSyncDefinition } from './calendar-sync.js';
 
@@ -49,6 +50,7 @@ export * from './announcement-status.js';
 export * from './announcement-retry.js';
 export * from './resource-review.js';
 export * from './resource-recover.js';
+export * from './resource-audit-drive.js';
 export * from './my-dashboard.js';
 export * from './calendar-sync.js';
 
@@ -75,6 +77,7 @@ export const commands: Command[] = [
   resourcePanelSetupCommand,
   resourceReviewCommand,
   resourceRecoverCommand,
+  resourceAuditDriveCommand,
   classAddCommand,
   testAddCommand,
   scheduleRemoveCommand,
@@ -119,10 +122,22 @@ export const baseCommandDefinitions: CommandDefinition[] = [
   calendarSyncDefinition,
 ];
 
+export function isResourceAuditDriveEnabled(_config?: Config): boolean {
+  return (
+    process.env.ENABLE_RESOURCE_AUDIT_DRIVE !== undefined &&
+    String(process.env.ENABLE_RESOURCE_AUDIT_DRIVE).trim().toLowerCase() === 'true'
+  );
+}
+
 export function getCommandDefinitions(config?: Config): CommandDefinition[] {
-  return isReminderTestEnabled(config)
-    ? [...baseCommandDefinitions, reminderTestDefinition]
-    : baseCommandDefinitions;
+  const defs = [...baseCommandDefinitions];
+  if (isReminderTestEnabled(config)) {
+    defs.push(reminderTestDefinition);
+  }
+  if (isResourceAuditDriveEnabled(config)) {
+    defs.push(resourceAuditDriveDefinition);
+  }
+  return defs;
 }
 
 export const commandDefinitions: CommandDefinition[] = getCommandDefinitions();
