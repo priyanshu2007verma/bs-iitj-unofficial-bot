@@ -5,6 +5,7 @@ import {
   SlashCommandBuilder,
 } from 'discord.js';
 import path from 'node:path';
+import crypto from 'node:crypto';
 import type { Command, CommandDefinition, CommandHandler } from './types.js';
 import { AcademicService } from '../academic/services/academic.service.js';
 import {
@@ -13,8 +14,10 @@ import {
   MAX_UPLOAD_SIZE_BYTES,
 } from '../academic/services/google-drive.service.js';
 import { ResourceSubmissionRepository } from '../academic/repositories/resource-submission.repository.js';
+import type { SubmissionResult } from '../academic/types.js';
 import { isAuthorizedStaff } from '../shared/permissions.js';
 import { loadConfig } from '../config/index.js';
+import { logger } from '../shared/logger.js';
 
 export const ALLOWED_EXTENSIONS_MAP: Record<string, string> = {
   '.pdf': 'application/pdf',
@@ -214,10 +217,42 @@ export const resourceAddDefinition: CommandDefinition = new SlashCommandBuilder(
       .setRequired(false),
   );
 
+export interface PreStagingRejectionMeta {
+  correlationId: string;
+  interactionId: string;
+  userId: string;
+  guildId?: string | null;
+  stage: string;
+  errorCode: string;
+  reason: string;
+  elapsedMs: number;
+  [key: string]: unknown;
+}
+
+export function logPreStagingRejection(meta: PreStagingRejectionMeta): void {
+  logger.warn(
+    `Resource add pre-staging rejected [${meta.errorCode}] at ${meta.stage}: ${meta.reason}`,
+    meta,
+  );
+}
+
 export const handleResourceAdd: CommandHandler = async (
   interaction: ChatInputCommandInteraction,
 ): Promise<void> => {
+  const correlationId = crypto.randomUUID();
+  const startTime = Date.now();
+
   if (!interaction.guildId) {
+    logPreStagingRejection({
+      correlationId,
+      interactionId: interaction.id,
+      userId: interaction.user.id,
+      guildId: null,
+      stage: 'guild_verification',
+      errorCode: 'DM_NOT_SUPPORTED',
+      reason: 'Command cannot be used outside a Discord server',
+      elapsedMs: Date.now() - startTime,
+    });
     await interaction.reply({
       content: 'This command can only be used inside a Discord server.',
       flags: MessageFlags.Ephemeral,
@@ -229,7 +264,21 @@ export const handleResourceAdd: CommandHandler = async (
   const isStaff = isAuthorizedStaff(interaction);
 
   // Acknowledge promptly as ephemeral response before database operations
-  await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+  try {
+    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+  } catch (deferError) {
+    logger.error('Resource add rejected: failed to defer interaction reply', {
+      correlationId,
+      interactionId: interaction.id,
+      userId: interaction.user.id,
+      guildId: interaction.guildId,
+      stage: 'interaction_deferral',
+      errorCode: 'DEFER_REPLY_FAILED',
+      error: deferError instanceof Error ? deferError.message : String(deferError),
+      elapsedMs: Date.now() - startTime,
+    });
+    throw deferError;
+  }
 
   const title = interaction.options.getString('title', true);
   const rawUrl = interaction.options.getString('url');
@@ -243,6 +292,16 @@ export const handleResourceAdd: CommandHandler = async (
   const hasFile = Boolean(attachment);
 
   if (!hasUrl && !hasFile) {
+    logPreStagingRejection({
+      correlationId,
+      interactionId: interaction.id,
+      userId: interaction.user.id,
+      guildId: interaction.guildId,
+      stage: 'input_validation',
+      errorCode: 'MISSING_INPUT',
+      reason: 'Neither URL nor file was provided',
+      elapsedMs: Date.now() - startTime,
+    });
     await interaction.editReply({
       content: '❌ Please provide either a `url` link or upload a document using `file` (neither was provided).',
     });
@@ -250,6 +309,16 @@ export const handleResourceAdd: CommandHandler = async (
   }
 
   if (hasUrl && hasFile) {
+    logPreStagingRejection({
+      correlationId,
+      interactionId: interaction.id,
+      userId: interaction.user.id,
+      guildId: interaction.guildId,
+      stage: 'input_validation',
+      errorCode: 'CONFLICTING_INPUT',
+      reason: 'Both URL and file were provided',
+      elapsedMs: Date.now() - startTime,
+    });
     await interaction.editReply({
       content: '❌ Conflicting input: please provide either a `url` link OR a `file` attachment, not both.',
     });
@@ -276,6 +345,18 @@ export const handleResourceAdd: CommandHandler = async (
     // 1. Check size limit prior to download
     if (attachment.size > MAX_UPLOAD_SIZE_BYTES) {
       const sizeMb = (attachment.size / (1024 * 1024)).toFixed(2);
+      logPreStagingRejection({
+        correlationId,
+        interactionId: interaction.id,
+        userId: interaction.user.id,
+        guildId: interaction.guildId,
+        stage: 'attachment_validation',
+        errorCode: 'FILE_TOO_LARGE',
+        reason: `Attachment size (${attachment.size} bytes) exceeds limit (${MAX_UPLOAD_SIZE_BYTES} bytes)`,
+        sizeBytes: attachment.size,
+        maxSizeBytes: MAX_UPLOAD_SIZE_BYTES,
+        elapsedMs: Date.now() - startTime,
+      });
       await interaction.editReply({
         content: `❌ The attached file is too large (${sizeMb} MB). Maximum allowed upload size is 25 MB.`,
       });
@@ -283,6 +364,17 @@ export const handleResourceAdd: CommandHandler = async (
     }
 
     if (attachment.size <= 0) {
+      logPreStagingRejection({
+        correlationId,
+        interactionId: interaction.id,
+        userId: interaction.user.id,
+        guildId: interaction.guildId,
+        stage: 'attachment_validation',
+        errorCode: 'EMPTY_FILE',
+        reason: `Attachment size is 0 bytes or negative (${attachment.size})`,
+        sizeBytes: attachment.size,
+        elapsedMs: Date.now() - startTime,
+      });
       await interaction.editReply({
         content: '❌ The attached file is empty (0 bytes).',
       });
@@ -296,6 +388,18 @@ export const handleResourceAdd: CommandHandler = async (
 
     const expectedMime = ALLOWED_EXTENSIONS_MAP[ext];
     if (!expectedMime) {
+      logPreStagingRejection({
+        correlationId,
+        interactionId: interaction.id,
+        userId: interaction.user.id,
+        guildId: interaction.guildId,
+        stage: 'attachment_validation',
+        errorCode: 'UNSUPPORTED_EXTENSION',
+        reason: `Extension "${ext}" is not supported`,
+        extension: ext || 'none',
+        filename: sanitizedFilename,
+        elapsedMs: Date.now() - startTime,
+      });
       await interaction.editReply({
         content: `❌ Unsupported file extension \`${ext || 'none'}\`. Supported formats include PDF, DOCX, DOC, PPTX, PPT, TXT, MD, ZIP, and Images.`,
       });
@@ -305,6 +409,18 @@ export const handleResourceAdd: CommandHandler = async (
     // 3. Resolve declared MIME type safely
     const declaredMime = (attachment.contentType ?? expectedMime).toLowerCase().split(';')[0]?.trim() ?? expectedMime;
     if (!ALLOWED_MIME_TYPES.has(declaredMime)) {
+      logPreStagingRejection({
+        correlationId,
+        interactionId: interaction.id,
+        userId: interaction.user.id,
+        guildId: interaction.guildId,
+        stage: 'attachment_validation',
+        errorCode: 'UNSUPPORTED_MIME',
+        reason: `MIME type "${declaredMime}" is not allowed`,
+        declaredMime,
+        expectedMime,
+        elapsedMs: Date.now() - startTime,
+      });
       await interaction.editReply({
         content: `❌ Unsupported MIME type (\`${declaredMime}\`). Please upload a valid document or study material.`,
       });
@@ -319,6 +435,17 @@ export const handleResourceAdd: CommandHandler = async (
       });
 
       if (!response.ok) {
+        logPreStagingRejection({
+          correlationId,
+          interactionId: interaction.id,
+          userId: interaction.user.id,
+          guildId: interaction.guildId,
+          stage: 'attachment_download',
+          errorCode: 'FETCH_FAILED',
+          reason: `Discord CDN returned HTTP ${response.status} ${response.statusText}`,
+          httpStatus: response.status,
+          elapsedMs: Date.now() - startTime,
+        });
         await interaction.editReply({
           content: '❌ Failed to download attachment from Discord. The upload link may have expired or is inaccessible.',
         });
@@ -327,7 +454,25 @@ export const handleResourceAdd: CommandHandler = async (
 
       const arrayBuffer = await response.arrayBuffer();
       fileBuffer = Buffer.from(arrayBuffer);
-    } catch {
+    } catch (fetchErr) {
+      const isTimeout =
+        fetchErr instanceof Error &&
+        (fetchErr.name === 'TimeoutError' ||
+          fetchErr.name === 'AbortError' ||
+          /timeout|aborted/i.test(fetchErr.message));
+      const errorCode = isTimeout ? 'FETCH_TIMEOUT' : 'FETCH_ERROR';
+      const reason = fetchErr instanceof Error ? fetchErr.message : String(fetchErr);
+
+      logPreStagingRejection({
+        correlationId,
+        interactionId: interaction.id,
+        userId: interaction.user.id,
+        guildId: interaction.guildId,
+        stage: 'attachment_download',
+        errorCode,
+        reason,
+        elapsedMs: Date.now() - startTime,
+      });
       await interaction.editReply({
         content: '❌ Network timeout or error while downloading attachment from Discord. Please try uploading again.',
       });
@@ -335,7 +480,36 @@ export const handleResourceAdd: CommandHandler = async (
     }
 
     // Double check downloaded byte length
+    if (!fileBuffer || fileBuffer.length === 0) {
+      logPreStagingRejection({
+        correlationId,
+        interactionId: interaction.id,
+        userId: interaction.user.id,
+        guildId: interaction.guildId,
+        stage: 'attachment_download',
+        errorCode: 'EMPTY_BUFFER',
+        reason: 'Downloaded buffer contains 0 bytes',
+        elapsedMs: Date.now() - startTime,
+      });
+      await interaction.editReply({
+        content: '❌ The downloaded file content is empty (0 bytes).',
+      });
+      return;
+    }
+
     if (fileBuffer.length > MAX_UPLOAD_SIZE_BYTES) {
+      logPreStagingRejection({
+        correlationId,
+        interactionId: interaction.id,
+        userId: interaction.user.id,
+        guildId: interaction.guildId,
+        stage: 'attachment_download',
+        errorCode: 'BUFFER_TOO_LARGE',
+        reason: `Downloaded buffer (${fileBuffer.length} bytes) exceeds limit (${MAX_UPLOAD_SIZE_BYTES} bytes)`,
+        bufferLength: fileBuffer.length,
+        maxSizeBytes: MAX_UPLOAD_SIZE_BYTES,
+        elapsedMs: Date.now() - startTime,
+      });
       await interaction.editReply({
         content: '❌ The downloaded file content exceeds the 25 MB limit.',
       });
@@ -345,6 +519,18 @@ export const handleResourceAdd: CommandHandler = async (
     // 5. Validate file magic bytes / content signature against extension
     const signatureCheck = validateBufferSignature(fileBuffer, ext);
     if (!signatureCheck.valid) {
+      logPreStagingRejection({
+        correlationId,
+        interactionId: interaction.id,
+        userId: interaction.user.id,
+        guildId: interaction.guildId,
+        stage: 'content_signature_validation',
+        errorCode: 'INVALID_SIGNATURE',
+        reason: signatureCheck.reason ?? 'Mismatched content for extension',
+        extension: ext,
+        fileSizeBytes: fileBuffer.length,
+        elapsedMs: Date.now() - startTime,
+      });
       await interaction.editReply({
         content: `❌ File signature verification failed: ${signatureCheck.reason ?? 'Mismatched content for extension'}. Upload rejected for security.`,
       });
@@ -352,21 +538,69 @@ export const handleResourceAdd: CommandHandler = async (
     }
 
     // 6. Submit file via existing academic staging and Drive workflow
-    const submissionResult = await academicService.submitFileResource({
-      guildId: interaction.guildId,
-      subjectCodeOrId: subject,
-      title,
-      description,
-      category,
-      categories: [category],
-      contributorId: interaction.user.id,
-      filename: sanitizedFilename,
-      mimeType: declaredMime,
-      fileBuffer,
-      isStaffVerified: isStaff,
-    });
+    let submissionResult: SubmissionResult;
+    try {
+      submissionResult = await academicService.submitFileResource({
+        guildId: interaction.guildId,
+        subjectCodeOrId: subject,
+        title,
+        description,
+        category,
+        categories: [category],
+        contributorId: interaction.user.id,
+        filename: sanitizedFilename,
+        mimeType: declaredMime,
+        fileBuffer,
+        isStaffVerified: isStaff,
+      });
+    } catch (submitErr) {
+      const errorMessage = submitErr instanceof Error ? submitErr.message : String(submitErr);
+      if (/Subject .* not found/i.test(errorMessage)) {
+        logPreStagingRejection({
+          correlationId,
+          interactionId: interaction.id,
+          userId: interaction.user.id,
+          guildId: interaction.guildId,
+          stage: 'subject_resolution',
+          errorCode: 'SUBJECT_NOT_FOUND',
+          reason: errorMessage,
+          subjectCode: subject,
+          elapsedMs: Date.now() - startTime,
+        });
+        await interaction.editReply({
+          content: `❌ Subject \`${subject}\` not found in this server. Please pick an active subject (e.g. BDA, LANA, ATA, FSP).`,
+        });
+        return;
+      }
+
+      logger.error('Resource add rejected: unexpected error during submission', {
+        correlationId,
+        interactionId: interaction.id,
+        userId: interaction.user.id,
+        guildId: interaction.guildId,
+        stage: 'pre_staging_submission',
+        errorCode: 'SUBMISSION_ERROR',
+        error: errorMessage,
+        elapsedMs: Date.now() - startTime,
+      });
+      await interaction.editReply({
+        content: `❌ Submission failed: ${errorMessage}`,
+      });
+      return;
+    }
 
     if (submissionResult.status === 'upload_failed') {
+      logger.warn('Resource add upload failed in Drive workflow', {
+        correlationId,
+        interactionId: interaction.id,
+        userId: interaction.user.id,
+        guildId: interaction.guildId,
+        stage: 'drive_upload',
+        errorCode: submissionResult.errorCode ?? 'UPLOAD_FAILED',
+        reason: submissionResult.message,
+        submissionId: submissionResult.submissionId,
+        elapsedMs: Date.now() - startTime,
+      });
       await interaction.editReply({
         content: `❌ Upload failed: ${submissionResult.message}`,
       });
@@ -439,16 +673,39 @@ export const handleResourceAdd: CommandHandler = async (
 
   // Branch B: Existing URL Submission
   const url = rawUrl!.trim();
-  const created = await academicService.addResource({
-    guildId: interaction.guildId,
-    subjectCodeOrId: subject,
-    title,
-    url,
-    category,
-    description,
-    contributorId: interaction.user.id,
-    isStaffVerified: isStaff,
-  });
+  let created: import('../academic/types.js').Resource;
+  try {
+    created = await academicService.addResource({
+      guildId: interaction.guildId,
+      subjectCodeOrId: subject,
+      title,
+      url,
+      category,
+      description,
+      contributorId: interaction.user.id,
+      isStaffVerified: isStaff,
+    });
+  } catch (urlErr) {
+    const errorMessage = urlErr instanceof Error ? urlErr.message : String(urlErr);
+    if (/Subject .* not found/i.test(errorMessage)) {
+      logPreStagingRejection({
+        correlationId,
+        interactionId: interaction.id,
+        userId: interaction.user.id,
+        guildId: interaction.guildId,
+        stage: 'subject_resolution',
+        errorCode: 'SUBJECT_NOT_FOUND',
+        reason: errorMessage,
+        subjectCode: subject,
+        elapsedMs: Date.now() - startTime,
+      });
+      await interaction.editReply({
+        content: `❌ Subject \`${subject}\` not found in this server. Please pick an active subject (e.g. BDA, LANA, ATA, FSP).`,
+      });
+      return;
+    }
+    throw urlErr;
+  }
 
   if (isStaff) {
     const embed = new EmbedBuilder()

@@ -15,6 +15,9 @@ import { handleResourceRecover } from '../src/commands/resource-recover.js';
 import { handleScheduleStatus } from '../src/commands/schedule-status.js';
 import { setActiveSchedulerWorker, type SchedulerWorker } from '../src/scheduling/worker.js';
 import { AcademicService } from '../src/academic/services/academic.service.js';
+import { ResourceSubmissionRepository } from '../src/academic/repositories/resource-submission.repository.js';
+import { GoogleDriveService } from '../src/academic/services/google-drive.service.js';
+import { logger } from '../src/shared/logger.js';
 
 describe('Academic Slash Command Handlers', () => {
   const sampleGuildId = '123456789012345678';
@@ -41,6 +44,7 @@ describe('Academic Slash Command Handlers', () => {
     const editReplyMock = vi.fn().mockResolvedValue(undefined);
 
     return {
+      id: 'mock-interaction-id-123',
       guildId: sampleGuildId,
       user: { id: sampleUserId, tag: 'StaffUser#0001' },
       guild: { id: sampleGuildId, ownerId: 'owner-id' },
@@ -701,7 +705,12 @@ describe('Academic Slash Command Handlers', () => {
       const bufferWithNull = Buffer.from([0x48, 0x65, 0x6c, 0x6c, 0x00, 0x6f]);
       vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce({
         ok: true,
-        arrayBuffer: vi.fn().mockResolvedValueOnce(bufferWithNull.buffer),
+        arrayBuffer: vi.fn().mockResolvedValueOnce(
+          bufferWithNull.buffer.slice(
+            bufferWithNull.byteOffset,
+            bufferWithNull.byteOffset + bufferWithNull.byteLength,
+          ),
+        ),
       } as unknown as Response);
 
       await handleResourceAdd(interaction);
@@ -790,6 +799,596 @@ describe('Academic Slash Command Handlers', () => {
           content: expect.stringMatching(/Staged for recovery/),
         }),
       );
+    });
+
+    describe('pre-staging rejection structured logging and safety invariants', () => {
+      it('rejects when neither url nor file is provided: logs MISSING_INPUT at input_validation, replies ephemerally, and never calls createSubmissionIntent or Drive', async () => {
+        const warnSpy = vi.spyOn(logger, 'warn');
+        const intentSpy = vi.spyOn(ResourceSubmissionRepository.prototype, 'createSubmissionIntent');
+        const driveSpy = vi.spyOn(GoogleDriveService.prototype, 'uploadFile');
+
+        const interaction = createMockInteraction({
+          title: 'Empty Resource',
+          subject: 'BDA',
+          category: 'Notes',
+        });
+
+        await handleResourceAdd(interaction);
+
+        expect(interaction.deferReply).toHaveBeenCalledWith({ flags: MessageFlags.Ephemeral });
+        expect(interaction.editReply).toHaveBeenCalledWith(
+          expect.objectContaining({
+            content: expect.stringMatching(/Please provide either a `url` link or upload a document using `file`/),
+          }),
+        );
+
+        expect(intentSpy).not.toHaveBeenCalled();
+        expect(driveSpy).not.toHaveBeenCalled();
+
+        expect(warnSpy).toHaveBeenCalledWith(
+          expect.stringContaining('[MISSING_INPUT] at input_validation'),
+          expect.objectContaining({
+            correlationId: expect.stringMatching(/^[a-f0-9-]{36}$/),
+            interactionId: expect.any(String),
+            userId: sampleUserId,
+            guildId: sampleGuildId,
+            stage: 'input_validation',
+            errorCode: 'MISSING_INPUT',
+            elapsedMs: expect.any(Number),
+          }),
+        );
+      });
+
+      it('rejects when both url and file are provided: logs CONFLICTING_INPUT at input_validation, replies ephemerally, and never calls createSubmissionIntent or Drive', async () => {
+        const warnSpy = vi.spyOn(logger, 'warn');
+        const intentSpy = vi.spyOn(ResourceSubmissionRepository.prototype, 'createSubmissionIntent');
+        const driveSpy = vi.spyOn(GoogleDriveService.prototype, 'uploadFile');
+
+        const interaction = createMockInteraction({
+          title: 'Conflicting Resource',
+          url: 'https://example.com/notes.pdf',
+          file: {
+            name: 'notes.pdf',
+            size: 2048,
+            url: 'https://cdn.discordapp.com/attachments/1/2/notes.pdf',
+            contentType: 'application/pdf',
+          },
+          subject: 'BDA',
+          category: 'Notes',
+        });
+
+        await handleResourceAdd(interaction);
+
+        expect(interaction.deferReply).toHaveBeenCalledWith({ flags: MessageFlags.Ephemeral });
+        expect(interaction.editReply).toHaveBeenCalledWith(
+          expect.objectContaining({
+            content: expect.stringMatching(/Conflicting input: please provide either a `url` link OR a `file` attachment, not both/),
+          }),
+        );
+
+        expect(intentSpy).not.toHaveBeenCalled();
+        expect(driveSpy).not.toHaveBeenCalled();
+
+        expect(warnSpy).toHaveBeenCalledWith(
+          expect.stringContaining('[CONFLICTING_INPUT] at input_validation'),
+          expect.objectContaining({
+            correlationId: expect.stringMatching(/^[a-f0-9-]{36}$/),
+            stage: 'input_validation',
+            errorCode: 'CONFLICTING_INPUT',
+            elapsedMs: expect.any(Number),
+          }),
+        );
+      });
+
+      it('rejects when attachment size exceeds 25 MB before download: logs FILE_TOO_LARGE at attachment_validation, never calls fetch, createSubmissionIntent, or Drive', async () => {
+        const warnSpy = vi.spyOn(logger, 'warn');
+        const fetchSpy = vi.spyOn(globalThis, 'fetch');
+        const intentSpy = vi.spyOn(ResourceSubmissionRepository.prototype, 'createSubmissionIntent');
+        const driveSpy = vi.spyOn(GoogleDriveService.prototype, 'uploadFile');
+
+        const interaction = createMockInteraction({
+          title: 'Giant File',
+          file: {
+            name: 'giant.pdf',
+            size: 26 * 1024 * 1024,
+            url: 'https://cdn.discordapp.com/attachments/1/2/giant.pdf',
+            contentType: 'application/pdf',
+          },
+          subject: 'BDA',
+          category: 'Notes',
+        });
+
+        await handleResourceAdd(interaction);
+
+        expect(interaction.deferReply).toHaveBeenCalledWith({ flags: MessageFlags.Ephemeral });
+        expect(interaction.editReply).toHaveBeenCalledWith(
+          expect.objectContaining({
+            content: expect.stringMatching(/The attached file is too large \(26\.00 MB\)\. Maximum allowed upload size is 25 MB/),
+          }),
+        );
+
+        expect(fetchSpy).not.toHaveBeenCalled();
+        expect(intentSpy).not.toHaveBeenCalled();
+        expect(driveSpy).not.toHaveBeenCalled();
+
+        expect(warnSpy).toHaveBeenCalledWith(
+          expect.stringContaining('[FILE_TOO_LARGE] at attachment_validation'),
+          expect.objectContaining({
+            correlationId: expect.stringMatching(/^[a-f0-9-]{36}$/),
+            stage: 'attachment_validation',
+            errorCode: 'FILE_TOO_LARGE',
+            sizeBytes: 26 * 1024 * 1024,
+            elapsedMs: expect.any(Number),
+          }),
+        );
+      });
+
+      it('rejects when attachment metadata reports 0 bytes: logs EMPTY_FILE at attachment_validation, never calls fetch, createSubmissionIntent, or Drive', async () => {
+        const warnSpy = vi.spyOn(logger, 'warn');
+        const fetchSpy = vi.spyOn(globalThis, 'fetch');
+        const intentSpy = vi.spyOn(ResourceSubmissionRepository.prototype, 'createSubmissionIntent');
+        const driveSpy = vi.spyOn(GoogleDriveService.prototype, 'uploadFile');
+
+        const interaction = createMockInteraction({
+          title: 'Empty File',
+          file: {
+            name: 'empty.pdf',
+            size: 0,
+            url: 'https://cdn.discordapp.com/attachments/1/2/empty.pdf',
+            contentType: 'application/pdf',
+          },
+          subject: 'BDA',
+          category: 'Notes',
+        });
+
+        await handleResourceAdd(interaction);
+
+        expect(interaction.deferReply).toHaveBeenCalledWith({ flags: MessageFlags.Ephemeral });
+        expect(interaction.editReply).toHaveBeenCalledWith(
+          expect.objectContaining({
+            content: expect.stringMatching(/The attached file is empty \(0 bytes\)/),
+          }),
+        );
+
+        expect(fetchSpy).not.toHaveBeenCalled();
+        expect(intentSpy).not.toHaveBeenCalled();
+        expect(driveSpy).not.toHaveBeenCalled();
+
+        expect(warnSpy).toHaveBeenCalledWith(
+          expect.stringContaining('[EMPTY_FILE] at attachment_validation'),
+          expect.objectContaining({
+            correlationId: expect.stringMatching(/^[a-f0-9-]{36}$/),
+            stage: 'attachment_validation',
+            errorCode: 'EMPTY_FILE',
+            sizeBytes: 0,
+            elapsedMs: expect.any(Number),
+          }),
+        );
+      });
+
+      it('rejects when attachment has unsupported extension: logs UNSUPPORTED_EXTENSION at attachment_validation, never calls fetch, createSubmissionIntent, or Drive', async () => {
+        const warnSpy = vi.spyOn(logger, 'warn');
+        const fetchSpy = vi.spyOn(globalThis, 'fetch');
+        const intentSpy = vi.spyOn(ResourceSubmissionRepository.prototype, 'createSubmissionIntent');
+        const driveSpy = vi.spyOn(GoogleDriveService.prototype, 'uploadFile');
+
+        const interaction = createMockInteraction({
+          title: 'Binary Executable',
+          file: {
+            name: 'malware.sh',
+            size: 1024,
+            url: 'https://cdn.discordapp.com/attachments/1/2/malware.sh',
+            contentType: 'text/x-sh',
+          },
+          subject: 'BDA',
+          category: 'Notes',
+        });
+
+        await handleResourceAdd(interaction);
+
+        expect(interaction.deferReply).toHaveBeenCalledWith({ flags: MessageFlags.Ephemeral });
+        expect(interaction.editReply).toHaveBeenCalledWith(
+          expect.objectContaining({
+            content: expect.stringMatching(/Unsupported file extension `\.sh`/),
+          }),
+        );
+
+        expect(fetchSpy).not.toHaveBeenCalled();
+        expect(intentSpy).not.toHaveBeenCalled();
+        expect(driveSpy).not.toHaveBeenCalled();
+
+        expect(warnSpy).toHaveBeenCalledWith(
+          expect.stringContaining('[UNSUPPORTED_EXTENSION] at attachment_validation'),
+          expect.objectContaining({
+            correlationId: expect.stringMatching(/^[a-f0-9-]{36}$/),
+            stage: 'attachment_validation',
+            errorCode: 'UNSUPPORTED_EXTENSION',
+            extension: '.sh',
+            elapsedMs: expect.any(Number),
+          }),
+        );
+      });
+
+      it('rejects when declared MIME type is not allowed: logs UNSUPPORTED_MIME at attachment_validation, never calls fetch, createSubmissionIntent, or Drive', async () => {
+        const warnSpy = vi.spyOn(logger, 'warn');
+        const fetchSpy = vi.spyOn(globalThis, 'fetch');
+        const intentSpy = vi.spyOn(ResourceSubmissionRepository.prototype, 'createSubmissionIntent');
+        const driveSpy = vi.spyOn(GoogleDriveService.prototype, 'uploadFile');
+
+        const interaction = createMockInteraction({
+          title: 'Disguised Executable',
+          file: {
+            name: 'document.pdf',
+            size: 1024,
+            url: 'https://cdn.discordapp.com/attachments/1/2/document.pdf',
+            contentType: 'application/x-msdos-program',
+          },
+          subject: 'BDA',
+          category: 'Notes',
+        });
+
+        await handleResourceAdd(interaction);
+
+        expect(interaction.deferReply).toHaveBeenCalledWith({ flags: MessageFlags.Ephemeral });
+        expect(interaction.editReply).toHaveBeenCalledWith(
+          expect.objectContaining({
+            content: expect.stringMatching(/Unsupported MIME type \(`application\/x-msdos-program`\)/),
+          }),
+        );
+
+        expect(fetchSpy).not.toHaveBeenCalled();
+        expect(intentSpy).not.toHaveBeenCalled();
+        expect(driveSpy).not.toHaveBeenCalled();
+
+        expect(warnSpy).toHaveBeenCalledWith(
+          expect.stringContaining('[UNSUPPORTED_MIME] at attachment_validation'),
+          expect.objectContaining({
+            correlationId: expect.stringMatching(/^[a-f0-9-]{36}$/),
+            stage: 'attachment_validation',
+            errorCode: 'UNSUPPORTED_MIME',
+            declaredMime: 'application/x-msdos-program',
+            elapsedMs: expect.any(Number),
+          }),
+        );
+      });
+
+      it('rejects when Discord CDN fetch returns non-success: logs FETCH_FAILED at attachment_download with httpStatus, edits reply ephemerally, and never calls createSubmissionIntent', async () => {
+        const warnSpy = vi.spyOn(logger, 'warn');
+        const intentSpy = vi.spyOn(ResourceSubmissionRepository.prototype, 'createSubmissionIntent');
+        const driveSpy = vi.spyOn(GoogleDriveService.prototype, 'uploadFile');
+
+        const interaction = createMockInteraction({
+          title: 'Expired Link',
+          file: {
+            name: 'notes.pdf',
+            size: 1024,
+            url: 'https://cdn.discordapp.com/attachments/1/2/notes.pdf',
+            contentType: 'application/pdf',
+          },
+          subject: 'BDA',
+          category: 'Notes',
+        });
+
+        vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce({
+          ok: false,
+          status: 404,
+          statusText: 'Not Found',
+        } as unknown as Response);
+
+        await handleResourceAdd(interaction);
+
+        expect(interaction.deferReply).toHaveBeenCalledWith({ flags: MessageFlags.Ephemeral });
+        expect(interaction.editReply).toHaveBeenCalledWith(
+          expect.objectContaining({
+            content: expect.stringMatching(/Failed to download attachment from Discord/),
+          }),
+        );
+
+        expect(intentSpy).not.toHaveBeenCalled();
+        expect(driveSpy).not.toHaveBeenCalled();
+
+        expect(warnSpy).toHaveBeenCalledWith(
+          expect.stringContaining('[FETCH_FAILED] at attachment_download'),
+          expect.objectContaining({
+            correlationId: expect.stringMatching(/^[a-f0-9-]{36}$/),
+            stage: 'attachment_download',
+            errorCode: 'FETCH_FAILED',
+            httpStatus: 404,
+            elapsedMs: expect.any(Number),
+          }),
+        );
+      });
+
+      it('rejects when Discord CDN fetch times out: logs FETCH_TIMEOUT at attachment_download, edits reply ephemerally, and never calls createSubmissionIntent', async () => {
+        const warnSpy = vi.spyOn(logger, 'warn');
+        const intentSpy = vi.spyOn(ResourceSubmissionRepository.prototype, 'createSubmissionIntent');
+        const driveSpy = vi.spyOn(GoogleDriveService.prototype, 'uploadFile');
+
+        const interaction = createMockInteraction({
+          title: 'Laggy CDN',
+          file: {
+            name: 'notes.pdf',
+            size: 1024,
+            url: 'https://cdn.discordapp.com/attachments/1/2/notes.pdf',
+            contentType: 'application/pdf',
+          },
+          subject: 'BDA',
+          category: 'Notes',
+        });
+
+        const timeoutErr = new Error('The operation was aborted due to timeout');
+        timeoutErr.name = 'TimeoutError';
+        vi.spyOn(globalThis, 'fetch').mockRejectedValueOnce(timeoutErr);
+
+        await handleResourceAdd(interaction);
+
+        expect(interaction.deferReply).toHaveBeenCalledWith({ flags: MessageFlags.Ephemeral });
+        expect(interaction.editReply).toHaveBeenCalledWith(
+          expect.objectContaining({
+            content: expect.stringMatching(/Network timeout or error while downloading attachment from Discord/),
+          }),
+        );
+
+        expect(intentSpy).not.toHaveBeenCalled();
+        expect(driveSpy).not.toHaveBeenCalled();
+
+        expect(warnSpy).toHaveBeenCalledWith(
+          expect.stringContaining('[FETCH_TIMEOUT] at attachment_download'),
+          expect.objectContaining({
+            correlationId: expect.stringMatching(/^[a-f0-9-]{36}$/),
+            stage: 'attachment_download',
+            errorCode: 'FETCH_TIMEOUT',
+            elapsedMs: expect.any(Number),
+          }),
+        );
+      });
+
+      it('rejects when downloaded buffer is empty (0 bytes): logs EMPTY_BUFFER at attachment_download, edits reply ephemerally, and never calls createSubmissionIntent', async () => {
+        const warnSpy = vi.spyOn(logger, 'warn');
+        const intentSpy = vi.spyOn(ResourceSubmissionRepository.prototype, 'createSubmissionIntent');
+        const driveSpy = vi.spyOn(GoogleDriveService.prototype, 'uploadFile');
+
+        const interaction = createMockInteraction({
+          title: 'Zero Byte Content',
+          file: {
+            name: 'zero.pdf',
+            size: 1024,
+            url: 'https://cdn.discordapp.com/attachments/1/2/zero.pdf',
+            contentType: 'application/pdf',
+          },
+          subject: 'BDA',
+          category: 'Notes',
+        });
+
+        vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce({
+          ok: true,
+          arrayBuffer: vi.fn().mockResolvedValueOnce(new ArrayBuffer(0)),
+        } as unknown as Response);
+
+        await handleResourceAdd(interaction);
+
+        expect(interaction.deferReply).toHaveBeenCalledWith({ flags: MessageFlags.Ephemeral });
+        expect(interaction.editReply).toHaveBeenCalledWith(
+          expect.objectContaining({
+            content: expect.stringMatching(/The downloaded file content is empty \(0 bytes\)/),
+          }),
+        );
+
+        expect(intentSpy).not.toHaveBeenCalled();
+        expect(driveSpy).not.toHaveBeenCalled();
+
+        expect(warnSpy).toHaveBeenCalledWith(
+          expect.stringContaining('[EMPTY_BUFFER] at attachment_download'),
+          expect.objectContaining({
+            correlationId: expect.stringMatching(/^[a-f0-9-]{36}$/),
+            stage: 'attachment_download',
+            errorCode: 'EMPTY_BUFFER',
+            elapsedMs: expect.any(Number),
+          }),
+        );
+      });
+
+      it('rejects when downloaded buffer exceeds 25 MB: logs BUFFER_TOO_LARGE at attachment_download, edits reply ephemerally, and never calls createSubmissionIntent', async () => {
+        const warnSpy = vi.spyOn(logger, 'warn');
+        const intentSpy = vi.spyOn(ResourceSubmissionRepository.prototype, 'createSubmissionIntent');
+        const driveSpy = vi.spyOn(GoogleDriveService.prototype, 'uploadFile');
+
+        const interaction = createMockInteraction({
+          title: 'Oversized Buffer',
+          file: {
+            name: 'huge.pdf',
+            size: 1024,
+            url: 'https://cdn.discordapp.com/attachments/1/2/huge.pdf',
+            contentType: 'application/pdf',
+          },
+          subject: 'BDA',
+          category: 'Notes',
+        });
+
+        const oversizedBuffer = Buffer.alloc(26 * 1024 * 1024);
+        vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce({
+          ok: true,
+          arrayBuffer: vi.fn().mockResolvedValueOnce(oversizedBuffer.buffer),
+        } as unknown as Response);
+
+        await handleResourceAdd(interaction);
+
+        expect(interaction.deferReply).toHaveBeenCalledWith({ flags: MessageFlags.Ephemeral });
+        expect(interaction.editReply).toHaveBeenCalledWith(
+          expect.objectContaining({
+            content: expect.stringMatching(/The downloaded file content exceeds the 25 MB limit/),
+          }),
+        );
+
+        expect(intentSpy).not.toHaveBeenCalled();
+        expect(driveSpy).not.toHaveBeenCalled();
+
+        expect(warnSpy).toHaveBeenCalledWith(
+          expect.stringContaining('[BUFFER_TOO_LARGE] at attachment_download'),
+          expect.objectContaining({
+            correlationId: expect.stringMatching(/^[a-f0-9-]{36}$/),
+            stage: 'attachment_download',
+            errorCode: 'BUFFER_TOO_LARGE',
+            bufferLength: oversizedBuffer.length,
+            elapsedMs: expect.any(Number),
+          }),
+        );
+      });
+
+      it('rejects when file magic bytes mismatch extension: logs INVALID_SIGNATURE at content_signature_validation, edits reply ephemerally, and never calls submitFileResource or createSubmissionIntent', async () => {
+        const warnSpy = vi.spyOn(logger, 'warn');
+        const submitSpy = vi.spyOn(AcademicService.prototype, 'submitFileResource');
+        const intentSpy = vi.spyOn(ResourceSubmissionRepository.prototype, 'createSubmissionIntent');
+        const driveSpy = vi.spyOn(GoogleDriveService.prototype, 'uploadFile');
+
+        const interaction = createMockInteraction({
+          title: 'Spoofed PDF',
+          file: {
+            name: 'spoofed.pdf',
+            size: 500,
+            url: 'https://cdn.discordapp.com/attachments/1/2/spoofed.pdf',
+            contentType: 'application/pdf',
+          },
+          subject: 'BDA',
+          category: 'Notes',
+        });
+
+        const fakeBytes = new Uint8Array([0x00, 0x01, 0x02, 0x03, 0x04]);
+        vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce({
+          ok: true,
+          arrayBuffer: vi.fn().mockResolvedValueOnce(fakeBytes.buffer),
+        } as unknown as Response);
+
+        await handleResourceAdd(interaction);
+
+        expect(interaction.deferReply).toHaveBeenCalledWith({ flags: MessageFlags.Ephemeral });
+        expect(interaction.editReply).toHaveBeenCalledWith(
+          expect.objectContaining({
+            content: expect.stringMatching(/File signature verification failed.*PDF signature.*Upload rejected for security/),
+          }),
+        );
+
+        expect(submitSpy).not.toHaveBeenCalled();
+        expect(intentSpy).not.toHaveBeenCalled();
+        expect(driveSpy).not.toHaveBeenCalled();
+
+        expect(warnSpy).toHaveBeenCalledWith(
+          expect.stringContaining('[INVALID_SIGNATURE] at content_signature_validation'),
+          expect.objectContaining({
+            correlationId: expect.stringMatching(/^[a-f0-9-]{36}$/),
+            stage: 'content_signature_validation',
+            errorCode: 'INVALID_SIGNATURE',
+            extension: '.pdf',
+            elapsedMs: expect.any(Number),
+          }),
+        );
+      });
+
+      it('rejects when subject is not found in server: logs SUBJECT_NOT_FOUND at subject_resolution with subjectCode, edits reply ephemerally, and never creates submission intent or uploads to Drive', async () => {
+        const warnSpy = vi.spyOn(logger, 'warn');
+        const intentSpy = vi.spyOn(ResourceSubmissionRepository.prototype, 'createSubmissionIntent');
+        const driveSpy = vi.spyOn(GoogleDriveService.prototype, 'uploadFile');
+
+        const interaction = createMockInteraction({
+          title: 'Missing Subject File',
+          file: {
+            name: 'notes.pdf',
+            size: 1024,
+            url: 'https://cdn.discordapp.com/attachments/1/2/notes.pdf',
+            contentType: 'application/pdf',
+          },
+          subject: 'NONEXISTENT',
+          category: 'Notes',
+        });
+
+        const validPdfBytes = new Uint8Array(Buffer.from('%PDF-1.4 test valid pdf'));
+        vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce({
+          ok: true,
+          arrayBuffer: vi.fn().mockResolvedValueOnce(validPdfBytes.buffer),
+        } as unknown as Response);
+
+        vi.spyOn(AcademicService.prototype, 'submitFileResource').mockRejectedValueOnce(
+          new Error('Subject "NONEXISTENT" not found in this server. Please pick an active subject (e.g. BDA, LANA, ATA, FSP).'),
+        );
+
+        await handleResourceAdd(interaction);
+
+        expect(interaction.deferReply).toHaveBeenCalledWith({ flags: MessageFlags.Ephemeral });
+        expect(interaction.editReply).toHaveBeenCalledWith(
+          expect.objectContaining({
+            content: expect.stringMatching(/Subject `NONEXISTENT` not found in this server/),
+          }),
+        );
+
+        expect(intentSpy).not.toHaveBeenCalled();
+        expect(driveSpy).not.toHaveBeenCalled();
+
+        expect(warnSpy).toHaveBeenCalledWith(
+          expect.stringContaining('[SUBJECT_NOT_FOUND] at subject_resolution'),
+          expect.objectContaining({
+            correlationId: expect.stringMatching(/^[a-f0-9-]{36}$/),
+            stage: 'subject_resolution',
+            errorCode: 'SUBJECT_NOT_FOUND',
+            subjectCode: 'NONEXISTENT',
+            elapsedMs: expect.any(Number),
+          }),
+        );
+      });
+
+      it('rejects execution in DMs: logs DM_NOT_SUPPORTED at guild_verification, replies ephemerally, and never calls deferReply or creates submission intent', async () => {
+        const warnSpy = vi.spyOn(logger, 'warn');
+        const intentSpy = vi.spyOn(ResourceSubmissionRepository.prototype, 'createSubmissionIntent');
+
+        const dmInteraction = {
+          id: 'dm-interaction-1',
+          guildId: null,
+          user: { id: sampleUserId, tag: 'DMUser#0001' },
+          reply: vi.fn().mockResolvedValue(undefined),
+          deferReply: vi.fn().mockResolvedValue(undefined),
+        } as unknown as ChatInputCommandInteraction;
+
+        await handleResourceAdd(dmInteraction);
+
+        expect(dmInteraction.reply).toHaveBeenCalledWith({
+          content: 'This command can only be used inside a Discord server.',
+          flags: MessageFlags.Ephemeral,
+        });
+        expect(dmInteraction.deferReply).not.toHaveBeenCalled();
+        expect(intentSpy).not.toHaveBeenCalled();
+
+        expect(warnSpy).toHaveBeenCalledWith(
+          expect.stringContaining('[DM_NOT_SUPPORTED] at guild_verification'),
+          expect.objectContaining({
+            correlationId: expect.stringMatching(/^[a-f0-9-]{36}$/),
+            stage: 'guild_verification',
+            errorCode: 'DM_NOT_SUPPORTED',
+            guildId: null,
+            elapsedMs: expect.any(Number),
+          }),
+        );
+      });
+
+      it('handles interaction deferral failure: logs DEFER_REPLY_FAILED at interaction_deferral and propagates the error', async () => {
+        const errorSpy = vi.spyOn(logger, 'error');
+        const intentSpy = vi.spyOn(ResourceSubmissionRepository.prototype, 'createSubmissionIntent');
+
+        const interaction = createMockInteraction();
+        const deferError = new Error('DiscordAPIError[10062]: Unknown interaction');
+        interaction.deferReply = vi.fn().mockRejectedValueOnce(deferError);
+
+        await expect(handleResourceAdd(interaction)).rejects.toThrow(deferError);
+
+        expect(intentSpy).not.toHaveBeenCalled();
+        expect(errorSpy).toHaveBeenCalledWith(
+          expect.stringContaining('failed to defer interaction reply'),
+          expect.objectContaining({
+            correlationId: expect.stringMatching(/^[a-f0-9-]{36}$/),
+            stage: 'interaction_deferral',
+            errorCode: 'DEFER_REPLY_FAILED',
+            elapsedMs: expect.any(Number),
+          }),
+        );
+      });
     });
   });
 
