@@ -25,6 +25,13 @@ import { resourceRecoverCommand, resourceRecoverDefinition } from './resource-re
 import { resourceAuditDriveCommand, resourceAuditDriveDefinition } from './resource-audit-drive.js';
 import { myDashboardCommand, myDashboardDefinition } from './my-dashboard.js';
 import { calendarSyncCommand, calendarSyncDefinition } from './calendar-sync.js';
+import { balanceCommand, balanceDefinition } from './balance.js';
+import { dailyCommand, dailyDefinition } from './daily.js';
+import { workCommand, workDefinition } from './work.js';
+import { payCommand, payDefinition } from './pay.js';
+import { leaderboardCommand, leaderboardDefinition } from './leaderboard.js';
+import { shopCommand, shopDefinition } from './shop.js';
+import { bucksAdminCommand, bucksAdminDefinition } from './bucks-admin.js';
 
 export * from './types.js';
 export * from './ping.js';
@@ -53,6 +60,13 @@ export * from './resource-recover.js';
 export * from './resource-audit-drive.js';
 export * from './my-dashboard.js';
 export * from './calendar-sync.js';
+export * from './balance.js';
+export * from './daily.js';
+export * from './work.js';
+export * from './pay.js';
+export * from './leaderboard.js';
+export * from './shop.js';
+export * from './bucks-admin.js';
 
 import type { Config } from '../config/index.js';
 
@@ -93,6 +107,13 @@ export const commands: Command[] = [
   announcementRetryCommand,
   myDashboardCommand,
   calendarSyncCommand,
+  balanceCommand,
+  dailyCommand,
+  workCommand,
+  payCommand,
+  leaderboardCommand,
+  shopCommand,
+  bucksAdminCommand,
 ];
 
 export const baseCommandDefinitions: CommandDefinition[] = [
@@ -120,6 +141,13 @@ export const baseCommandDefinitions: CommandDefinition[] = [
   announcementRetryDefinition,
   myDashboardDefinition,
   calendarSyncDefinition,
+  balanceDefinition,
+  dailyDefinition,
+  workDefinition,
+  payDefinition,
+  leaderboardDefinition,
+  shopDefinition,
+  bucksAdminDefinition,
 ];
 
 export function isResourceAuditDriveEnabled(_config?: Config): boolean {

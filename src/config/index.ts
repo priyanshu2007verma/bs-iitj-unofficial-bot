@@ -64,6 +64,13 @@ export const configSchema = z
       .default(false),
     DATA_RETENTION_DAYS: z.coerce.number().int().positive().default(10),
     DATA_RETENTION_BATCH_SIZE: z.coerce.number().int().positive().max(500).default(500),
+    BOT_OWNER_ID: z.preprocess(
+      (val) => (val === '' || val === undefined ? undefined : val),
+      z
+        .string()
+        .regex(/^\d{17,20}$/, 'BOT_OWNER_ID must be a valid Discord snowflake ID (17-20 digits)')
+        .optional(),
+    ),
     PORT: z.coerce.number().int().min(1).max(65535).default(10000),
     GOOGLE_DRIVE_CLIENT_ID: z.string().min(1).optional(),
     GOOGLE_DRIVE_CLIENT_SECRET: z.string().min(1).optional(),
