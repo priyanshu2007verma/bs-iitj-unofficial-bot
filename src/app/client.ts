@@ -20,6 +20,11 @@ import {
   setActiveSchedulerWorker,
   getActiveSchedulerWorker,
 } from '../scheduling/worker.js';
+import {
+  LeaderboardPanelService,
+  setActiveLeaderboardPanelService,
+  getActiveLeaderboardPanelService,
+} from '../economy/services/leaderboard-panel.service.js';
 
 let activeWorker: SchedulerWorker | null = null;
 let activeHealthServer: HealthServer | null = null;
@@ -69,6 +74,13 @@ export function setupGracefulShutdown(client: Client): void {
         await activeWorker.stop();
         setActiveSchedulerWorker(null);
         activeWorker = null;
+      }
+
+      // 2b. Stop Bucks leaderboard auto-refresher
+      const activeLeaderboardService = getActiveLeaderboardPanelService();
+      if (activeLeaderboardService) {
+        activeLeaderboardService.stopAutoRefresh();
+        setActiveLeaderboardPanelService(null);
       }
 
       // 3. Destroy Discord client
@@ -171,6 +183,11 @@ export async function startBot(config: Config): Promise<Client> {
       );
       setActiveSchedulerWorker(activeWorker);
       activeWorker.start();
+
+      // Start Bucks Leaderboard panel auto-refresher (every 5 minutes)
+      const leaderboardPanelService = new LeaderboardPanelService();
+      leaderboardPanelService.startAutoRefresh(client);
+      setActiveLeaderboardPanelService(leaderboardPanelService);
     } catch (err) {
       logger.warn('Failed to initialize background SchedulerWorker on startup', {
         error: err instanceof Error ? err.message : String(err),

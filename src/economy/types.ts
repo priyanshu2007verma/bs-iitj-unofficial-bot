@@ -84,3 +84,15 @@ export interface ShopItem {
   description: string;
   price: bigint;
 }
+
+export const LEADERBOARD_REFRESH_BUTTON_ID = 'bucks_leaderboard:refresh';
+export const LEADERBOARD_AUTO_REFRESH_INTERVAL_MS = 5 * 60 * 1000; // 5 minutes
+export const LEADERBOARD_BUTTON_COOLDOWN_SECONDS = 15;
+
+export interface LeaderboardPanelConfig {
+  guildId: string;
+  channelId: string;
+  messageId: string;
+  createdAt: Date;
+  updatedAt: Date;
+}

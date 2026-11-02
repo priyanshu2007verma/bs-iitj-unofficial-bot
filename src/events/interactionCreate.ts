@@ -14,6 +14,7 @@ import { ResourceSubmissionRepository } from '../academic/repositories/resource-
 import { parseDashboardCustomId } from '../academic/types.js';
 import { parseStudentDashboardCustomId } from '../dashboard/types.js';
 import { StudentDashboardService } from '../dashboard/services/student-dashboard.service.js';
+import { LEADERBOARD_REFRESH_BUTTON_ID, LeaderboardPanelService } from '../economy/index.js';
 import { logger } from '../shared/logger.js';
 
 /**
@@ -157,7 +158,8 @@ export function registerInteractionCreateEvent(client: Client): void {
             return;
           }
 
-          const targetTab = (interaction.values[0] || 'home') as import('../dashboard/types.js').StudentDashboardTab;
+          const targetTab = (interaction.values[0] ||
+            'home') as import('../dashboard/types.js').StudentDashboardTab;
           if (!interaction.deferred && !interaction.replied) {
             await interaction.deferUpdate();
           }
@@ -361,6 +363,13 @@ export function registerInteractionCreateEvent(client: Client): void {
           return;
         }
 
+        // Handle persistent Bucks Leaderboard refresh button
+        if (interaction.customId === LEADERBOARD_REFRESH_BUTTON_ID) {
+          const leaderboardService = new LeaderboardPanelService();
+          await leaderboardService.handleRefreshButton(interaction);
+          return;
+        }
+
         // 3a. Handle Student Dashboard button interactions (sdash:*)
         const sDashState = parseStudentDashboardCustomId(interaction.customId);
         if (sDashState) {
@@ -482,7 +491,10 @@ export function registerInteractionCreateEvent(client: Client): void {
             }
 
             const subjectCode = state.subject ?? 'BDA';
-            const subject = await academicService.getSubjectByCodeOrId(interaction.guildId, subjectCode);
+            const subject = await academicService.getSubjectByCodeOrId(
+              interaction.guildId,
+              subjectCode,
+            );
 
             if (!subject) {
               await interaction.editReply({
@@ -495,7 +507,11 @@ export function registerInteractionCreateEvent(client: Client): void {
               .getSubjectCategoryResourceCounts(interaction.guildId, subject.id)
               .catch(() => undefined);
 
-            const view = academicService.renderSubjectLandingPage(subject, categoryCounts, interaction.user.id);
+            const view = academicService.renderSubjectLandingPage(
+              subject,
+              categoryCounts,
+              interaction.user.id,
+            );
             await interaction.editReply({
               embeds: [view.embed],
               components: view.components,
@@ -595,8 +611,13 @@ export function registerInteractionCreateEvent(client: Client): void {
             if (!interaction.deferred && !interaction.replied) {
               await interaction.deferUpdate();
             }
-            const subjectCounts = await academicService.getSubjectResourceCounts(interaction.guildId).catch(() => undefined);
-            const view = academicService.renderPermanentHomePanel(subjectCounts, interaction.user.id);
+            const subjectCounts = await academicService
+              .getSubjectResourceCounts(interaction.guildId)
+              .catch(() => undefined);
+            const view = academicService.renderPermanentHomePanel(
+              subjectCounts,
+              interaction.user.id,
+            );
             await interaction.editReply({
               embeds: [view.embed],
               components: view.components,

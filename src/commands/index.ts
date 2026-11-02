@@ -32,6 +32,7 @@ import { payCommand, payDefinition } from './pay.js';
 import { leaderboardCommand, leaderboardDefinition } from './leaderboard.js';
 import { shopCommand, shopDefinition } from './shop.js';
 import { bucksAdminCommand, bucksAdminDefinition } from './bucks-admin.js';
+import { bucksLeaderboardCommand, bucksLeaderboardDefinition } from './bucks-leaderboard.js';
 
 export * from './types.js';
 export * from './ping.js';
@@ -67,6 +68,7 @@ export * from './pay.js';
 export * from './leaderboard.js';
 export * from './shop.js';
 export * from './bucks-admin.js';
+export * from './bucks-leaderboard.js';
 
 import type { Config } from '../config/index.js';
 
@@ -114,6 +116,7 @@ export const commands: Command[] = [
   leaderboardCommand,
   shopCommand,
   bucksAdminCommand,
+  bucksLeaderboardCommand,
 ];
 
 export const baseCommandDefinitions: CommandDefinition[] = [
@@ -148,6 +151,7 @@ export const baseCommandDefinitions: CommandDefinition[] = [
   leaderboardDefinition,
   shopDefinition,
   bucksAdminDefinition,
+  bucksLeaderboardDefinition,
 ];
 
 export function isResourceAuditDriveEnabled(_config?: Config): boolean {
