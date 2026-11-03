@@ -25,6 +25,7 @@ import {
   setActiveLeaderboardPanelService,
   getActiveLeaderboardPanelService,
 } from '../economy/services/leaderboard-panel.service.js';
+import { getActivePunishmentService } from '../punishment/index.js';
 
 let activeWorker: SchedulerWorker | null = null;
 let activeHealthServer: HealthServer | null = null;
@@ -32,9 +33,13 @@ let activeHealthServer: HealthServer | null = null;
 export { getActiveSchedulerWorker, setActiveSchedulerWorker };
 
 export function createDiscordClient(): Client {
-  // Use minimum required Gateway intents for slash commands and member notifications
+  // Use minimum required Gateway intents for slash commands, member notifications, and voice state tracking
   const client = new Client({
-    intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMembers],
+    intents: [
+      GatewayIntentBits.Guilds,
+      GatewayIntentBits.GuildMembers,
+      GatewayIntentBits.GuildVoiceStates,
+    ],
   });
 
   registerEvents(client);
@@ -81,6 +86,15 @@ export function setupGracefulShutdown(client: Client): void {
       if (activeLeaderboardService) {
         activeLeaderboardService.stopAutoRefresh();
         setActiveLeaderboardPanelService(null);
+      }
+
+      // 2c. Stop Voice Punishment timers & sweeper
+      try {
+        const punishmentService = getActivePunishmentService();
+        punishmentService.stopAllTimers();
+        punishmentService.stopExpirationSweeper();
+      } catch {
+        // Ignored during shutdown if not initialized
       }
 
       // 3. Destroy Discord client
@@ -188,6 +202,17 @@ export async function startBot(config: Config): Promise<Client> {
       const leaderboardPanelService = new LeaderboardPanelService();
       leaderboardPanelService.startAutoRefresh(client);
       setActiveLeaderboardPanelService(leaderboardPanelService);
+
+      // Recover active voice punishments on startup and start expiration sweeper
+      try {
+        const punishmentService = getActivePunishmentService();
+        await punishmentService.recoverActivePunishments(client);
+        punishmentService.startExpirationSweeper(client);
+      } catch (punishErr) {
+        logger.warn('Failed to recover active voice punishments on startup', {
+          error: punishErr instanceof Error ? punishErr.message : String(punishErr),
+        });
+      }
     } catch (err) {
       logger.warn('Failed to initialize background SchedulerWorker on startup', {
         error: err instanceof Error ? err.message : String(err),

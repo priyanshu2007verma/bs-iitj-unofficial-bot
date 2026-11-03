@@ -3,9 +3,14 @@ import path from 'node:path';
 import type pg from 'pg';
 import { getDatabasePool } from './pool.js';
 import { logger } from '../shared/logger.js';
+import {
+  FORWARD_MIGRATION_PATTERN,
+  validatePendingMigrationsSecurity,
+} from './migration-validator.js';
 
 // Postgres advisory lock ID for migrations to prevent concurrent executions
 export const MIGRATION_ADVISORY_LOCK_ID = 894371928;
+export { FORWARD_MIGRATION_PATTERN };
 
 export interface MigrationResult {
   applied: string[];
@@ -18,8 +23,14 @@ export interface MigrationStatus {
   appliedAt?: Date;
 }
 
+export interface RunMigrationsOptions {
+  migrationsDir?: string;
+  only?: string;
+}
+
 /**
- * Scans a directory and returns all .sql files in deterministic ascending order.
+ * Scans a directory and returns all forward migration .sql files in deterministic ascending order.
+ * Files not matching FORWARD_MIGRATION_PATTERN (e.g. rollback_*.sql) are strictly excluded.
  */
 export function getMigrationFiles(migrationsDir: string): string[] {
   if (!fs.existsSync(migrationsDir)) {
@@ -28,7 +39,7 @@ export function getMigrationFiles(migrationsDir: string): string[] {
 
   return fs
     .readdirSync(migrationsDir)
-    .filter((file) => file.endsWith('.sql'))
+    .filter((file) => FORWARD_MIGRATION_PATTERN.test(file))
     .sort((a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' }));
 }
 
@@ -59,12 +70,38 @@ export async function getAppliedMigrations(client: pg.PoolClient): Promise<Map<s
 /**
  * Runs pending migrations against the database.
  * Uses advisory locks for concurrency prevention and individual transactions per migration.
+ * Supports optional single-migration execution via options.only.
  */
 export async function runMigrations(
   pool: pg.Pool = getDatabasePool(),
-  migrationsDir: string = path.resolve(process.cwd(), 'database/migrations'),
+  migrationsDirOrOptions?: string | RunMigrationsOptions,
 ): Promise<MigrationResult> {
+  const migrationsDir =
+    typeof migrationsDirOrOptions === 'string'
+      ? migrationsDirOrOptions
+      : (migrationsDirOrOptions?.migrationsDir ??
+        path.resolve(process.cwd(), 'database/migrations'));
+
+  const only =
+    typeof migrationsDirOrOptions === 'object' ? migrationsDirOrOptions.only : undefined;
+
   const files = getMigrationFiles(migrationsDir);
+
+  // Validate --only parameter before acquiring connection or locks
+  if (only !== undefined) {
+    if (only.includes('/') || only.includes('\\') || path.basename(only) !== only) {
+      throw new Error(`Invalid migration filename: "${only}". Path separators are not allowed.`);
+    }
+    if (!FORWARD_MIGRATION_PATTERN.test(only)) {
+      throw new Error(
+        `Invalid migration filename: "${only}". Must match forward migration pattern (${FORWARD_MIGRATION_PATTERN}).`,
+      );
+    }
+    if (!files.includes(only)) {
+      throw new Error(`Unknown migration: "${only}". File not found in forward migrations.`);
+    }
+  }
+
   const client = await pool.connect();
 
   const applied: string[] = [];
@@ -76,13 +113,42 @@ export async function runMigrations(
     logger.info('Advisory lock acquired.');
 
     const appliedMap = await getAppliedMigrations(client);
+    const pendingFiles = files.filter((file) => !appliedMap.has(file));
 
-    for (const file of files) {
-      if (appliedMap.has(file)) {
-        skipped.push(file);
-        continue;
+    // Determine target files to apply
+    let filesToApply: string[];
+    if (only !== undefined) {
+      if (appliedMap.has(only)) {
+        logger.info(`Target migration "${only}" is already applied.`);
+        return { applied: [], skipped: [only] };
       }
 
+      if (pendingFiles.length === 0 || pendingFiles[0] !== only) {
+        const expectedNext = pendingFiles[0] ?? 'none (all applied)';
+        throw new Error(
+          `Cannot apply migration "${only}" out of order. Next pending migration is "${expectedNext}".`,
+        );
+      }
+      filesToApply = [only];
+    } else {
+      filesToApply = pendingFiles;
+      for (const file of files) {
+        if (appliedMap.has(file)) {
+          skipped.push(file);
+        }
+      }
+    }
+
+    // Offline security validation BEFORE opening migration transaction
+    if (filesToApply.length > 0) {
+      logger.info(
+        `Running offline security validation on ${filesToApply.length} pending migration(s)...`,
+      );
+      validatePendingMigrationsSecurity(migrationsDir, filesToApply);
+      logger.info('Offline migration security validation passed.');
+    }
+
+    for (const file of filesToApply) {
       const filePath = path.join(migrationsDir, file);
       const sql = fs.readFileSync(filePath, 'utf-8');
 

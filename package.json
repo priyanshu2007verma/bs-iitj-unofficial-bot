@@ -11,6 +11,7 @@
     "register:commands": "tsx scripts/register-commands.ts",
     "configure:channels": "tsx scripts/configure-guild-channels.ts",
     "db:migrate": "tsx scripts/migrate.ts",
+    "validate:migrations": "tsx scripts/validate-migration-security.ts",
     "db:seed": "tsx scripts/seed-subjects.ts",
     "lint": "eslint .",
     "lint:fix": "eslint . --fix",

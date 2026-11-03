@@ -1,6 +1,7 @@
 import { Client } from 'discord.js';
 import { registerReadyEvent } from './ready.js';
 import { registerInteractionCreateEvent } from './interactionCreate.js';
+import { registerVoiceStateUpdateEvent } from './voiceStateUpdate.js';
 import type { GuildConfigRepository } from '../database/repositories/guild-config.repository.js';
 
 export function registerEvents(
@@ -10,4 +11,5 @@ export function registerEvents(
 ): void {
   registerReadyEvent(client, guildConfigRepo, devGuildId);
   registerInteractionCreateEvent(client);
+  registerVoiceStateUpdateEvent(client);
 }

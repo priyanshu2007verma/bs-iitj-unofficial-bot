@@ -72,6 +72,10 @@ export const configSchema = z
         .optional(),
     ),
     PORT: z.coerce.number().int().min(1).max(65535).default(10000),
+    PUNISHMENT_PILOT_MODE: z
+      .preprocess((val) => String(val).toLowerCase() === 'true', z.boolean())
+      .default(true),
+    PUNISHMENT_PILOT_VOICE_CHANNEL_IDS: z.string().optional(),
     GOOGLE_DRIVE_CLIENT_ID: z.string().min(1).optional(),
     GOOGLE_DRIVE_CLIENT_SECRET: z.string().min(1).optional(),
     GOOGLE_DRIVE_REFRESH_TOKEN: z.string().min(1).optional(),

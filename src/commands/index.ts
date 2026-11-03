@@ -33,6 +33,11 @@ import { leaderboardCommand, leaderboardDefinition } from './leaderboard.js';
 import { shopCommand, shopDefinition } from './shop.js';
 import { bucksAdminCommand, bucksAdminDefinition } from './bucks-admin.js';
 import { bucksLeaderboardCommand, bucksLeaderboardDefinition } from './bucks-leaderboard.js';
+import { punishCommand, punishDefinition } from './punish.js';
+import { punishStatusCommand, punishStatusDefinition } from './punish-status.js';
+import { punishStopCommand, punishStopDefinition } from './punish-stop.js';
+import { punishResumeCommand, punishResumeDefinition } from './punish-resume.js';
+import { punishListCommand, punishListDefinition } from './punish-list.js';
 
 export * from './types.js';
 export * from './ping.js';
@@ -69,6 +74,11 @@ export * from './leaderboard.js';
 export * from './shop.js';
 export * from './bucks-admin.js';
 export * from './bucks-leaderboard.js';
+export * from './punish.js';
+export * from './punish-status.js';
+export * from './punish-stop.js';
+export * from './punish-resume.js';
+export * from './punish-list.js';
 
 import type { Config } from '../config/index.js';
 
@@ -117,6 +127,11 @@ export const commands: Command[] = [
   shopCommand,
   bucksAdminCommand,
   bucksLeaderboardCommand,
+  punishCommand,
+  punishStatusCommand,
+  punishStopCommand,
+  punishResumeCommand,
+  punishListCommand,
 ];
 
 export const baseCommandDefinitions: CommandDefinition[] = [
@@ -152,6 +167,11 @@ export const baseCommandDefinitions: CommandDefinition[] = [
   shopDefinition,
   bucksAdminDefinition,
   bucksLeaderboardDefinition,
+  punishDefinition,
+  punishStatusDefinition,
+  punishStopDefinition,
+  punishResumeDefinition,
+  punishListDefinition,
 ];
 
 export function isResourceAuditDriveEnabled(_config?: Config): boolean {

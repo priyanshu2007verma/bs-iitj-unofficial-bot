@@ -18,6 +18,11 @@ yarn-error.log*
 # Coverage and test artifacts
 coverage/
 .tmp/
+tmp/
+
+# Local Tools & Backups
+backups/
+tools/
 
 # IDE & OS
 .vscode/

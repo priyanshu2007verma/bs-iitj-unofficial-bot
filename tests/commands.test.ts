@@ -43,7 +43,20 @@ describe('Slash Commands', () => {
       expect(commandMap.has('announcement-retry')).toBe(true);
       expect(commandMap.has('my-dashboard')).toBe(true);
       expect(commandMap.has('calendar-sync')).toBe(true);
-      expect(commandDefinitions).toHaveLength(24);
+      expect(commandMap.has('balance')).toBe(true);
+      expect(commandMap.has('daily')).toBe(true);
+      expect(commandMap.has('work')).toBe(true);
+      expect(commandMap.has('pay')).toBe(true);
+      expect(commandMap.has('leaderboard')).toBe(true);
+      expect(commandMap.has('shop')).toBe(true);
+      expect(commandMap.has('bucks-admin')).toBe(true);
+      expect(commandMap.has('bucks-leaderboard')).toBe(true);
+      expect(commandMap.has('punish')).toBe(true);
+      expect(commandMap.has('punish-status')).toBe(true);
+      expect(commandMap.has('punish-stop')).toBe(true);
+      expect(commandMap.has('punish-resume')).toBe(true);
+      expect(commandMap.has('punish-list')).toBe(true);
+      expect(commandDefinitions).toHaveLength(37);
       expect(commandDefinitions.map((c) => c.name)).toEqual([
         'ping',
         'help',
@@ -69,6 +82,19 @@ describe('Slash Commands', () => {
         'announcement-retry',
         'my-dashboard',
         'calendar-sync',
+        'balance',
+        'daily',
+        'work',
+        'pay',
+        'leaderboard',
+        'shop',
+        'bucks-admin',
+        'bucks-leaderboard',
+        'punish',
+        'punish-status',
+        'punish-stop',
+        'punish-resume',
+        'punish-list',
       ]);
     });
   });
