@@ -174,6 +174,14 @@ export class ConsentManager {
     }
     return cleaned;
   }
+
+  /**
+   * Clears all pending requests and indexes (for testing isolation).
+   */
+  clearForTesting(): void {
+    this.pendingRequests.clear();
+    this.targetIndex.clear();
+  }
 }
 
 // Global singleton instance

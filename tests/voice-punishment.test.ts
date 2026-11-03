@@ -17,7 +17,10 @@ import {
   PunishmentService,
   setActivePunishmentService,
 } from '../src/punishment/services/punishment.service.js';
-import { ConsentManager } from '../src/punishment/services/consent-manager.js';
+import {
+  ConsentManager,
+  getConsentManager,
+} from '../src/punishment/services/consent-manager.js';
 import {
   VoicePunishmentRecord,
   CreatePunishmentInput,
@@ -855,10 +858,10 @@ describe('Voice Channel Rotation Punishment System', () => {
       );
     });
 
-    it('/punish starts punishment for valid owner request', async () => {
+    it('/punish starts punishment for valid owner self-testing request', async () => {
       const interaction = createMockInteraction({
         userId: sampleOwnerId,
-        optionsData: { member: sampleTargetId, duration: 10, interval: 120 },
+        optionsData: { member: sampleOwnerId, duration: 10, interval: 120 },
       });
 
       queryMock.mockImplementation((sql: string) => {
@@ -3157,6 +3160,354 @@ describe('Voice Channel Rotation Punishment System', () => {
       // Only participant can accept consent
       const accepted = consentMgr.consumeResponse(request.requestId, sampleTargetId, 'accept');
       expect(accepted.status).toBe('accepted');
+    });
+  });
+
+  // ==========================================
+  // 16. Public Consent Delivery & Anti-Abuse Flow (/punish)
+  // ==========================================
+  describe('16. Public Consent Delivery & Anti-Abuse Flow (/punish)', () => {
+    beforeEach(() => {
+      getConsentManager().clearForTesting();
+      process.env.BOT_OWNER_ID = sampleOwnerId;
+      process.env.PUNISHMENT_PILOT_MODE = 'true';
+      process.env.PUNISHMENT_PILOT_VOICE_CHANNEL_IDS = `${channelAId},${channelBId}`;
+    });
+    function createMockTextChannel(hasSend = true, hasEmbed = true, hasView = true) {
+      let perms = 0n;
+      if (hasView) perms |= PermissionsBitField.Flags.ViewChannel;
+      if (hasSend) perms |= PermissionsBitField.Flags.SendMessages;
+      if (hasEmbed) perms |= PermissionsBitField.Flags.EmbedLinks;
+
+      const mockPromptMessage = {
+        id: 'consent-msg-123',
+        awaitMessageComponent: vi.fn(),
+        edit: vi.fn().mockResolvedValue(true),
+      };
+
+      return {
+        id: 'text-ch-456',
+        name: 'testing-ground',
+        permissionsFor: vi.fn().mockReturnValue(new PermissionsBitField(perms)),
+        send: vi.fn().mockResolvedValue(mockPromptMessage),
+        mockPromptMessage,
+      };
+    }
+
+    it('sends consent prompt publicly via channel.send() and gives owner ephemeral confirmation', async () => {
+      const mockChannel = createMockTextChannel(true, true, true);
+      const targetUser = { id: sampleTargetId };
+
+      const mockInteraction = {
+        user: { id: sampleOwnerId },
+        guildId: sampleGuildId,
+        channelId: mockChannel.id,
+        channel: mockChannel,
+        guild: {
+          id: sampleGuildId,
+          name: 'IITJ Production',
+          members: {
+            me: { id: 'bot-id' },
+            fetch: vi.fn().mockResolvedValue({
+              id: sampleTargetId,
+              voice: { channel: { id: channelAId } },
+            }),
+          },
+          channels: {
+            cache: new Collection([
+              [channelAId, { id: channelAId, name: 'VC1', type: ChannelType.GuildVoice, rawPosition: 1, permissionsFor: () => new PermissionsBitField(PermissionsBitField.Flags.ViewChannel | PermissionsBitField.Flags.Connect | PermissionsBitField.Flags.MoveMembers) }],
+              [channelBId, { id: channelBId, name: 'VC2', type: ChannelType.GuildVoice, rawPosition: 2, permissionsFor: () => new PermissionsBitField(PermissionsBitField.Flags.ViewChannel | PermissionsBitField.Flags.Connect | PermissionsBitField.Flags.MoveMembers) }],
+            ]),
+          },
+        },
+        options: {
+          getUser: vi.fn().mockReturnValue(targetUser),
+          getInteger: vi.fn((opt) => (opt === 'duration' ? 5 : 60)),
+        },
+        deferReply: vi.fn().mockResolvedValue(true),
+        editReply: vi.fn().mockResolvedValue(true),
+      } as unknown as ChatInputCommandInteraction;
+
+      // Mock target accepting the button
+      const mockButtonResponse = {
+        customId: 'punish_consent_accept:pending-req-id',
+        user: { id: sampleTargetId },
+        update: vi.fn().mockResolvedValue(true),
+      };
+      mockChannel.mockPromptMessage.awaitMessageComponent.mockImplementation(async (opts: { filter: (i: unknown) => Promise<boolean> }) => {
+        // Test filter accepts target
+        const allowed = await opts.filter({
+          user: { id: sampleTargetId },
+          reply: vi.fn(),
+        });
+        expect(allowed).toBe(true);
+
+        return {
+          ...mockButtonResponse,
+          customId: `punish_consent_accept:${service.getConsentManager ? '' : ''}`,
+        };
+      });
+
+      // Spy on startPunishment
+      const startSpy = vi.spyOn(service, 'startPunishment').mockResolvedValue({
+        success: true,
+        message: 'Rotation active',
+        punishment: {
+          id: 'test-p-1',
+          guildId: sampleGuildId,
+          targetUserId: sampleTargetId,
+          initiatingOwnerId: sampleOwnerId,
+          orderedChannelIds: [channelAId, channelBId],
+          channelIntervalSeconds: 60,
+          overallDurationSeconds: 300,
+          overallDeadlineAt: new Date(Date.now() + 300000),
+        } as unknown as VoicePunishmentRecord,
+      });
+
+      await handlePunish(mockInteraction);
+
+      // Verify channel.send() was used (public), NOT ephemeral followUp
+      expect(mockChannel.send).toHaveBeenCalledTimes(1);
+      expect(mockChannel.send).toHaveBeenCalledWith(
+        expect.objectContaining({
+          content: expect.stringContaining(`<@${sampleTargetId}>, your explicit consent is required`),
+          embeds: expect.any(Array),
+          components: expect.any(Array),
+        }),
+      );
+
+      // Verify owner received ephemeral confirmation identifying the channel
+      expect(mockInteraction.editReply).toHaveBeenCalledWith(
+        expect.objectContaining({
+          content: expect.stringContaining(`A public consent prompt has been dispatched to <@${sampleTargetId}> in <#${mockChannel.id}>`),
+        }),
+      );
+      expect(startSpy).toHaveBeenCalledTimes(1);
+    });
+
+    it('rejects owner or third parties clicking the target buttons with ephemeral error', async () => {
+      const mockChannel = createMockTextChannel(true, true, true);
+      const targetUser = { id: sampleTargetId };
+
+      let capturedFilter: ((btnInteraction: { user: { id: string }; reply: ReturnType<typeof vi.fn> }) => Promise<boolean>) | null = null;
+
+      mockChannel.mockPromptMessage.awaitMessageComponent.mockImplementation((opts: { filter: typeof capturedFilter }) => {
+        capturedFilter = opts.filter;
+        return new Promise(() => {}); // hang to check filter
+      });
+
+      const mockInteraction = {
+        user: { id: sampleOwnerId },
+        guildId: sampleGuildId,
+        channelId: mockChannel.id,
+        channel: mockChannel,
+        guild: {
+          id: sampleGuildId,
+          members: {
+            me: { id: 'bot-id' },
+            fetch: vi.fn().mockResolvedValue({
+              id: sampleTargetId,
+              voice: { channel: { id: channelAId } },
+            }),
+          },
+          channels: {
+            cache: new Collection([
+              [channelAId, { id: channelAId, name: 'VC1', type: ChannelType.GuildVoice, rawPosition: 1, permissionsFor: () => new PermissionsBitField(PermissionsBitField.Flags.ViewChannel | PermissionsBitField.Flags.Connect | PermissionsBitField.Flags.MoveMembers) }],
+              [channelBId, { id: channelBId, name: 'VC2', type: ChannelType.GuildVoice, rawPosition: 2, permissionsFor: () => new PermissionsBitField(PermissionsBitField.Flags.ViewChannel | PermissionsBitField.Flags.Connect | PermissionsBitField.Flags.MoveMembers) }],
+            ]),
+          },
+        },
+        options: {
+          getUser: vi.fn().mockReturnValue(targetUser),
+          getInteger: vi.fn((opt) => (opt === 'duration' ? 5 : 60)),
+        },
+        deferReply: vi.fn().mockResolvedValue(true),
+        editReply: vi.fn().mockResolvedValue(true),
+      } as unknown as ChatInputCommandInteraction;
+
+      void handlePunish(mockInteraction);
+
+      // Wait a microtask for prompt to be sent
+      await new Promise((r) => setTimeout(r, 10));
+
+      expect(capturedFilter).not.toBeNull();
+
+      // 1. Owner clicks -> rejected
+      const ownerReplyMock = vi.fn();
+      const ownerAllowed = await capturedFilter!({
+        user: { id: sampleOwnerId },
+        reply: ownerReplyMock,
+      });
+      expect(ownerAllowed).toBe(false);
+      expect(ownerReplyMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          content: expect.stringContaining(`Only the targeted member (<@${sampleTargetId}>) can respond`),
+        }),
+      );
+
+      // 2. Unrelated user clicks -> rejected
+      const strangerReplyMock = vi.fn();
+      const strangerAllowed = await capturedFilter!({
+        user: { id: 'stranger-999' },
+        reply: strangerReplyMock,
+      });
+      expect(strangerAllowed).toBe(false);
+      expect(strangerReplyMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          content: expect.stringContaining(`Only the targeted member (<@${sampleTargetId}>) can respond`),
+        }),
+      );
+    });
+
+    it('aborts cleanly and creates no punishment when target declines', async () => {
+      const mockChannel = createMockTextChannel(true, true, true);
+      const targetUser = { id: sampleTargetId };
+
+      const mockButtonResponse = {
+        customId: 'punish_consent_decline:req-1',
+        user: { id: sampleTargetId },
+        update: vi.fn().mockResolvedValue(true),
+      };
+
+      mockChannel.mockPromptMessage.awaitMessageComponent.mockResolvedValue(mockButtonResponse);
+
+      const mockInteraction = {
+        user: { id: sampleOwnerId },
+        guildId: sampleGuildId,
+        channelId: mockChannel.id,
+        channel: mockChannel,
+        guild: {
+          id: sampleGuildId,
+          members: {
+            me: { id: 'bot-id' },
+            fetch: vi.fn().mockResolvedValue({
+              id: sampleTargetId,
+              voice: { channel: { id: channelAId } },
+            }),
+          },
+          channels: {
+            cache: new Collection([
+              [channelAId, { id: channelAId, name: 'VC1', type: ChannelType.GuildVoice, rawPosition: 1, permissionsFor: () => new PermissionsBitField(PermissionsBitField.Flags.ViewChannel | PermissionsBitField.Flags.Connect | PermissionsBitField.Flags.MoveMembers) }],
+              [channelBId, { id: channelBId, name: 'VC2', type: ChannelType.GuildVoice, rawPosition: 2, permissionsFor: () => new PermissionsBitField(PermissionsBitField.Flags.ViewChannel | PermissionsBitField.Flags.Connect | PermissionsBitField.Flags.MoveMembers) }],
+            ]),
+          },
+        },
+        options: {
+          getUser: vi.fn().mockReturnValue(targetUser),
+          getInteger: vi.fn((opt) => (opt === 'duration' ? 5 : 60)),
+        },
+        deferReply: vi.fn().mockResolvedValue(true),
+        editReply: vi.fn().mockResolvedValue(true),
+      } as unknown as ChatInputCommandInteraction;
+
+      const startSpy = vi.spyOn(service, 'startPunishment');
+
+      await handlePunish(mockInteraction);
+
+      expect(mockButtonResponse.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          content: expect.stringContaining('has **declined** consent'),
+        }),
+      );
+      expect(mockInteraction.editReply).toHaveBeenCalledWith(
+        expect.objectContaining({
+          content: expect.stringContaining('declined consent'),
+        }),
+      );
+      expect(startSpy).not.toHaveBeenCalled();
+    });
+
+    it('fails closed and creates no punishment when text channel lacks bot permissions', async () => {
+      // Channel missing EmbedLinks
+      const mockChannel = createMockTextChannel(true, false, true);
+      const targetUser = { id: sampleTargetId };
+
+      const mockInteraction = {
+        user: { id: sampleOwnerId },
+        guildId: sampleGuildId,
+        channelId: mockChannel.id,
+        channel: mockChannel,
+        guild: {
+          id: sampleGuildId,
+          members: {
+            me: { id: 'bot-id' },
+            fetch: vi.fn().mockResolvedValue({
+              id: sampleTargetId,
+              voice: { channel: { id: channelAId } },
+            }),
+          },
+          channels: {
+            cache: new Collection([
+              [channelAId, { id: channelAId, name: 'VC1', type: ChannelType.GuildVoice, rawPosition: 1, permissionsFor: () => new PermissionsBitField(PermissionsBitField.Flags.ViewChannel | PermissionsBitField.Flags.Connect | PermissionsBitField.Flags.MoveMembers) }],
+              [channelBId, { id: channelBId, name: 'VC2', type: ChannelType.GuildVoice, rawPosition: 2, permissionsFor: () => new PermissionsBitField(PermissionsBitField.Flags.ViewChannel | PermissionsBitField.Flags.Connect | PermissionsBitField.Flags.MoveMembers) }],
+            ]),
+          },
+        },
+        options: {
+          getUser: vi.fn().mockReturnValue(targetUser),
+          getInteger: vi.fn((opt) => (opt === 'duration' ? 5 : 60)),
+        },
+        deferReply: vi.fn().mockResolvedValue(true),
+        editReply: vi.fn().mockResolvedValue(true),
+      } as unknown as ChatInputCommandInteraction;
+
+      const startSpy = vi.spyOn(service, 'startPunishment');
+
+      await handlePunish(mockInteraction);
+
+      expect(mockChannel.send).not.toHaveBeenCalled();
+      expect(mockInteraction.editReply).toHaveBeenCalledWith(
+        expect.objectContaining({
+          content: expect.stringContaining('lacks required permissions'),
+        }),
+      );
+      expect(startSpy).not.toHaveBeenCalled();
+    });
+
+    it('fails closed and creates no punishment when channel.send() throws delivery error', async () => {
+      const mockChannel = createMockTextChannel(true, true, true);
+      mockChannel.send.mockRejectedValue(new Error('Discord API 50001: Missing Access'));
+      const targetUser = { id: sampleTargetId };
+
+      const mockInteraction = {
+        user: { id: sampleOwnerId },
+        guildId: sampleGuildId,
+        channelId: mockChannel.id,
+        channel: mockChannel,
+        guild: {
+          id: sampleGuildId,
+          members: {
+            me: { id: 'bot-id' },
+            fetch: vi.fn().mockResolvedValue({
+              id: sampleTargetId,
+              voice: { channel: { id: channelAId } },
+            }),
+          },
+          channels: {
+            cache: new Collection([
+              [channelAId, { id: channelAId, name: 'VC1', type: ChannelType.GuildVoice, rawPosition: 1, permissionsFor: () => new PermissionsBitField(PermissionsBitField.Flags.ViewChannel | PermissionsBitField.Flags.Connect | PermissionsBitField.Flags.MoveMembers) }],
+              [channelBId, { id: channelBId, name: 'VC2', type: ChannelType.GuildVoice, rawPosition: 2, permissionsFor: () => new PermissionsBitField(PermissionsBitField.Flags.ViewChannel | PermissionsBitField.Flags.Connect | PermissionsBitField.Flags.MoveMembers) }],
+            ]),
+          },
+        },
+        options: {
+          getUser: vi.fn().mockReturnValue(targetUser),
+          getInteger: vi.fn((opt) => (opt === 'duration' ? 5 : 60)),
+        },
+        deferReply: vi.fn().mockResolvedValue(true),
+        editReply: vi.fn().mockResolvedValue(true),
+      } as unknown as ChatInputCommandInteraction;
+
+      const startSpy = vi.spyOn(service, 'startPunishment');
+
+      await handlePunish(mockInteraction);
+
+      expect(mockInteraction.editReply).toHaveBeenCalledWith(
+        expect.objectContaining({
+          content: expect.stringContaining('Failed to deliver the consent prompt'),
+        }),
+      );
+      expect(startSpy).not.toHaveBeenCalled();
     });
   });
 });

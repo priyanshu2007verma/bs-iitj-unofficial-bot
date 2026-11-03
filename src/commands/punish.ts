@@ -1,17 +1,21 @@
 import {
   ActionRowBuilder,
   ButtonBuilder,
+  ButtonInteraction,
   ButtonStyle,
   ChatInputCommandInteraction,
   ComponentType,
   EmbedBuilder,
   GuildMember,
   MessageFlags,
+  PermissionsBitField,
   SlashCommandBuilder,
+  TextChannel,
 } from 'discord.js';
 import type { Command, CommandDefinition, CommandHandler } from './types.js';
 import { getActivePunishmentService } from '../punishment/index.js';
 import { getConsentManager } from '../punishment/services/consent-manager.js';
+import { logger } from '../shared/logger.js';
 
 export const punishDefinition: CommandDefinition = new SlashCommandBuilder()
   .setName('punish')
@@ -100,7 +104,31 @@ export const handlePunish: CommandHandler = async (
   let finalIntervalSeconds = intervalSeconds;
 
   // Explicit consent verification: if target is not the owner (not self-testing), require explicit consent
-  if (targetUser.id !== interaction.user.id && typeof interaction.followUp === 'function') {
+  if (targetUser.id !== interaction.user.id) {
+    const channel = interaction.channel;
+    if (!channel || !('send' in channel) || typeof (channel as TextChannel).send !== 'function') {
+      await interaction.editReply({
+        content: '❌ Cannot deliver public consent prompt: Command must be executed in a guild text channel.',
+      });
+      return;
+    }
+    const textChannel = channel as TextChannel;
+
+    const botMember = interaction.guild.members.me;
+    if (botMember && 'permissionsFor' in channel) {
+      const perms = channel.permissionsFor(botMember);
+      if (
+        !perms?.has(PermissionsBitField.Flags.ViewChannel) ||
+        !perms?.has(PermissionsBitField.Flags.SendMessages) ||
+        !perms?.has(PermissionsBitField.Flags.EmbedLinks)
+      ) {
+        await interaction.editReply({
+          content: `❌ The bot lacks required permissions (View Channel, Send Messages, and Embed Links) in <#${interaction.channelId}> to deliver the public consent prompt.`,
+        });
+        return;
+      }
+    }
+
     const pending = consentManager.createPendingRequest({
       guildId: interaction.guild.id,
       targetUserId: targetUser.id,
@@ -145,15 +173,36 @@ export const handlePunish: CommandHandler = async (
 
     const actionRow = new ActionRowBuilder<ButtonBuilder>().addComponents(acceptBtn, declineBtn);
 
-    const consentPrompt = await interaction.followUp({
-      content: `<@${targetUser.id}>, your explicit consent is required before voice rotation can begin:`,
-      embeds: [consentEmbed],
-      components: [actionRow],
+    let consentPrompt;
+    try {
+      consentPrompt = await textChannel.send({
+        content: `<@${targetUser.id}>, your explicit consent is required before voice rotation can begin:`,
+        embeds: [consentEmbed],
+        components: [actionRow],
+      });
+    } catch (deliveryErr) {
+      consentManager.removeRequest(pending.requestId);
+      logger.error('[PUNISHMENT] Failed to deliver consent prompt message', {
+        targetUserId: targetUser.id,
+        channelId: interaction.channelId,
+        err: deliveryErr instanceof Error ? deliveryErr.message : String(deliveryErr),
+      });
+      await interaction.editReply({
+        content: `❌ Failed to deliver the consent prompt in <#${interaction.channelId}>. Message delivery error: ${
+          deliveryErr instanceof Error ? deliveryErr.message : 'Unknown error'
+        }. No session was started.`,
+      });
+      return;
+    }
+
+    // Inform the owner ephemerally that the public prompt was delivered
+    await interaction.editReply({
+      content: `📨 A public consent prompt has been dispatched to <@${targetUser.id}> in <#${interaction.channelId}>. Waiting up to 60 seconds for their response...`,
     });
 
     try {
       const response = await consentPrompt.awaitMessageComponent({
-        filter: async (btnInteraction) => {
+        filter: async (btnInteraction: ButtonInteraction) => {
           if (btnInteraction.user.id !== targetUser.id) {
             await btnInteraction.reply({
               content: `⛔ Only the targeted member (<@${targetUser.id}>) can respond to this consent prompt.`,
@@ -181,6 +230,9 @@ export const handlePunish: CommandHandler = async (
         await response.update({
           content: `✅ <@${targetUser.id}> has **consented** to the pilot test. Initiating rotation...`,
           components: [],
+        });
+        await interaction.editReply({
+          content: `✅ <@${targetUser.id}> has consented. Initiating rotation...`,
         });
       } else {
         await response.update({
@@ -243,7 +295,9 @@ export const handlePunish: CommandHandler = async (
       },
       {
         name: 'Absolute Deadline',
-        value: `<t:${Math.floor(result.punishment.overallDeadlineAt.getTime() / 1000)}:R>`,
+        value: result.punishment.overallDeadlineAt
+          ? `<t:${Math.floor((result.punishment.overallDeadlineAt instanceof Date ? result.punishment.overallDeadlineAt.getTime() : new Date(result.punishment.overallDeadlineAt).getTime()) / 1000)}:R>`
+          : 'N/A',
         inline: true,
       },
       { name: 'Punishment ID', value: `\`${result.punishment.id}\``, inline: true },
