@@ -78,11 +78,113 @@ export interface AdminAdjustmentResult {
   timestamp: Date;
 }
 
+export type ItemType = 'role' | 'cosmetic' | 'service' | 'collectible';
+
 export interface ShopItem {
   id: string;
   name: string;
   description: string;
   price: bigint;
+  type: ItemType;
+  benefits: string;
+  stackable: boolean;
+}
+
+export type PurchaseStatus =
+  | 'pending'
+  | 'processing'
+  | 'delivered'
+  | 'delivery_failed'
+  | 'refund_pending'
+  | 'refunded';
+
+export interface PurchaseRecord {
+  id: string;
+  guildId: string;
+  userId: string;
+  itemId: string;
+  price: bigint;
+  status: PurchaseStatus;
+  idempotencyKey: string;
+  claimToken?: string | null;
+  leaseExpiresAt?: Date | null;
+  deliveryMetadata: Record<string, unknown>;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export interface InventoryItem {
+  id: string;
+  guildId: string;
+  userId: string;
+  itemId: string;
+  quantity: number;
+  acquiredAt: Date;
+  updatedAt: Date;
+}
+
+export interface ColorFlairOption {
+  id: string;
+  name: string;
+  hex: string;
+}
+
+export const COLOR_FLAIR_PALETTE: readonly ColorFlairOption[] = [
+  { id: 'crimson', name: 'Crimson Red', hex: '#E74C3C' },
+  { id: 'orange', name: 'Sunset Orange', hex: '#E67E22' },
+  { id: 'amber', name: 'Golden Amber', hex: '#F1C40F' },
+  { id: 'emerald', name: 'Emerald Green', hex: '#2ECC71' },
+  { id: 'sapphire', name: 'Sapphire Blue', hex: '#3498DB' },
+  { id: 'purple', name: 'Royal Purple', hex: '#9B59B6' },
+  { id: 'pink', name: 'Hot Pink', hex: '#E91E63' },
+  { id: 'midnight', name: 'Midnight Dark', hex: '#34495E' },
+] as const;
+
+export type RedemptionStatus =
+  | 'pending_submission'
+  | 'pending_approval'
+  | 'approved'
+  | 'rejected'
+  | 'published';
+
+export interface RedemptionRecord {
+  id: string;
+  guildId: string;
+  userId: string;
+  purchaseId: string;
+  itemId: string;
+  status: RedemptionStatus;
+  message: string | null;
+  achievement: string | null;
+  adminNotes: string | null;
+  reviewedBy: string | null;
+  reviewedAt: Date | null;
+  publishedAt: Date | null;
+  publishedMessageId: string | null;
+  publicationAttemptId?: string | null;
+  publicationStartedAt?: Date | null;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export interface PurchaseResult {
+  success: boolean;
+  purchaseId?: string;
+  itemId: string;
+  amountDeducted: bigint;
+  previousBalance: bigint;
+  newBalance: bigint;
+  status: PurchaseStatus;
+  deliveryMessage?: string;
+  error?: string;
+}
+
+export interface ItemCustomization {
+  guildId: string;
+  userId: string;
+  itemId: string;
+  customizationData: Record<string, unknown>;
+  updatedAt: Date;
 }
 
 export const LEADERBOARD_REFRESH_BUTTON_ID = 'bucks_leaderboard:refresh';

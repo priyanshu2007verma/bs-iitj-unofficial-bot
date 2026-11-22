@@ -6,6 +6,7 @@ import {
 } from 'discord.js';
 import type { Command, CommandDefinition, CommandHandler } from './types.js';
 import { EconomyService } from '../economy/services/economy.service.js';
+import { MarketplaceService } from '../economy/services/marketplace.service.js';
 import { DAILY_COOLDOWN_SECONDS, WORK_COOLDOWN_SECONDS } from '../economy/types.js';
 
 export const balanceDefinition: CommandDefinition = new SlashCommandBuilder()
@@ -43,7 +44,12 @@ export const handleBalance: CommandHandler = async (
 
   try {
     const economyService = new EconomyService();
-    const balanceRecord = await economyService.getBalance(interaction.guildId, targetUser.id);
+    const marketplaceService = new MarketplaceService();
+
+    const [balanceRecord, flair] = await Promise.all([
+      economyService.getBalance(interaction.guildId, targetUser.id),
+      marketplaceService.getUserProfileFlair(interaction.guildId, targetUser.id),
+    ]);
 
     // Calculate daily status
     let dailyStatus = '✅ Ready to claim (`/daily`)';
@@ -65,9 +71,10 @@ export const handleBalance: CommandHandler = async (
       }
     }
 
+    const titlePrefix = flair.isVip ? '👑 [VIP] ' : '🪙 ';
     const embed = new EmbedBuilder()
-      .setTitle(`🪙 ${targetUser.username}'s Bucks Wallet`)
-      .setColor(0xf1c40f)
+      .setTitle(`${titlePrefix}${targetUser.username}'s Bucks Wallet`)
+      .setColor(flair.colorInt)
       .setThumbnail(targetUser.displayAvatarURL())
       .addFields(
         {
@@ -85,7 +92,17 @@ export const handleBalance: CommandHandler = async (
           value: workStatus,
           inline: true,
         },
-      )
+      );
+
+    if (flair.hasCharm) {
+      embed.addFields({
+        name: 'Equipped Collectible',
+        value: '🐕 **Chancellor Shiba Charm** *(Lucky Collector Perk)*',
+        inline: false,
+      });
+    }
+
+    embed
       .setFooter({ text: 'Bucks is a virtual currency with no real-world monetary value.' })
       .setTimestamp();
 

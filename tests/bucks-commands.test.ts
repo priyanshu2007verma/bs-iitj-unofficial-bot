@@ -8,6 +8,7 @@ import { handleLeaderboard } from '../src/commands/leaderboard.js';
 import { handleShop } from '../src/commands/shop.js';
 import { handleBucksAdmin } from '../src/commands/bucks-admin.js';
 import { EconomyService } from '../src/economy/services/economy.service.js';
+import { MarketplaceService } from '../src/economy/services/marketplace.service.js';
 
 describe('Bucks Discord Slash Command Handlers', () => {
   const sampleGuildId = '1538571109430075432';
@@ -17,6 +18,16 @@ describe('Bucks Discord Slash Command Handlers', () => {
   beforeEach(() => {
     vi.restoreAllMocks();
     process.env.BOT_OWNER_ID = sampleOwnerId;
+    vi.spyOn(MarketplaceService.prototype, 'getUserProfileFlair').mockResolvedValue({
+      isVip: false,
+      colorHex: null,
+      colorInt: 0xf1c40f,
+      hasCharm: false,
+    });
+    vi.spyOn(MarketplaceService.prototype, 'checkItemAvailability').mockResolvedValue({
+      available: true,
+      isOwned: false,
+    });
   });
 
   function createMockInteraction(params: {
@@ -231,12 +242,21 @@ describe('Bucks Discord Slash Command Handlers', () => {
     });
 
     it('displays shop catalog with virtual items', async () => {
+      vi.spyOn(EconomyService.prototype, 'getBalance').mockResolvedValueOnce({
+        guildId: sampleGuildId,
+        userId: sampleUserId,
+        balance: 1000n,
+        lastDailyAt: null,
+        lastWorkAt: null,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      });
       const { interaction, editReply } = createMockInteraction({});
       await handleShop(interaction);
 
       expect(editReply).toHaveBeenCalled();
       const payload = editReply.mock.calls[0][0];
-      expect(payload.embeds[0].data.title).toContain('Bucks Shop');
+      expect(payload.embeds[0].data.title).toContain('Bucks Marketplace');
     });
   });
 

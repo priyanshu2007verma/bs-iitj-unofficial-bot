@@ -31,6 +31,10 @@ import { workCommand, workDefinition } from './work.js';
 import { payCommand, payDefinition } from './pay.js';
 import { leaderboardCommand, leaderboardDefinition } from './leaderboard.js';
 import { shopCommand, shopDefinition } from './shop.js';
+import { buyCommand, buyDefinition } from './buy.js';
+import { inventoryCommand, inventoryDefinition } from './inventory.js';
+import { useCommand, useDefinition } from './use.js';
+import { bucksHistoryCommand, bucksHistoryDefinition } from './bucks-history.js';
 import { bucksAdminCommand, bucksAdminDefinition } from './bucks-admin.js';
 import { bucksLeaderboardCommand, bucksLeaderboardDefinition } from './bucks-leaderboard.js';
 import { punishCommand, punishDefinition } from './punish.js';
@@ -72,6 +76,10 @@ export * from './work.js';
 export * from './pay.js';
 export * from './leaderboard.js';
 export * from './shop.js';
+export * from './buy.js';
+export * from './inventory.js';
+export * from './use.js';
+export * from './bucks-history.js';
 export * from './bucks-admin.js';
 export * from './bucks-leaderboard.js';
 export * from './punish.js';
@@ -125,6 +133,10 @@ export const commands: Command[] = [
   payCommand,
   leaderboardCommand,
   shopCommand,
+  buyCommand,
+  inventoryCommand,
+  useCommand,
+  bucksHistoryCommand,
   bucksAdminCommand,
   bucksLeaderboardCommand,
   punishCommand,
@@ -165,6 +177,10 @@ export const baseCommandDefinitions: CommandDefinition[] = [
   payDefinition,
   leaderboardDefinition,
   shopDefinition,
+  buyDefinition,
+  inventoryDefinition,
+  useDefinition,
+  bucksHistoryDefinition,
   bucksAdminDefinition,
   bucksLeaderboardDefinition,
   punishDefinition,
