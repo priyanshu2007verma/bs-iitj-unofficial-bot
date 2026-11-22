@@ -815,7 +815,7 @@ describe('Bucks Marketplace 2.0 Engine Test Suite', () => {
         }
         if (typeof sql === 'string' && sql.includes('EXISTS')) {
           const itemId = params?.[2];
-          if (itemId === 'vip_role' || itemId === 'shiba_charm') {
+          if (itemId === 'vip_role' || itemId === 'shiba_charm' || itemId === 'custom_color') {
             return { rows: [{ exists: true }], rowCount: 1 };
           }
         }
@@ -2120,6 +2120,601 @@ describe('Bucks Marketplace 2.0 Engine Test Suite', () => {
         sampleVipRoleId,
         expect.stringContaining('Compensatory role removal'),
       );
+    });
+  });
+
+  describe('9. Complete Marketplace Refund Lifecycle & Entitlement Reversal', () => {
+    function createMockGuild(guildId = sampleGuildId) {
+      const channelMock = {
+        id: sampleHofChannelId,
+        type: ChannelType.GuildText,
+        permissionsFor: vi.fn().mockReturnValue({ has: vi.fn().mockReturnValue(true) }),
+        send: vi.fn().mockResolvedValue({ id: 'discord-msg-999' }),
+      } as unknown as TextChannel;
+
+      const botMember = {
+        id: 'bot_id',
+        permissions: {
+          has: vi.fn().mockReturnValue(true),
+        },
+        permissionsIn: vi.fn().mockReturnValue({
+          has: vi.fn().mockReturnValue(true),
+        }),
+        roles: {
+          highest: {
+            comparePositionTo: vi.fn().mockReturnValue(1),
+          },
+        },
+      };
+
+      const memberMock = {
+        id: sampleUserId,
+        user: { username: 'SuperStar', tag: 'SuperStar#0001' },
+        roles: {
+          cache: new Map([[sampleVipRoleId, { id: sampleVipRoleId, name: 'VIP' }]]),
+          add: vi.fn().mockResolvedValue(undefined),
+          remove: vi.fn().mockResolvedValue(undefined),
+        },
+      };
+
+      return {
+        id: guildId,
+        name: 'Test Guild',
+        members: {
+          me: botMember,
+          fetchMe: vi.fn().mockResolvedValue(botMember),
+          fetch: vi.fn().mockImplementation((userId: string) => {
+            if (userId === sampleUserId) return Promise.resolve(memberMock);
+            return Promise.reject({ code: 10007, message: 'Unknown Member' });
+          }),
+        },
+        roles: {
+          cache: new Map([
+            [sampleVipRoleId, { id: sampleVipRoleId, name: 'VIP', position: 10 }],
+          ]),
+        },
+        channels: {
+          cache: new Map([[sampleHofChannelId, channelMock]]),
+          fetch: vi.fn().mockResolvedValue(channelMock),
+        },
+      } as unknown as Guild;
+    }
+
+    it('1. 8-step reproduction test: purchase, deduction, inventory, refund, restoration, revocation, use-block, retry idempotency', async () => {
+      const guild = createMockGuild();
+      const member = { id: sampleUserId, user: { id: sampleUserId, username: 'Tester' }, roles: { cache: new Map() } } as unknown as GuildMember;
+
+      // --- Step 1: Purchase Chancellor Shiba Charm ---
+      // Check availability (hasItem -> false)
+      queryMock.mockResolvedValueOnce({ rows: [{ exists: false }] });
+      // purchaseInstant SP call
+      queryMock.mockResolvedValueOnce({
+        rows: [
+          {
+            success: true,
+            purchase_id: 'pur-charm-8step',
+            previous_balance: '1000',
+            new_balance: '500',
+            error_code: null,
+          },
+        ],
+      });
+
+      const purchaseResult = await marketplaceService.buyItem(guild, member, 'shiba_charm');
+      // --- Step 2: Verify Bucks deducted and purchase delivered ---
+      expect(purchaseResult.success).toBe(true);
+      expect(purchaseResult.newBalance).toBe(500n);
+
+      // --- Step 3: Admin refunds the purchase ---
+      // getPurchaseById
+      queryMock.mockResolvedValueOnce({
+        rows: [
+          {
+            id: 'pur-charm-8step',
+            guild_id: sampleGuildId,
+            user_id: sampleUserId,
+            item_id: 'shiba_charm',
+            price: '500',
+            status: 'delivered',
+            idempotency_key: 'idem-charm-8step',
+            delivery_metadata: {},
+            created_at: new Date().toISOString(),
+            updated_at: new Date().toISOString(),
+          },
+        ],
+      });
+      // fn_bucks_purchase_refund
+      queryMock.mockResolvedValueOnce({
+        rows: [
+          {
+            success: true,
+            refunded_amount: '500',
+            new_balance: '1000',
+          },
+        ],
+      });
+
+      const refundResult = await marketplaceService.refundPurchase(
+        guild,
+        sampleGuildId,
+        sampleAdminId,
+        'pur-charm-8step',
+        'Customer requested cancellation',
+      );
+
+      // --- Step 4 & 5: Verify Bucks restored exactly once and purchase refunded ---
+      expect(refundResult.success).toBe(true);
+      expect(refundResult.refundedAmount).toBe(500n);
+      expect(refundResult.newBalance).toBe(1000n);
+
+      // --- Step 6: Verify item revoked and cannot be used ---
+      // hasItem -> false
+      queryMock.mockResolvedValueOnce({ rows: [{ exists: false }] });
+      await expect(
+        marketplaceService.useItem(guild, member, 'shiba_charm'),
+      ).rejects.toThrow('You do not own this item in your inventory');
+
+      // --- Step 7 & 8: Retry refund -> verify ALREADY_REFUNDED and no second credit ---
+      queryMock.mockResolvedValueOnce({
+        rows: [
+          {
+            id: 'pur-charm-8step',
+            guild_id: sampleGuildId,
+            user_id: sampleUserId,
+            item_id: 'shiba_charm',
+            price: '500',
+            status: 'refunded',
+            idempotency_key: 'idem-charm-8step',
+            delivery_metadata: {},
+            created_at: new Date().toISOString(),
+            updated_at: new Date().toISOString(),
+          },
+        ],
+      });
+
+      await expect(
+        marketplaceService.refundPurchase(
+          guild,
+          sampleGuildId,
+          sampleAdminId,
+          'pur-charm-8step',
+          'Accidental retry',
+        ),
+      ).rejects.toThrow('This purchase has already been refunded.');
+    });
+
+    it('2. Custom Color Flair refund deactivates profile flair and revokes customization', async () => {
+      const guild = createMockGuild();
+      const member = { id: sampleUserId, user: { id: sampleUserId, username: 'Tester' }, roles: { cache: new Map() } } as unknown as GuildMember;
+
+      // Mock getPurchaseById for custom_color
+      queryMock.mockResolvedValueOnce({
+        rows: [
+          {
+            id: 'pur-color-refund',
+            guild_id: sampleGuildId,
+            user_id: sampleUserId,
+            item_id: 'custom_color',
+            price: '1500',
+            status: 'delivered',
+            idempotency_key: 'idem-color-ref',
+            delivery_metadata: { defaultColor: 'Crimson' },
+            created_at: new Date().toISOString(),
+            updated_at: new Date().toISOString(),
+          },
+        ],
+      });
+      // Mock fn_bucks_purchase_refund
+      queryMock.mockResolvedValueOnce({
+        rows: [
+          {
+            success: true,
+            refunded_amount: '1500',
+            new_balance: '2500',
+          },
+        ],
+      });
+      // Mock deleteItemCustomization
+      queryMock.mockResolvedValueOnce({ rows: [], rowCount: 1 });
+
+      const refundResult = await marketplaceService.refundPurchase(
+        guild,
+        sampleGuildId,
+        sampleAdminId,
+        'pur-color-refund',
+        'Color refund',
+      );
+      expect(refundResult.success).toBe(true);
+      expect(refundResult.refundedAmount).toBe(1500n);
+
+      // Verify getUserProfileFlair reverts to default gold and colorHex is null because hasCustomColor is false
+      queryMock.mockResolvedValueOnce({ rows: [{ exists: false }] }); // vip
+      queryMock.mockResolvedValueOnce({ rows: [{ exists: false }] }); // charm
+      queryMock.mockResolvedValueOnce({ rows: [{ exists: false }] }); // custom_color in inventory -> FALSE
+      queryMock.mockResolvedValueOnce({ rows: [{ customization_data: { selectedColor: '#E74C3C' } }] }); // lingering customization
+
+      const flair = await marketplaceService.getUserProfileFlair(sampleGuildId, sampleUserId);
+      expect(flair.colorHex).toBeNull();
+      expect(flair.colorInt).toBe(0xf1c40f); // Default gold
+
+      // Verify /use item:custom_color is blocked
+      queryMock.mockResolvedValueOnce({ rows: [{ exists: false }] });
+      await expect(
+        marketplaceService.useItem(guild, member, 'custom_color', { colorId: 'emerald' }),
+      ).rejects.toThrow('You do not own this item in your inventory');
+    });
+
+    it('3. VIP Role refund revokes Discord role from member and marks purchase refunded', async () => {
+      const guild = createMockGuild();
+      const member = (await guild.members.fetch(sampleUserId)) as GuildMember;
+      const removeSpy = vi.spyOn(member.roles, 'remove').mockResolvedValue(undefined as never);
+
+      // getPurchaseById
+      queryMock.mockResolvedValueOnce({
+        rows: [
+          {
+            id: 'pur-vip-refund',
+            guild_id: sampleGuildId,
+            user_id: sampleUserId,
+            item_id: 'vip_role',
+            price: '5000',
+            status: 'delivered',
+            idempotency_key: 'idem-vip-ref',
+            delivery_metadata: { roleId: sampleVipRoleId, grantedByPurchase: true },
+            created_at: new Date().toISOString(),
+            updated_at: new Date().toISOString(),
+          },
+        ],
+      });
+      // fn_bucks_purchase_refund
+      queryMock.mockResolvedValueOnce({
+        rows: [
+          {
+            success: true,
+            refunded_amount: '5000',
+            new_balance: '6000',
+          },
+        ],
+      });
+
+      const res = await marketplaceService.refundPurchase(
+        guild,
+        sampleGuildId,
+        sampleAdminId,
+        'pur-vip-refund',
+        'VIP subscription cancellation',
+      );
+
+      expect(res.success).toBe(true);
+      expect(res.refundedAmount).toBe(5000n);
+      expect(removeSpy).toHaveBeenCalledWith(
+        sampleVipRoleId,
+        expect.stringContaining('Administrative purchase refund: VIP subscription cancellation'),
+      );
+    });
+
+    it('4. VIP Role removal failure aborts refund to prevent free VIP entitlement', async () => {
+      const guild = createMockGuild();
+      const member = (await guild.members.fetch(sampleUserId)) as GuildMember;
+      vi.spyOn(member.roles, 'remove').mockRejectedValueOnce(
+        new Error('DiscordAPIError[50013]: Missing Permissions'),
+      );
+
+      // getPurchaseById
+      queryMock.mockResolvedValueOnce({
+        rows: [
+          {
+            id: 'pur-vip-fail',
+            guild_id: sampleGuildId,
+            user_id: sampleUserId,
+            item_id: 'vip_role',
+            price: '5000',
+            status: 'delivered',
+            idempotency_key: 'idem-vip-fail',
+            delivery_metadata: { roleId: sampleVipRoleId, grantedByPurchase: true },
+            created_at: new Date().toISOString(),
+            updated_at: new Date().toISOString(),
+          },
+        ],
+      });
+
+      await expect(
+        marketplaceService.refundPurchase(
+          guild,
+          sampleGuildId,
+          sampleAdminId,
+          'pur-vip-fail',
+          'Test role failure',
+        ),
+      ).rejects.toThrow(/Failed to remove VIP role from Discord member/);
+
+      // Ensure fn_bucks_purchase_refund was NEVER invoked
+      const calledQueries = queryMock.mock.calls.map((c) => c[0]);
+      expect(calledQueries.some((q) => q.includes('fn_bucks_purchase_refund'))).toBe(false);
+    });
+
+    it('5. VIP Role refund succeeds if member already left guild (code 10007)', async () => {
+      const guild = createMockGuild();
+      // Mock guild.members.fetch to throw 10007 (Unknown Member)
+      vi.spyOn(guild.members, 'fetch').mockRejectedValueOnce({
+        code: 10007,
+        message: 'Unknown Member',
+      });
+
+      // getPurchaseById
+      queryMock.mockResolvedValueOnce({
+        rows: [
+          {
+            id: 'pur-vip-left',
+            guild_id: sampleGuildId,
+            user_id: 'left_user_id',
+            item_id: 'vip_role',
+            price: '5000',
+            status: 'delivered',
+            idempotency_key: 'idem-vip-left',
+            delivery_metadata: { roleId: sampleVipRoleId, grantedByPurchase: true },
+            created_at: new Date().toISOString(),
+            updated_at: new Date().toISOString(),
+          },
+        ],
+      });
+      // fn_bucks_purchase_refund
+      queryMock.mockResolvedValueOnce({
+        rows: [
+          {
+            success: true,
+            refunded_amount: '5000',
+            new_balance: '5500',
+          },
+        ],
+      });
+
+      const res = await marketplaceService.refundPurchase(
+        guild,
+        sampleGuildId,
+        sampleAdminId,
+        'pur-vip-left',
+        'User left server',
+      );
+      expect(res.success).toBe(true);
+      expect(res.refundedAmount).toBe(5000n);
+    });
+
+    it('6. Compensatory role restoration if database refund fails after role removal', async () => {
+      const guild = createMockGuild();
+      const member = (await guild.members.fetch(sampleUserId)) as GuildMember;
+      const removeSpy = vi.spyOn(member.roles, 'remove').mockImplementationOnce(() => {
+        member.roles.cache.delete(sampleVipRoleId);
+        return Promise.resolve(undefined as never);
+      });
+      const addSpy = vi.spyOn(member.roles, 'add').mockResolvedValue(undefined as never);
+
+      // getPurchaseById
+      queryMock.mockResolvedValueOnce({
+        rows: [
+          {
+            id: 'pur-vip-dberr',
+            guild_id: sampleGuildId,
+            user_id: sampleUserId,
+            item_id: 'vip_role',
+            price: '5000',
+            status: 'delivered',
+            idempotency_key: 'idem-vip-dberr',
+            delivery_metadata: { roleId: sampleVipRoleId, grantedByPurchase: true },
+            created_at: new Date().toISOString(),
+            updated_at: new Date().toISOString(),
+          },
+        ],
+      });
+      // fn_bucks_purchase_refund fails
+      queryMock.mockRejectedValueOnce(new Error('Database deadlock / connection lost'));
+
+      await expect(
+        marketplaceService.refundPurchase(
+          guild,
+          sampleGuildId,
+          sampleAdminId,
+          'pur-vip-dberr',
+          'Test DB failure',
+        ),
+      ).rejects.toThrow('Database deadlock / connection lost');
+
+      expect(removeSpy).toHaveBeenCalled();
+      expect(addSpy).toHaveBeenCalledWith(
+        sampleVipRoleId,
+        expect.stringContaining('Compensatory role restore'),
+      );
+    });
+
+    it('7. Cannot refund an already published Hall of Fame shoutout', async () => {
+      const guild = createMockGuild();
+
+      // getPurchaseById
+      queryMock.mockResolvedValueOnce({
+        rows: [
+          {
+            id: 'pur-hof-pub',
+            guild_id: sampleGuildId,
+            user_id: sampleUserId,
+            item_id: 'hall_of_fame',
+            price: '3000',
+            status: 'delivered',
+            idempotency_key: 'idem-hof-pub',
+            delivery_metadata: {},
+            created_at: new Date().toISOString(),
+            updated_at: new Date().toISOString(),
+          },
+        ],
+      });
+      // getRedemptionByPurchaseId -> status: published
+      queryMock.mockResolvedValueOnce({
+        rows: [
+          {
+            id: 'red-hof-pub',
+            guild_id: sampleGuildId,
+            user_id: sampleUserId,
+            purchase_id: 'pur-hof-pub',
+            item_id: 'hall_of_fame',
+            status: 'published',
+            message: 'A great message',
+            achievement: 'Excellence',
+            admin_notes: null,
+            reviewed_by: sampleAdminId,
+            reviewed_at: new Date().toISOString(),
+            published_at: new Date().toISOString(),
+            published_message_id: 'msg-999',
+            created_at: new Date().toISOString(),
+            updated_at: new Date().toISOString(),
+          },
+        ],
+      });
+
+      await expect(
+        marketplaceService.refundPurchase(
+          guild,
+          sampleGuildId,
+          sampleAdminId,
+          'pur-hof-pub',
+          'Attempt refund on published shoutout',
+        ),
+      ).rejects.toThrow(/The announcement has already been published to the server/);
+
+      // Verify fn_bucks_purchase_refund was NOT called
+      const calledQueries = queryMock.mock.calls.map((c) => c[0]);
+      expect(calledQueries.some((q) => q.includes('fn_bucks_purchase_refund'))).toBe(false);
+    });
+
+    it('8. Cannot reject an already published shoutout via rejectShoutout', async () => {
+      // getRedemptionById -> status: published
+      queryMock.mockResolvedValueOnce({
+        rows: [
+          {
+            id: 'red-published-1',
+            guild_id: sampleGuildId,
+            user_id: sampleUserId,
+            purchase_id: 'pur-hof-1',
+            item_id: 'hall_of_fame',
+            status: 'published',
+            message: 'Live shoutout',
+            achievement: 'Star',
+            admin_notes: null,
+            reviewed_by: sampleAdminId,
+            reviewed_at: new Date().toISOString(),
+            published_at: new Date().toISOString(),
+            published_message_id: 'msg-live-1',
+            created_at: new Date().toISOString(),
+            updated_at: new Date().toISOString(),
+          },
+        ],
+      });
+
+      await expect(
+        marketplaceService.rejectShoutout(
+          sampleGuildId,
+          sampleAdminId,
+          'red-published-1',
+          'Attempt reject published',
+        ),
+      ).rejects.toThrow('Cannot reject an already published shoutout.');
+    });
+
+    it('9. Hall of Fame refund on pending submission cancels redemption and revokes item', async () => {
+      const guild = createMockGuild();
+
+      // getPurchaseById
+      queryMock.mockResolvedValueOnce({
+        rows: [
+          {
+            id: 'pur-hof-pending',
+            guild_id: sampleGuildId,
+            user_id: sampleUserId,
+            item_id: 'hall_of_fame',
+            price: '3000',
+            status: 'delivered',
+            idempotency_key: 'idem-hof-pend',
+            delivery_metadata: {},
+            created_at: new Date().toISOString(),
+            updated_at: new Date().toISOString(),
+          },
+        ],
+      });
+      // getRedemptionByPurchaseId -> status: pending_submission
+      queryMock.mockResolvedValueOnce({
+        rows: [
+          {
+            id: 'red-hof-pending',
+            guild_id: sampleGuildId,
+            user_id: sampleUserId,
+            purchase_id: 'pur-hof-pending',
+            item_id: 'hall_of_fame',
+            status: 'pending_submission',
+            message: null,
+            achievement: null,
+            admin_notes: null,
+            reviewed_by: null,
+            reviewed_at: null,
+            published_at: null,
+            published_message_id: null,
+            created_at: new Date().toISOString(),
+            updated_at: new Date().toISOString(),
+          },
+        ],
+      });
+      // fn_bucks_purchase_refund
+      queryMock.mockResolvedValueOnce({
+        rows: [
+          {
+            success: true,
+            refunded_amount: '3000',
+            new_balance: '4000',
+          },
+        ],
+      });
+
+      const res = await marketplaceService.refundPurchase(
+        guild,
+        sampleGuildId,
+        sampleAdminId,
+        'pur-hof-pending',
+        'User changed mind before submitting',
+      );
+      expect(res.success).toBe(true);
+      expect(res.refundedAmount).toBe(3000n);
+      expect(res.newBalance).toBe(4000n);
+    });
+
+    it('10. Repeated shoutout rejection is rejected idempotently', async () => {
+      // getRedemptionById -> status: rejected
+      queryMock.mockResolvedValueOnce({
+        rows: [
+          {
+            id: 'red-already-rej',
+            guild_id: sampleGuildId,
+            user_id: sampleUserId,
+            purchase_id: 'pur-hof-rej',
+            item_id: 'hall_of_fame',
+            status: 'rejected',
+            message: 'Test message',
+            achievement: 'Test',
+            admin_notes: 'Previously rejected',
+            reviewed_by: sampleAdminId,
+            reviewed_at: new Date().toISOString(),
+            published_at: null,
+            published_message_id: null,
+            created_at: new Date().toISOString(),
+            updated_at: new Date().toISOString(),
+          },
+        ],
+      });
+
+      await expect(
+        marketplaceService.rejectShoutout(
+          sampleGuildId,
+          sampleAdminId,
+          'red-already-rej',
+          'Second rejection attempt',
+        ),
+      ).rejects.toThrow('This shoutout has already been rejected.');
     });
   });
 });

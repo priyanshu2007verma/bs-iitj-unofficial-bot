@@ -357,6 +357,17 @@ export class MarketplaceRepository {
   }
 
   /**
+   * Deletes customization data for an item (e.g. upon refund).
+   */
+  async deleteItemCustomization(guildId: string, userId: string, itemId: string): Promise<void> {
+    await this.pool.query(
+      `DELETE FROM bucks_item_customizations
+       WHERE guild_id = $1 AND user_id = $2 AND item_id = $3;`,
+      [guildId, userId, itemId],
+    );
+  }
+
+  /**
    * Retrieves a purchase by ID.
    */
   async getPurchaseById(purchaseId: string): Promise<PurchaseRecord | null> {
@@ -481,6 +492,22 @@ export class MarketplaceRepository {
        FROM bucks_redemptions
        WHERE id = $1;`,
       [redemptionId],
+    );
+
+    const row = res.rows[0];
+    if (!row) return null;
+    return this.mapRedemptionRow(row);
+  }
+
+  /**
+   * Retrieves a redemption by its associated purchase ID.
+   */
+  async getRedemptionByPurchaseId(purchaseId: string): Promise<RedemptionRecord | null> {
+    const res = await this.pool.query<RawRedemptionRow>(
+      `SELECT id, guild_id, user_id, purchase_id, item_id, status, message, achievement, admin_notes, reviewed_by, reviewed_at, published_at, published_message_id, created_at, updated_at
+       FROM bucks_redemptions
+       WHERE purchase_id = $1;`,
+      [purchaseId],
     );
 
     const row = res.rows[0];

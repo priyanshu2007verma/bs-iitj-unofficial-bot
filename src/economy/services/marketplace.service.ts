@@ -608,13 +608,16 @@ export class MarketplaceService {
     colorInt: number;
     hasCharm: boolean;
   }> {
-    const [isVip, hasCharm, colorCustomization] = await Promise.all([
+    const [isVip, hasCharm, hasCustomColor, colorCustomization] = await Promise.all([
       this.repository.hasItem(guildId, userId, 'vip_role'),
       this.repository.hasItem(guildId, userId, 'shiba_charm'),
+      this.repository.hasItem(guildId, userId, 'custom_color'),
       this.repository.getItemCustomization(guildId, userId, 'custom_color'),
     ]);
 
-    const colorHex = (colorCustomization?.customizationData?.selectedColor as string) ?? null;
+    const colorHex = hasCustomColor
+      ? ((colorCustomization?.customizationData?.selectedColor as string) ?? null)
+      : null;
     const colorInt = colorHex ? parseInt(colorHex.replace('#', ''), 16) : 0xf1c40f; // Default gold
 
     return {
@@ -693,7 +696,11 @@ export class MarketplaceService {
       throw new Error(`Redemption \`${redemptionId}\` not found in this server.`);
     }
 
-    if (redemption.status === 'rejected') {
+    if (redemption.status === 'published') {
+      throw new Error('Cannot reject an already published shoutout.');
+    }
+
+    if (redemption.status === 'rejected' || redemption.status === 'cancelled') {
       throw new Error('This shoutout has already been rejected.');
     }
 
@@ -963,19 +970,151 @@ export class MarketplaceService {
   }
 
   /**
-   * Administrative compensatory refund for a purchase.
+   * Administrative compensatory refund for a purchase with complete entitlement reversal.
    */
+  async refundPurchase(
+    guild: Guild | null | undefined,
+    guildId: string,
+    adminId: string,
+    purchaseId: string,
+    reason: string,
+  ): Promise<{ success: boolean; refundedAmount: bigint; newBalance: bigint }>;
   async refundPurchase(
     guildId: string,
     adminId: string,
     purchaseId: string,
     reason: string,
+  ): Promise<{ success: boolean; refundedAmount: bigint; newBalance: bigint }>;
+  async refundPurchase(
+    guildOrGuildId: Guild | string | null | undefined,
+    adminIdOrGuildId: string,
+    purchaseIdOrAdminId: string,
+    reasonOrPurchaseId: string,
+    possibleReason?: string,
   ): Promise<{ success: boolean; refundedAmount: bigint; newBalance: bigint }> {
+    let guild: Guild | undefined;
+    let guildId: string;
+    let adminId: string;
+    let purchaseId: string;
+    let reason: string;
+
+    if (typeof guildOrGuildId === 'object' && guildOrGuildId !== null) {
+      guild = guildOrGuildId as Guild;
+      guildId = adminIdOrGuildId;
+      adminId = purchaseIdOrAdminId;
+      purchaseId = reasonOrPurchaseId;
+      reason = possibleReason ?? 'Administrative refund';
+    } else {
+      guild = undefined;
+      guildId = (guildOrGuildId as string) || '';
+      adminId = adminIdOrGuildId;
+      purchaseId = purchaseIdOrAdminId;
+      reason = reasonOrPurchaseId;
+    }
+
     const purchase = await this.repository.getPurchaseById(purchaseId);
     if (!purchase || purchase.guildId !== guildId) {
       throw new Error(`Purchase \`${purchaseId}\` not found in this server.`);
     }
 
-    return this.repository.purchaseRefund(purchaseId, adminId, reason);
+    if (purchase.status === 'refunded') {
+      throw new Error('This purchase has already been refunded.');
+    }
+
+    // 1. Hall of Fame entitlement check: published shoutouts cannot be refunded
+    if (purchase.itemId === 'hall_of_fame') {
+      const redemption = await this.repository.getRedemptionByPurchaseId(purchaseId);
+      if (redemption && redemption.status === 'published') {
+        throw new Error(
+          'Cannot refund this Hall of Fame purchase: The announcement has already been published to the server. Published community announcements cannot be revoked.',
+        );
+      }
+    }
+
+    // 2. VIP Role entitlement check & Discord role removal
+    let vipRoleRemovedFromMember: GuildMember | null = null;
+    let vipRoleIdToRemove: string | null = null;
+
+    if (purchase.itemId === 'vip_role' && guild) {
+      const vipRoleId =
+        ((purchase.deliveryMetadata as Record<string, unknown> | undefined)?.roleId as string) ||
+        process.env.VIP_ROLE_ID?.trim();
+
+      if (vipRoleId) {
+        let member: GuildMember | null = null;
+        try {
+          member = await guild.members.fetch(purchase.userId);
+        } catch (fetchErr: unknown) {
+          const code = (fetchErr as { code?: number })?.code;
+          if (code !== 10007) {
+            // Not 'Unknown Member' (user left guild) - unexpected Discord error
+            throw new Error(
+              `Failed to verify Discord member for VIP role removal: ${fetchErr instanceof Error ? fetchErr.message : String(fetchErr)}`,
+            );
+          }
+          logger.info('[MARKETPLACE] Target member is no longer in guild during VIP refund; proceeding with DB refund', {
+            purchaseId,
+            userId: purchase.userId,
+          });
+        }
+
+        if (member && member.roles.cache.has(vipRoleId)) {
+          try {
+            await member.roles.remove(vipRoleId, `Administrative purchase refund: ${reason}`);
+            vipRoleRemovedFromMember = member;
+            vipRoleIdToRemove = vipRoleId;
+            logger.info('[MARKETPLACE] Successfully revoked VIP role from member on refund', {
+              purchaseId,
+              userId: purchase.userId,
+              roleId: vipRoleId,
+            });
+          } catch (roleErr: unknown) {
+            logger.error('[MARKETPLACE] Failed to remove VIP role from Discord member during refund', {
+              purchaseId,
+              userId: purchase.userId,
+              error: roleErr instanceof Error ? roleErr.message : String(roleErr),
+            });
+            throw new Error(
+              `Failed to remove VIP role from Discord member: ${roleErr instanceof Error ? roleErr.message : String(roleErr)}. Refund aborted to prevent unearned entitlement.`,
+            );
+          }
+        }
+      }
+    }
+
+    // 3. Execute atomic database refund procedure
+    let refundResult: { success: boolean; refundedAmount: bigint; newBalance: bigint };
+    try {
+      refundResult = await this.repository.purchaseRefund(purchaseId, adminId, reason);
+    } catch (dbErr) {
+      // Compensatory action: If we removed the role in Discord but the database refund failed, restore the role
+      if (vipRoleRemovedFromMember && vipRoleIdToRemove) {
+        try {
+          await vipRoleRemovedFromMember.roles.add(vipRoleIdToRemove, 'Compensatory role restore: database refund failed');
+          logger.warn('[MARKETPLACE] Compensatory role restoration succeeded after DB refund failure', {
+            purchaseId,
+            userId: purchase.userId,
+          });
+        } catch (restoreErr) {
+          logger.error('[MARKETPLACE] CRITICAL: Failed to restore VIP role after DB refund failure', {
+            purchaseId,
+            userId: purchase.userId,
+            error: restoreErr instanceof Error ? restoreErr.message : String(restoreErr),
+          });
+        }
+      }
+      throw dbErr;
+    }
+
+    // 4. Custom color flair defense in depth: delete item customization explicitly
+    if (purchase.itemId === 'custom_color') {
+      try {
+        await this.repository.deleteItemCustomization(guildId, purchase.userId, 'custom_color');
+      } catch (custErr) {
+        logger.warn('[MARKETPLACE] Non-blocking error deleting item customization on refund', { custErr });
+      }
+    }
+
+    return refundResult;
   }
 }

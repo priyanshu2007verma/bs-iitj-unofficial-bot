@@ -145,7 +145,8 @@ export type RedemptionStatus =
   | 'pending_approval'
   | 'approved'
   | 'rejected'
-  | 'published';
+  | 'published'
+  | 'cancelled';
 
 export interface RedemptionRecord {
   id: string;

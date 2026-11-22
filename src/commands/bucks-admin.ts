@@ -245,6 +245,7 @@ export const handleBucksAdmin: CommandHandler = async (
       const reason = interaction.options.getString('reason', true).trim();
 
       const result = await marketplaceService.refundPurchase(
+        interaction.guild,
         interaction.guildId,
         interaction.user.id,
         purchaseId,
