@@ -3,6 +3,7 @@ import { logger } from '../../shared/logger.js';
 import {
   AcademicAuditLogInput,
   AcademicEvent,
+  ClearableClassOccurrence,
   CorrectionNoticeOutboxEntry,
   CreateEventInput,
   EnqueueCorrectionNoticeInput,
@@ -343,7 +344,9 @@ export class ScheduleRepository {
     if (updates.is_active !== undefined) {
       values.push(updates.is_active);
       setClauses.push(`is_active = $${values.length}`);
-      setClauses.push(`status = CASE WHEN $${values.length} = TRUE THEN 'active' ELSE 'cancelled' END`);
+      setClauses.push(
+        `status = CASE WHEN $${values.length} = TRUE THEN 'active' ELSE 'cancelled' END`,
+      );
     }
     // Deliberate staff override provenance
     if (updates.is_manually_edited !== undefined) {
@@ -1042,5 +1045,119 @@ export class ScheduleRepository {
       created_at: new Date(row.created_at as string | Date),
       updated_at: new Date(row.updated_at as string | Date),
     };
+  }
+
+  /**
+   * Retrieves clearable upcoming class occurrences in a given date range.
+   * Only targets classes (lecture, tutorial, practical).
+   * Strictly excludes completed historical classes (status = 'completed')
+   * and non-class academic events (quizzes, exams, deadlines).
+   */
+  async getClearableClasses(
+    guildId: string,
+    fromDate: Date,
+    toDate?: Date,
+    subjectCode?: string,
+    client?: PoolClient,
+  ): Promise<ClearableClassOccurrence[]> {
+    const executor = client || this.pool;
+    let sql = `
+      SELECT 
+        o.id AS occurrence_id,
+        o.event_id,
+        o.occurrence_date,
+        o.start_time,
+        o.end_time,
+        COALESCE(o.title, e.title) AS title,
+        e.event_type,
+        e.is_recurring,
+        s.code AS subject_code,
+        s.name AS subject_name
+      FROM event_occurrences o
+      JOIN academic_events e ON e.id = o.event_id AND e.guild_id = o.guild_id
+      LEFT JOIN subjects s ON s.id = e.subject_id AND s.guild_id = e.guild_id
+      WHERE o.guild_id = $1
+        AND e.is_active = TRUE
+        AND o.status != 'cancelled'
+        AND o.status != 'completed'
+        AND e.event_type IN ('lecture', 'tutorial', 'practical')
+        AND o.start_time >= $2
+    `;
+    const params: unknown[] = [guildId, fromDate];
+
+    if (toDate) {
+      params.push(toDate);
+      sql += ` AND o.start_time <= $${params.length}`;
+    }
+
+    if (subjectCode) {
+      params.push(subjectCode.toUpperCase());
+      sql += ` AND UPPER(s.code) = $${params.length}`;
+    }
+
+    sql += ` ORDER BY o.start_time ASC;`;
+
+    const res = await executor.query(sql, params);
+    return res.rows.map((row) => ({
+      occurrenceId: String(row.occurrence_id),
+      eventId: String(row.event_id),
+      occurrenceDate:
+        typeof row.occurrence_date === 'string'
+          ? row.occurrence_date
+          : row.occurrence_date instanceof Date
+            ? row.occurrence_date.toISOString().split('T')[0]!
+            : String(row.occurrence_date),
+      startTime: new Date(row.start_time as string | Date),
+      endTime: new Date(row.end_time as string | Date),
+      title: String(row.title),
+      eventType: row.event_type as EventType,
+      subjectCode: row.subject_code ? String(row.subject_code) : null,
+      subjectName: row.subject_name ? String(row.subject_name) : null,
+      isRecurring: Boolean(row.is_recurring),
+    }));
+  }
+
+  /**
+   * Deletes class occurrences and cleans up non-recurring parent academic_events
+   * that have no remaining occurrences.
+   */
+  async bulkDeleteOccurrencesAndEvents(
+    guildId: string,
+    occurrenceIds: string[],
+    eventIds: string[],
+    client?: PoolClient,
+  ): Promise<{ deletedOccurrences: number; deletedEvents: number }> {
+    if (occurrenceIds.length === 0) {
+      return { deletedOccurrences: 0, deletedEvents: 0 };
+    }
+    const executor = client || this.pool;
+
+    // 1. Delete occurrences
+    const occRes = await executor.query(
+      `DELETE FROM event_occurrences
+       WHERE guild_id = $1 AND id = ANY($2::uuid[])
+       RETURNING id;`,
+      [guildId, occurrenceIds],
+    );
+    const deletedOccurrences = occRes.rowCount ?? 0;
+
+    // 2. Delete one-off academic_events that have no remaining occurrences
+    let deletedEvents = 0;
+    if (eventIds.length > 0) {
+      const evRes = await executor.query(
+        `DELETE FROM academic_events
+         WHERE guild_id = $1
+           AND id = ANY($2::uuid[])
+           AND is_recurring = FALSE
+           AND NOT EXISTS (
+             SELECT 1 FROM event_occurrences WHERE event_id = academic_events.id
+           )
+         RETURNING id;`,
+        [guildId, eventIds],
+      );
+      deletedEvents = evRes.rowCount ?? 0;
+    }
+
+    return { deletedOccurrences, deletedEvents };
   }
 }

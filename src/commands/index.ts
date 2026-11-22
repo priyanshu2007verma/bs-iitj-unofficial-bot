@@ -42,6 +42,7 @@ import { punishStatusCommand, punishStatusDefinition } from './punish-status.js'
 import { punishStopCommand, punishStopDefinition } from './punish-stop.js';
 import { punishResumeCommand, punishResumeDefinition } from './punish-resume.js';
 import { punishListCommand, punishListDefinition } from './punish-list.js';
+import { classesClearCommand, classesClearDefinition } from './classes-clear.js';
 
 export * from './types.js';
 export * from './ping.js';
@@ -87,6 +88,7 @@ export * from './punish-status.js';
 export * from './punish-stop.js';
 export * from './punish-resume.js';
 export * from './punish-list.js';
+export * from './classes-clear.js';
 
 import type { Config } from '../config/index.js';
 
@@ -144,6 +146,7 @@ export const commands: Command[] = [
   punishStopCommand,
   punishResumeCommand,
   punishListCommand,
+  classesClearCommand,
 ];
 
 export const baseCommandDefinitions: CommandDefinition[] = [
@@ -188,6 +191,7 @@ export const baseCommandDefinitions: CommandDefinition[] = [
   punishStopDefinition,
   punishResumeDefinition,
   punishListDefinition,
+  classesClearDefinition,
 ];
 
 export function isResourceAuditDriveEnabled(_config?: Config): boolean {

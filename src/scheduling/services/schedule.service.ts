@@ -5,10 +5,16 @@ import { ReminderRepository } from '../repositories/reminder.repository.js';
 import { AnnouncementRepository } from '../../announcements/repositories/announcement.repository.js';
 import { GuildConfigRepository } from '../../database/repositories/guild-config.repository.js';
 import { projectOccurrences } from '../recurrence.js';
-import { formatIstDateTime, getIstParts } from '../timezone.js';
+import {
+  formatIstDateTime,
+  getIstParts,
+  isValidDateString,
+  parseIstDateTime,
+} from '../timezone.js';
 import { getPolicyLeadTimes } from '../../calendar/services/calendar-policy.service.js';
 import {
   AcademicEvent,
+  ClearableClassOccurrence,
   CorrectionNoticeOutboxEntry,
   CreateEventInput,
   EditScheduleInput,
@@ -20,6 +26,31 @@ import {
   UpcomingOccurrenceQuery,
 } from '../types.js';
 import { logger } from '../../shared/logger.js';
+
+export interface BulkClearClassesOptions {
+  startDate?: string; // YYYY-MM-DD
+  endDate?: string; // YYYY-MM-DD
+  subjectCode?: string;
+}
+
+export interface BulkClearPreview {
+  occurrences: ClearableClassOccurrence[];
+  count: number;
+  pendingRemindersCount: number;
+  fromDate: Date;
+  toDate?: Date;
+  startDateStr: string;
+  endDateStr?: string;
+  isDefaultRange: boolean;
+}
+
+export interface BulkClearResult {
+  deletedOccurrencesCount: number;
+  cancelledRemindersCount: number;
+  deletedEventsCount: number;
+  startDateStr: string;
+  endDateStr?: string;
+}
 
 export class ScheduleService {
   constructor(
@@ -238,8 +269,7 @@ export class ScheduleService {
         input.newEndTime && !isNaN(input.newEndTime.getTime())
           ? input.newEndTime
           : new Date(
-              input.newStartTime.getTime() +
-                (oldDurationMs > 0 ? oldDurationMs : 60 * 60 * 1000),
+              input.newStartTime.getTime() + (oldDurationMs > 0 ? oldDurationMs : 60 * 60 * 1000),
             );
 
       if (finalEndTime.getTime() < input.newStartTime.getTime()) {
@@ -336,7 +366,9 @@ export class ScheduleService {
       // 5. Enqueue durable correction notice within the transaction
       if (input.publishCorrectionNotice !== false && this.guildConfigRepo) {
         const guildConfig = await this.guildConfigRepo.getGuildConfig(input.guildId);
-        const isAssessment = ['quiz', 'exam', 'assignment_deadline'].includes(parentEvent.event_type);
+        const isAssessment = ['quiz', 'exam', 'assignment_deadline'].includes(
+          parentEvent.event_type,
+        );
         const targetChannelId = isAssessment
           ? guildConfig?.testsChannelId || guildConfig?.announcementsChannelId
           : guildConfig?.classesChannelId || guildConfig?.announcementsChannelId;
@@ -472,11 +504,7 @@ export class ScheduleService {
     ) {
       throw new Error('Description cannot exceed 2000 characters.');
     }
-    if (
-      input.location !== undefined &&
-      input.location !== null &&
-      input.location.length > 255
-    ) {
+    if (input.location !== undefined && input.location !== null && input.location.length > 255) {
       throw new Error('Location/Room cannot exceed 255 characters.');
     }
 
@@ -643,7 +671,13 @@ export class ScheduleService {
         isSingleOccurrence = true;
         cancelledOccurrenceData = occ;
         if (client) {
-          await this.scheduleRepo.updateOccurrenceStatus(guildId, occ.id, 'cancelled', reason, client);
+          await this.scheduleRepo.updateOccurrenceStatus(
+            guildId,
+            occ.id,
+            'cancelled',
+            reason,
+            client,
+          );
           await this.reminderRepo.cancelPendingJobsForOccurrence(
             occ.id,
             client,
@@ -672,7 +706,9 @@ export class ScheduleService {
         // Enqueue durable correction notice within the transaction
         if (publishCorrectionNotice && this.guildConfigRepo && parentEvent) {
           const guildConfig = await this.guildConfigRepo.getGuildConfig(guildId);
-          const isAssessment = ['quiz', 'exam', 'assignment_deadline'].includes(parentEvent.event_type);
+          const isAssessment = ['quiz', 'exam', 'assignment_deadline'].includes(
+            parentEvent.event_type,
+          );
           const targetChannelId = isAssessment
             ? guildConfig?.testsChannelId || guildConfig?.announcementsChannelId
             : guildConfig?.classesChannelId || guildConfig?.announcementsChannelId;
@@ -807,7 +843,8 @@ export class ScheduleService {
 
     try {
       const meta = event.source_metadata as Record<string, unknown> | null;
-      const annId = (meta?.['openingAnnouncementId'] || meta?.['announcementId']) as string | undefined;
+      const annId = (meta?.['openingAnnouncementId'] || meta?.['announcementId']) as
+        string | undefined;
       if (!annId) {
         return { success: false, error: 'No original announcement ID stored for event' };
       }
@@ -815,31 +852,49 @@ export class ScheduleService {
       if (event.is_recurring && action === 'rescheduled') {
         return {
           success: false,
-          error: 'Skipped editing series-wide announcement for single recurring occurrence reschedule',
+          error:
+            'Skipped editing series-wide announcement for single recurring occurrence reschedule',
         };
       }
 
       const ann = await this.announcementRepo.getById(guildId, annId);
       if (!ann || !ann.channelMessageId || !ann.targetChannelId) {
-        return { success: false, error: 'Original announcement channel or message reference unavailable' };
+        return {
+          success: false,
+          error: 'Original announcement channel or message reference unavailable',
+        };
       }
 
-      const channel = await this.discordClient.channels.fetch(ann.targetChannelId).catch(() => null);
+      const channel = await this.discordClient.channels
+        .fetch(ann.targetChannelId)
+        .catch(() => null);
       if (!channel || !channel.isTextBased()) {
-        return { success: false, error: `Channel ${ann.targetChannelId} not found or not text-based` };
+        return {
+          success: false,
+          error: `Channel ${ann.targetChannelId} not found or not text-based`,
+        };
       }
 
       const textChannel = channel as TextBasedChannel & {
-        messages: { fetch: (id: string) => Promise<{ embeds?: unknown[]; edit: (opts: unknown) => Promise<unknown> }> };
+        messages: {
+          fetch: (
+            id: string,
+          ) => Promise<{ embeds?: unknown[]; edit: (opts: unknown) => Promise<unknown> }>;
+        };
       };
 
       const msg = await textChannel.messages.fetch(ann.channelMessageId).catch(() => null);
       if (!msg) {
-        return { success: false, error: `Original message ${ann.channelMessageId} not found in Discord` };
+        return {
+          success: false,
+          error: `Original message ${ann.channelMessageId} not found in Discord`,
+        };
       }
 
       const existingEmbedData = msg.embeds?.[0] as import('discord.js').APIEmbed | undefined;
-      const updatedEmbed = existingEmbedData ? EmbedBuilder.from(existingEmbedData) : new EmbedBuilder();
+      const updatedEmbed = existingEmbedData
+        ? EmbedBuilder.from(existingEmbedData)
+        : new EmbedBuilder();
 
       if (action === 'rescheduled') {
         updatedEmbed.setTitle(`[RESCHEDULED] ${ann.title}`);
@@ -899,7 +954,9 @@ export class ScheduleService {
 
     if (action === 'rescheduled') {
       const isDeadline = isAssessment;
-      embed.setTitle(isDeadline ? `⏰ DEADLINE REVISED: ${event.title}` : `⚠️ RESCHEDULED: ${event.title}`);
+      embed.setTitle(
+        isDeadline ? `⏰ DEADLINE REVISED: ${event.title}` : `⚠️ RESCHEDULED: ${event.title}`,
+      );
       embed.setColor(0xe67e22); // Orange
 
       if (isDeadline) {
@@ -907,7 +964,9 @@ export class ScheduleService {
           `The submission closing deadline for **${event.title}** has been revised.\n\n` +
             `**⏰ New Submission Deadline:**\n` +
             `• **Closing At:** ${details.newStartTime ? formatIstDateTime(details.newStartTime) : 'Updated'}\n\n` +
-            (details.oldStartTime ? `*(Previously: ${formatIstDateTime(details.oldStartTime)})*\n` : '') +
+            (details.oldStartTime
+              ? `*(Previously: ${formatIstDateTime(details.oldStartTime)})*\n`
+              : '') +
             (details.reason ? `**Reason:** ${details.reason}\n` : ''),
         );
       } else {
@@ -916,7 +975,9 @@ export class ScheduleService {
             `**📅 Revised Scheduled Time:**\n` +
             `• **Start:** ${details.newStartTime ? formatIstDateTime(details.newStartTime) : 'Updated'}\n` +
             `• **End:** ${details.newEndTime ? formatIstDateTime(details.newEndTime) : 'Updated'}\n\n` +
-            (details.oldStartTime ? `*(Previously: ${formatIstDateTime(details.oldStartTime)})*\n` : '') +
+            (details.oldStartTime
+              ? `*(Previously: ${formatIstDateTime(details.oldStartTime)})*\n`
+              : '') +
             (details.reason ? `**Reason:** ${details.reason}\n` : ''),
         );
       }
@@ -1072,7 +1133,11 @@ export class ScheduleService {
 
     this.isProcessingOutbox = true;
     try {
-      const pendingNotices = await this.scheduleRepo.claimPendingCorrectionNotices(workerId, 10, 300);
+      const pendingNotices = await this.scheduleRepo.claimPendingCorrectionNotices(
+        workerId,
+        10,
+        300,
+      );
       let sentCount = 0;
       let failedCount = 0;
 
@@ -1134,13 +1199,18 @@ export class ScheduleService {
         : guildConfig?.classesChannelId || guildConfig?.announcementsChannelId;
 
       if (!targetChannelId) {
-        logger.warn('No target channel configured for schedule correction notice', { guildId, eventId: event.id });
+        logger.warn('No target channel configured for schedule correction notice', {
+          guildId,
+          eventId: event.id,
+        });
         return { sent: false };
       }
 
       const channel = await this.discordClient.channels.fetch(targetChannelId).catch(() => null);
       if (!channel || !channel.isTextBased()) {
-        logger.warn('Channel for correction notice not accessible or not text-based', { targetChannelId });
+        logger.warn('Channel for correction notice not accessible or not text-based', {
+          targetChannelId,
+        });
         return { sent: false };
       }
 
@@ -1152,7 +1222,9 @@ export class ScheduleService {
 
       if (action === 'rescheduled') {
         const isDeadline = isAssessment;
-        embed.setTitle(isDeadline ? `⏰ DEADLINE REVISED: ${event.title}` : `⚠️ RESCHEDULED: ${event.title}`);
+        embed.setTitle(
+          isDeadline ? `⏰ DEADLINE REVISED: ${event.title}` : `⚠️ RESCHEDULED: ${event.title}`,
+        );
         embed.setColor(0xe67e22); // Orange
 
         if (isDeadline) {
@@ -1160,7 +1232,9 @@ export class ScheduleService {
             `The submission closing deadline for **${event.title}** has been revised.\n\n` +
               `**⏰ New Submission Deadline:**\n` +
               `• **Closing At:** ${details.newStartTime ? formatIstDateTime(details.newStartTime) : 'Updated'}\n\n` +
-              (details.oldStartTime ? `*(Previously: ${formatIstDateTime(details.oldStartTime)})*\n` : '') +
+              (details.oldStartTime
+                ? `*(Previously: ${formatIstDateTime(details.oldStartTime)})*\n`
+                : '') +
               (details.reason ? `**Reason:** ${details.reason}\n` : ''),
           );
         } else {
@@ -1169,7 +1243,9 @@ export class ScheduleService {
               `**📅 Revised Scheduled Time:**\n` +
               `• **Start:** ${details.newStartTime ? formatIstDateTime(details.newStartTime) : 'Updated'}\n` +
               `• **End:** ${details.newEndTime ? formatIstDateTime(details.newEndTime) : 'Updated'}\n\n` +
-              (details.oldStartTime ? `*(Previously: ${formatIstDateTime(details.oldStartTime)})*\n` : '') +
+              (details.oldStartTime
+                ? `*(Previously: ${formatIstDateTime(details.oldStartTime)})*\n`
+                : '') +
               (details.reason ? `**Reason:** ${details.reason}\n` : ''),
           );
         }
@@ -1205,7 +1281,10 @@ export class ScheduleService {
         allowedMentions: { roles: string[]; parse: [] };
       } = {
         embeds: [embed],
-        allowedMentions: isValidTargetRole && targetRoleId ? { roles: [targetRoleId], parse: [] } : { roles: [], parse: [] },
+        allowedMentions:
+          isValidTargetRole && targetRoleId
+            ? { roles: [targetRoleId], parse: [] }
+            : { roles: [], parse: [] },
       };
 
       if (isValidTargetRole && targetRoleId) {
@@ -1225,6 +1304,166 @@ export class ScheduleService {
         guildId,
       });
       return { sent: false };
+    }
+  }
+
+  /**
+   * Generates a preview of class entries and pending reminders that will be affected by a bulk clear operation.
+   * Defaults start date to the beginning of the next calendar day in IST (Asia/Kolkata).
+   */
+  async previewBulkClearClasses(
+    guildId: string,
+    options: BulkClearClassesOptions,
+  ): Promise<BulkClearPreview> {
+    const now = new Date();
+    let isDefaultRange = false;
+    let startDateStr: string;
+
+    if (options.startDate) {
+      if (!isValidDateString(options.startDate)) {
+        throw new Error(`Invalid start date format: "${options.startDate}". Expected YYYY-MM-DD.`);
+      }
+      startDateStr = options.startDate;
+    } else {
+      isDefaultRange = true;
+      // Default date range starts from the next local calendar day (IST)
+      const nowParts = getIstParts(now);
+      const todayMidnightUtc = parseIstDateTime(nowParts.dateString, '00:00');
+      const tomorrowMidnightUtc = new Date(todayMidnightUtc.getTime() + 24 * 60 * 60 * 1000);
+      startDateStr = getIstParts(tomorrowMidnightUtc).dateString;
+    }
+
+    const requestedFromDate = parseIstDateTime(startDateStr, '00:00');
+    // Ensure we only query future classes (start_time >= requestedFromDate and start_time >= now)
+    const fromDate = requestedFromDate.getTime() < now.getTime() ? now : requestedFromDate;
+
+    let toDate: Date | undefined;
+    let endDateStr: string | undefined;
+    if (options.endDate) {
+      if (!isValidDateString(options.endDate)) {
+        throw new Error(`Invalid end date format: "${options.endDate}". Expected YYYY-MM-DD.`);
+      }
+      endDateStr = options.endDate;
+      toDate = new Date(parseIstDateTime(options.endDate, '23:59').getTime() + 59999);
+      if (toDate < requestedFromDate) {
+        throw new Error(
+          `End date (${options.endDate}) cannot be earlier than start date (${startDateStr}).`,
+        );
+      }
+    }
+
+    const occurrences = await this.scheduleRepo.getClearableClasses(
+      guildId,
+      fromDate,
+      toDate,
+      options.subjectCode,
+    );
+
+    const occurrenceIds = occurrences.map((o) => o.occurrenceId);
+    const pendingRemindersCount =
+      await this.reminderRepo.countPendingJobsForOccurrences(occurrenceIds);
+
+    return {
+      occurrences,
+      count: occurrences.length,
+      pendingRemindersCount,
+      fromDate,
+      toDate,
+      startDateStr,
+      endDateStr,
+      isDefaultRange,
+    };
+  }
+
+  /**
+   * Atomically executes bulk deletion of class schedule entries and cancels their pending reminders.
+   * Wrapped in a database transaction with audit logging.
+   */
+  async executeBulkClearClasses(
+    guildId: string,
+    options: BulkClearClassesOptions,
+    actorId: string,
+  ): Promise<BulkClearResult> {
+    const preview = await this.previewBulkClearClasses(guildId, options);
+    if (preview.count === 0) {
+      return {
+        deletedOccurrencesCount: 0,
+        cancelledRemindersCount: 0,
+        deletedEventsCount: 0,
+        startDateStr: preview.startDateStr,
+        endDateStr: preview.endDateStr,
+      };
+    }
+
+    const occurrenceIds = preview.occurrences.map((o) => o.occurrenceId);
+    const eventIds = Array.from(new Set(preview.occurrences.map((o) => o.eventId)));
+
+    const hasConnect = typeof this.pool?.connect === 'function';
+    const client = hasConnect ? await this.pool.connect() : undefined;
+    try {
+      if (client) await client.query('BEGIN');
+
+      // 1. Cancel pending reminder jobs
+      const cancelledRemindersCount = await this.reminderRepo.cancelPendingJobsForOccurrences(
+        occurrenceIds,
+        client,
+        `Bulk clear classes (${preview.startDateStr} to ${preview.endDateStr ?? 'upcoming'}) by ${actorId}`,
+      );
+
+      // 2. Delete occurrences and non-recurring events
+      const { deletedOccurrences, deletedEvents } =
+        await this.scheduleRepo.bulkDeleteOccurrencesAndEvents(
+          guildId,
+          occurrenceIds,
+          eventIds,
+          client,
+        );
+
+      // 3. Record audit logs for cleared occurrences
+      for (const occ of preview.occurrences) {
+        await this.scheduleRepo.recordAuditLog(
+          {
+            guild_id: guildId,
+            entity_type: 'event_occurrence',
+            entity_id: occ.occurrenceId,
+            action: 'cancel',
+            actor_id: actorId,
+            changes: { status: { old: 'scheduled', new: 'deleted' } },
+            reason: `Bulk clear classes (${preview.startDateStr} to ${preview.endDateStr ?? 'upcoming'})`,
+          },
+          client,
+        );
+      }
+
+      if (client) await client.query('COMMIT');
+
+      logger.info('[SCHEDULE] Bulk clear classes completed successfully', {
+        guildId,
+        actorId,
+        deletedOccurrences,
+        deletedEvents,
+        cancelledRemindersCount,
+        startDateStr: preview.startDateStr,
+        endDateStr: preview.endDateStr,
+      });
+
+      return {
+        deletedOccurrencesCount: deletedOccurrences,
+        cancelledRemindersCount,
+        deletedEventsCount: deletedEvents,
+        startDateStr: preview.startDateStr,
+        endDateStr: preview.endDateStr,
+      };
+    } catch (err) {
+      if (client) await client.query('ROLLBACK');
+      logger.error('[SCHEDULE] Failed to execute bulk clear classes', {
+        guildId,
+        actorId,
+        error: (err as Error).message,
+      });
+      throw err;
+    } finally {
+      if (client) client.release();
     }
   }
 }

@@ -359,13 +359,7 @@ export class ReminderRepository {
           ON CONFLICT (occurrence_id, lead_time_minutes) DO NOTHING
           RETURNING id;
           `,
-          [
-            params.guild_id,
-            params.event_id,
-            params.occurrence_id,
-            leadTime,
-            scheduledFor,
-          ],
+          [params.guild_id, params.event_id, params.occurrence_id, leadTime, scheduledFor],
         );
         if ((insertRes.rowCount ?? 0) > 0) {
           createdOrUpdatedCount++;
@@ -376,7 +370,9 @@ export class ReminderRepository {
         // 2. Was channel announcement already confirmed delivered?
         // 3. Were member DMs already confirmed delivered?
         const isCompleted = existingJob.status === 'completed';
-        const isChannelDelivered = ['sent', 'delivered'].includes(existingJob.channel_delivery_status);
+        const isChannelDelivered = ['sent', 'delivered'].includes(
+          existingJob.channel_delivery_status,
+        );
 
         let hasDeliveredDms = false;
         try {
@@ -607,5 +603,46 @@ export class ReminderRepository {
       failedDms: Number(dmsRes.rows[0]?.failed_count ?? 0),
       optedOutDms: Number(dmsRes.rows[0]?.opted_out_count ?? 0),
     };
+  }
+
+  /**
+   * Cancels pending and processing reminder jobs for multiple occurrences.
+   */
+  async cancelPendingJobsForOccurrences(
+    occurrenceIds: string[],
+    client?: PoolClient,
+    reason: string = 'Bulk class schedule cleared',
+  ): Promise<number> {
+    if (occurrenceIds.length === 0) return 0;
+    const executor = client || this.pool;
+    const res = await executor.query(
+      `
+      UPDATE reminder_jobs
+      SET status = 'cancelled', channel_delivery_status = 'cancelled', error_message = $2, updated_at = NOW()
+      WHERE occurrence_id = ANY($1::uuid[]) AND status IN ('pending', 'processing');
+      `,
+      [occurrenceIds, reason],
+    );
+    return res.rowCount ?? 0;
+  }
+
+  /**
+   * Counts active pending and processing reminder jobs for multiple occurrences.
+   */
+  async countPendingJobsForOccurrences(
+    occurrenceIds: string[],
+    client?: PoolClient,
+  ): Promise<number> {
+    if (occurrenceIds.length === 0) return 0;
+    const executor = client || this.pool;
+    const res = await executor.query<{ count: string }>(
+      `
+      SELECT COUNT(*)::text AS count
+      FROM reminder_jobs
+      WHERE occurrence_id = ANY($1::uuid[]) AND status IN ('pending', 'processing');
+      `,
+      [occurrenceIds],
+    );
+    return parseInt(res.rows[0]?.count ?? '0', 10);
   }
 }

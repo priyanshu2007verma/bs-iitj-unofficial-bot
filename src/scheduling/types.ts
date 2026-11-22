@@ -330,3 +330,16 @@ export interface CorrectionNoticeOutboxEntry extends EnqueueCorrectionNoticeInpu
   created_at: Date;
   updated_at: Date;
 }
+
+export interface ClearableClassOccurrence {
+  occurrenceId: string;
+  eventId: string;
+  occurrenceDate: string; // YYYY-MM-DD
+  startTime: Date;
+  endTime: Date;
+  title: string;
+  eventType: EventType;
+  subjectCode: string | null;
+  subjectName: string | null;
+  isRecurring: boolean;
+}
