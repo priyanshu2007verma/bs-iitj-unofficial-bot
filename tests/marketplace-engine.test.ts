@@ -2366,6 +2366,10 @@ describe('Bucks Marketplace 2.0 Engine Test Suite', () => {
           },
         ],
       });
+      // countDeliveredPurchases
+      queryMock.mockResolvedValueOnce({
+        rows: [{ count: '0' }],
+      });
       // fn_bucks_purchase_refund
       queryMock.mockResolvedValueOnce({
         rows: [
@@ -2417,6 +2421,10 @@ describe('Bucks Marketplace 2.0 Engine Test Suite', () => {
           },
         ],
       });
+      // countDeliveredPurchases
+      queryMock.mockResolvedValueOnce({
+        rows: [{ count: '0' }],
+      });
 
       await expect(
         marketplaceService.refundPurchase(
@@ -2457,6 +2465,10 @@ describe('Bucks Marketplace 2.0 Engine Test Suite', () => {
             updated_at: new Date().toISOString(),
           },
         ],
+      });
+      // countDeliveredPurchases
+      queryMock.mockResolvedValueOnce({
+        rows: [{ count: '0' }],
       });
       // fn_bucks_purchase_refund
       queryMock.mockResolvedValueOnce({
@@ -2505,6 +2517,10 @@ describe('Bucks Marketplace 2.0 Engine Test Suite', () => {
             updated_at: new Date().toISOString(),
           },
         ],
+      });
+      // countDeliveredPurchases
+      queryMock.mockResolvedValueOnce({
+        rows: [{ count: '0' }],
       });
       // fn_bucks_purchase_refund fails
       queryMock.mockRejectedValueOnce(new Error('Database deadlock / connection lost'));
@@ -2715,6 +2731,261 @@ describe('Bucks Marketplace 2.0 Engine Test Suite', () => {
           'Second rejection attempt',
         ),
       ).rejects.toThrow('This shoutout has already been rejected.');
+    });
+
+    it('11. Member had VIP before purchasing: rejects purchase to protect existing role', async () => {
+      const guild = createMockGuild();
+      const member = (await guild.members.fetch(sampleUserId)) as GuildMember;
+      member.roles.cache.set(sampleVipRoleId, { id: sampleVipRoleId } as never);
+
+      // Verify availability engine marks item owned and gives clear explanation
+      const availability = await marketplaceService.checkItemAvailability(
+        guild.id,
+        member.id,
+        'vip_role',
+        member,
+      );
+      expect(availability.available).toBe(false);
+      expect(availability.isOwned).toBe(true);
+      expect(availability.reason).toBe('You already hold the VIP role in this server.');
+
+      // Verify buyItem rejects purchase without mutating DB or role
+      await expect(
+        marketplaceService.buyItem(guild, member, 'vip_role'),
+      ).rejects.toThrow(/You already own \*\*👑 VIP Role\*\*/);
+    });
+
+    it('12. Existing administrator-granted VIP survives refund without Discord role removal', async () => {
+      const guild = createMockGuild();
+      const member = (await guild.members.fetch(sampleUserId)) as GuildMember;
+      const removeSpy = vi.spyOn(member.roles, 'remove').mockResolvedValue(undefined as never);
+
+      // getPurchaseById: delivery_metadata indicates member had role prior to purchase
+      queryMock.mockResolvedValueOnce({
+        rows: [
+          {
+            id: 'pur-vip-admin-grant',
+            guild_id: sampleGuildId,
+            user_id: sampleUserId,
+            item_id: 'vip_role',
+            price: '5000',
+            status: 'delivered',
+            idempotency_key: 'idem-vip-admin',
+            delivery_metadata: {
+              roleId: sampleVipRoleId,
+              roleExistedBeforePurchase: true,
+              grantedByPurchase: false,
+            },
+            created_at: new Date().toISOString(),
+            updated_at: new Date().toISOString(),
+          },
+        ],
+      });
+      // countDeliveredPurchases
+      queryMock.mockResolvedValueOnce({
+        rows: [{ count: '0' }],
+      });
+      // fn_bucks_purchase_refund
+      queryMock.mockResolvedValueOnce({
+        rows: [
+          {
+            success: true,
+            refunded_amount: '5000',
+            new_balance: '8000',
+          },
+        ],
+      });
+
+      const res = await marketplaceService.refundPurchase(
+        guild,
+        sampleGuildId,
+        sampleAdminId,
+        'pur-vip-admin-grant',
+        'Customer requested refund for redundant purchase',
+      );
+
+      expect(res.success).toBe(true);
+      expect(res.refundedAmount).toBe(5000n);
+      // Critical check: Discord role must NOT be removed from member
+      expect(removeSpy).not.toHaveBeenCalled();
+    });
+
+    it('13. Shared VIP entitlement across multiple purchases preserves role if another active purchase exists', async () => {
+      const guild = createMockGuild();
+      const member = (await guild.members.fetch(sampleUserId)) as GuildMember;
+      const removeSpy = vi.spyOn(member.roles, 'remove').mockResolvedValue(undefined as never);
+
+      // getPurchaseById
+      queryMock.mockResolvedValueOnce({
+        rows: [
+          {
+            id: 'pur-vip-multi-1',
+            guild_id: sampleGuildId,
+            user_id: sampleUserId,
+            item_id: 'vip_role',
+            price: '5000',
+            status: 'delivered',
+            idempotency_key: 'idem-vip-m1',
+            delivery_metadata: {
+              roleId: sampleVipRoleId,
+              roleExistedBeforePurchase: false,
+              grantedByPurchase: true,
+            },
+            created_at: new Date().toISOString(),
+            updated_at: new Date().toISOString(),
+          },
+        ],
+      });
+      // countDeliveredPurchases: user has 1 other active delivered VIP purchase!
+      queryMock.mockResolvedValueOnce({
+        rows: [{ count: '1' }],
+      });
+      // fn_bucks_purchase_refund
+      queryMock.mockResolvedValueOnce({
+        rows: [
+          {
+            success: true,
+            refunded_amount: '5000',
+            new_balance: '12000',
+          },
+        ],
+      });
+
+      const res = await marketplaceService.refundPurchase(
+        guild,
+        sampleGuildId,
+        sampleAdminId,
+        'pur-vip-multi-1',
+        'Refunding one of duplicate VIP purchases',
+      );
+
+      expect(res.success).toBe(true);
+      expect(res.refundedAmount).toBe(5000n);
+      // Critical check: Discord role must NOT be removed because user has another active VIP purchase
+      expect(removeSpy).not.toHaveBeenCalled();
+    });
+
+    it('14. Repeated refund requests on already-refunded purchase are rejected idempotently', async () => {
+      const guild = createMockGuild();
+
+      // getPurchaseById -> status: refunded
+      queryMock.mockResolvedValueOnce({
+        rows: [
+          {
+            id: 'pur-already-refunded',
+            guild_id: sampleGuildId,
+            user_id: sampleUserId,
+            item_id: 'vip_role',
+            price: '5000',
+            status: 'refunded',
+            idempotency_key: 'idem-vip-ref-done',
+            delivery_metadata: { roleId: sampleVipRoleId },
+            created_at: new Date().toISOString(),
+            updated_at: new Date().toISOString(),
+          },
+        ],
+      });
+
+      await expect(
+        marketplaceService.refundPurchase(
+          guild,
+          sampleGuildId,
+          sampleAdminId,
+          'pur-already-refunded',
+          'Second refund attempt',
+        ),
+      ).rejects.toThrow('This purchase has already been refunded.');
+    });
+
+    it('15. Compensatory restoration enables safe retry that subsequently succeeds', async () => {
+      const guild = createMockGuild();
+      const member = (await guild.members.fetch(sampleUserId)) as GuildMember;
+      const removeSpy = vi.spyOn(member.roles, 'remove').mockImplementation(() => {
+        member.roles.cache.delete(sampleVipRoleId);
+        return Promise.resolve(undefined as never);
+      });
+      const addSpy = vi.spyOn(member.roles, 'add').mockImplementation(() => {
+        member.roles.cache.set(sampleVipRoleId, { id: sampleVipRoleId } as never);
+        return Promise.resolve(undefined as never);
+      });
+
+      // Attempt 1: DB fails -> compensatory role restore
+      queryMock.mockResolvedValueOnce({
+        rows: [
+          {
+            id: 'pur-vip-retry-test',
+            guild_id: sampleGuildId,
+            user_id: sampleUserId,
+            item_id: 'vip_role',
+            price: '5000',
+            status: 'delivered',
+            idempotency_key: 'idem-retry-1',
+            delivery_metadata: { roleId: sampleVipRoleId, grantedByPurchase: true },
+            created_at: new Date().toISOString(),
+            updated_at: new Date().toISOString(),
+          },
+        ],
+      });
+      queryMock.mockResolvedValueOnce({ rows: [{ count: '0' }] }); // countDeliveredPurchases
+      queryMock.mockRejectedValueOnce(new Error('Transient DB timeout')); // refund fails
+
+      await expect(
+        marketplaceService.refundPurchase(
+          guild,
+          sampleGuildId,
+          sampleAdminId,
+          'pur-vip-retry-test',
+          'First attempt timeout',
+        ),
+      ).rejects.toThrow('Transient DB timeout');
+
+      expect(removeSpy).toHaveBeenCalledTimes(1);
+      expect(addSpy).toHaveBeenCalledWith(
+        sampleVipRoleId,
+        expect.stringContaining('Compensatory role restore'),
+      );
+      expect(member.roles.cache.has(sampleVipRoleId)).toBe(true);
+
+      // Attempt 2 (Retry): DB succeeds -> role removed, refund completed
+      queryMock.mockResolvedValueOnce({
+        rows: [
+          {
+            id: 'pur-vip-retry-test',
+            guild_id: sampleGuildId,
+            user_id: sampleUserId,
+            item_id: 'vip_role',
+            price: '5000',
+            status: 'delivered',
+            idempotency_key: 'idem-retry-1',
+            delivery_metadata: { roleId: sampleVipRoleId, grantedByPurchase: true },
+            created_at: new Date().toISOString(),
+            updated_at: new Date().toISOString(),
+          },
+        ],
+      });
+      queryMock.mockResolvedValueOnce({ rows: [{ count: '0' }] }); // countDeliveredPurchases
+      queryMock.mockResolvedValueOnce({
+        rows: [
+          {
+            success: true,
+            refunded_amount: '5000',
+            new_balance: '15000',
+          },
+        ],
+      });
+
+      const retryRes = await marketplaceService.refundPurchase(
+        guild,
+        sampleGuildId,
+        sampleAdminId,
+        'pur-vip-retry-test',
+        'Retry after transient failure',
+      );
+
+      expect(retryRes.success).toBe(true);
+      expect(retryRes.refundedAmount).toBe(5000n);
+      expect(removeSpy).toHaveBeenCalledTimes(2);
+      expect(member.roles.cache.has(sampleVipRoleId)).toBe(false);
     });
   });
 });

@@ -208,7 +208,8 @@ export class MarketplaceService {
       );
     }
 
-    if (member.roles.cache.has(vipRoleId)) {
+    const roleExistedBeforePurchase = member.roles.cache.has(vipRoleId);
+    if (roleExistedBeforePurchase) {
       throw new Error('You already hold the VIP role in this server.');
     }
 
@@ -221,7 +222,11 @@ export class MarketplaceService {
       item.id,
       item.price,
       idempotencyKey,
-      { roleId: vipRoleId },
+      {
+        roleId: vipRoleId,
+        roleExistedBeforePurchase,
+        grantedByPurchase: false,
+      },
       claimToken,
       60,
     );
@@ -280,6 +285,9 @@ export class MarketplaceService {
           true,
           {
             grantedRoleId: vipRoleId,
+            roleExistedBeforePurchase,
+            grantedByPurchase: true,
+            responsiblePurchaseId: reserveResult.purchaseId,
             deliveredAt: new Date().toISOString(),
           },
           claimToken,
@@ -1036,9 +1044,14 @@ export class MarketplaceService {
     let vipRoleIdToRemove: string | null = null;
 
     if (purchase.itemId === 'vip_role' && guild) {
+      const deliveryMeta = (purchase.deliveryMetadata as Record<string, unknown> | undefined) ?? {};
       const vipRoleId =
-        ((purchase.deliveryMetadata as Record<string, unknown> | undefined)?.roleId as string) ||
+        (deliveryMeta.roleId as string) ||
+        (deliveryMeta.grantedRoleId as string) ||
         process.env.VIP_ROLE_ID?.trim();
+
+      const roleExistedBeforePurchase = deliveryMeta.roleExistedBeforePurchase === true;
+      const grantedByPurchase = deliveryMeta.grantedByPurchase !== false;
 
       if (vipRoleId) {
         let member: GuildMember | null = null;
@@ -1058,7 +1071,37 @@ export class MarketplaceService {
           });
         }
 
-        if (member && member.roles.cache.has(vipRoleId)) {
+        // Ownership verification:
+        // Do NOT remove the Discord role if:
+        // 1. The member already held the role independently before the purchase
+        // 2. The purchase was not responsible for granting the role (grantedByPurchase === false)
+        // 3. The member has another active/delivered VIP purchase in this guild
+        const otherActiveVipCount = await this.repository.countDeliveredPurchases(
+          guildId,
+          purchase.userId,
+          'vip_role',
+          purchaseId,
+        );
+
+        if (roleExistedBeforePurchase) {
+          logger.info('[MARKETPLACE] Preserving Discord VIP role on refund: member held role independently prior to purchase', {
+            purchaseId,
+            userId: purchase.userId,
+            roleId: vipRoleId,
+          });
+        } else if (!grantedByPurchase) {
+          logger.info('[MARKETPLACE] Preserving Discord VIP role on refund: purchase did not grant the Discord role', {
+            purchaseId,
+            userId: purchase.userId,
+            roleId: vipRoleId,
+          });
+        } else if (otherActiveVipCount > 0) {
+          logger.info('[MARKETPLACE] Preserving Discord VIP role on refund: member has another active VIP purchase entitlement', {
+            purchaseId,
+            userId: purchase.userId,
+            otherActiveVipCount,
+          });
+        } else if (member && member.roles.cache.has(vipRoleId)) {
           try {
             await member.roles.remove(vipRoleId, `Administrative purchase refund: ${reason}`);
             vipRoleRemovedFromMember = member;

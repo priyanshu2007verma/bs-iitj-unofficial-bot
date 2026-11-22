@@ -384,6 +384,25 @@ export class MarketplaceRepository {
   }
 
   /**
+   * Counts active delivered purchases for a user and item, optionally excluding a specific purchase.
+   */
+  async countDeliveredPurchases(
+    guildId: string,
+    userId: string,
+    itemId: string,
+    excludePurchaseId?: string,
+  ): Promise<number> {
+    const res = await this.pool.query<{ count: string }>(
+      `SELECT COUNT(*)::text AS count
+       FROM bucks_purchases
+       WHERE guild_id = $1 AND user_id = $2 AND item_id = $3 AND status = 'delivered'
+         AND ($4::uuid IS NULL OR id != $4::uuid);`,
+      [guildId, userId, itemId, excludePurchaseId ?? null],
+    );
+    return parseInt(res.rows[0]?.count ?? '0', 10);
+  }
+
+  /**
    * Retrieves an active purchase in 'pending' or 'processing' status for a user and item.
    */
   async getActivePurchase(
