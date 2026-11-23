@@ -169,3 +169,39 @@ export function buildCampaignLaunchCustomId(
   return `mc:launch:${action}:${actorId}:${timestamp}`;
 }
 
+export interface ParsedFounderOverrideCustomId {
+  action: 'confirm' | 'cancel';
+  actorId: string;
+  targetUserId: string;
+  timestamp: number;
+}
+
+export function parseFounderOverrideCustomId(
+  customId: string,
+): ParsedFounderOverrideCustomId | null {
+  if (!customId.startsWith('mc:founder:')) return null;
+  const parts = customId.split(':');
+  if (parts.length !== 6) return null;
+  const [, , action, actorId, targetUserId, tsStr] = parts;
+  if (action !== 'confirm' && action !== 'cancel') return null;
+  if (!actorId || !targetUserId || !tsStr) return null;
+  const timestamp = parseInt(tsStr, 10);
+  if (Number.isNaN(timestamp)) return null;
+  return {
+    action,
+    actorId,
+    targetUserId,
+    timestamp,
+  };
+}
+
+export function buildFounderOverrideCustomId(
+  action: 'confirm' | 'cancel',
+  actorId: string,
+  targetUserId: string,
+  timestamp: number,
+): string {
+  return `mc:founder:${action}:${actorId}:${targetUserId}:${timestamp}`;
+}
+
+

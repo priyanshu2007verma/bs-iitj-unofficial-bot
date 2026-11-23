@@ -20,6 +20,7 @@ import type {
   CampaignPreviewStats,
   MembershipCampaign,
   ParsedCampaignLaunchCustomId,
+  ParsedFounderOverrideCustomId,
   ParsedMembershipVerificationCustomId,
 } from '../types.js';
 import {
@@ -99,6 +100,43 @@ export class MembershipCampaignService {
   }
 
   /**
+   * Evaluates whether a guild member is recognized as a Founder.
+   */
+  isMemberFounder(member: GuildMember, guild: Guild): boolean {
+    if (member?.id && guild?.ownerId && member.id === guild.ownerId) {
+      return true;
+    }
+    const rolesCache = member?.roles?.cache;
+    if (!rolesCache) return false;
+
+    if (typeof (rolesCache as { some?: unknown }).some === 'function') {
+      return (
+        rolesCache as {
+          some: (fn: (r: { id: string; name?: string }) => boolean) => boolean;
+        }
+      ).some(
+        (role) =>
+          Boolean(role.name && role.name.toLowerCase().includes('founder')) ||
+          role.id === '1538766430751694848',
+      );
+    }
+
+    // Fallback for Map or Iterable cache
+    if (typeof rolesCache.values === 'function') {
+      for (const role of rolesCache.values()) {
+        if (
+          (role && typeof role.name === 'string' && role.name.toLowerCase().includes('founder')) ||
+          role?.id === '1538766430751694848'
+        ) {
+          return true;
+        }
+      }
+    }
+
+    return false;
+  }
+
+  /**
    * Evaluates whether a guild member is exempt from the verification campaign.
    */
   isMemberExempt(member: GuildMember, guild: Guild): { isExempt: boolean; reason: string | null } {
@@ -106,7 +144,7 @@ export class MembershipCampaignService {
       return { isExempt: true, reason: 'bot_account' };
     }
 
-    if (member.id === guild.ownerId) {
+    if (member.id && guild.ownerId && member.id === guild.ownerId) {
       return { isExempt: true, reason: 'server_owner' };
     }
 
@@ -131,6 +169,10 @@ export class MembershipCampaignService {
       return { isExempt: true, reason: 'staff_role' };
     }
 
+    if (this.isMemberFounder(member, guild)) {
+      return { isExempt: true, reason: 'founder' };
+    }
+
     return { isExempt: false, reason: null };
   }
 
@@ -153,7 +195,12 @@ export class MembershipCampaignService {
         else if (reason === 'server_owner') serverOwner++;
         else if (reason === 'bot_owner') botOwner++;
         else if (reason === 'administrator') administrators++;
-        else if (reason === 'staff_role' || reason === 'manage_guild') staffRoles++;
+        else if (
+          reason === 'staff_role' ||
+          reason === 'manage_guild' ||
+          reason === 'founder'
+        )
+          staffRoles++;
       } else {
         eligibleUserIds.push(member.id);
       }
@@ -439,6 +486,95 @@ export class MembershipCampaignService {
   }
 
   /**
+   * Constructs and delivers the standard membership verification DM with persistent buttons.
+   */
+  async sendVerificationDmToUser(
+    user: User,
+    guildName: string,
+    campaignId: string,
+  ): Promise<{ success: boolean; messageId?: string; channelId?: string; error?: string }> {
+    const stayCustomId = buildMembershipVerificationCustomId('stay', campaignId, user.id);
+    const leaveCustomId = buildMembershipVerificationCustomId('leave', campaignId, user.id);
+
+    const row = new ActionRowBuilder<ButtonBuilder>().addComponents(
+      new ButtonBuilder()
+        .setCustomId(stayCustomId)
+        .setLabel('I WANT TO STAY')
+        .setStyle(ButtonStyle.Success)
+        .setEmoji('👑'),
+      new ButtonBuilder()
+        .setCustomId(leaveCustomId)
+        .setLabel("I DON'T WANT TO STAY")
+        .setStyle(ButtonStyle.Danger)
+        .setEmoji('🚪'),
+    );
+
+    const dmEmbed = new EmbedBuilder()
+      .setColor(0xf1c40f)
+      .setTitle('👑 IMPORTANT: CONFIRM YOUR MEMBERSHIP')
+      .setDescription(
+        `Our server **${guildName}** is transitioning into a private community exclusively for members who want to remain part of it.\n\n` +
+          `You have **7 days** to confirm your decision.\n\n` +
+          `**Do you want to keep your place in the server?**`,
+      )
+      .setFooter({
+        text: 'Chief Meow • Persistent & Private Verification (Buttons work exclusively for you)',
+      });
+
+    try {
+      const dmMessage = await user.send({
+        embeds: [dmEmbed],
+        components: [row],
+      });
+      return { success: true, messageId: dmMessage.id, channelId: dmMessage.channelId };
+    } catch (err) {
+      const errorMsg = err instanceof Error ? err.message : String(err);
+      return { success: false, error: errorMsg };
+    }
+  }
+
+  /**
+   * Resends verification DM to an individual regular member.
+   */
+  async resendVerificationDm(
+    campaign: MembershipCampaign,
+    member: GuildMember,
+  ): Promise<{ success: boolean; error?: string }> {
+    // 1. Ensure member record exists in DB
+    const existing = await this.repo.getMember(campaign.id, member.id);
+    if (!existing) {
+      await this.repo.upsertMember({
+        campaignId: campaign.id,
+        guildId: campaign.guildId,
+        userId: member.id,
+        userTag: member.user.tag || member.displayName,
+        isExempt: false,
+        exemptionReason: null,
+        status: 'pending',
+      });
+    }
+
+    // 2. Deliver the DM
+    const dmResult = await this.sendVerificationDmToUser(
+      member.user,
+      member.guild.name,
+      campaign.id,
+    );
+
+    // 3. Update delivery tracking
+    await this.repo.updateMemberDmDelivery(
+      campaign.id,
+      member.id,
+      dmResult.success ? 'delivered' : 'failed',
+      dmResult.messageId,
+      dmResult.channelId,
+      dmResult.error,
+    );
+
+    return dmResult;
+  }
+
+  /**
    * Asynchronously dispatches individual verification DMs with rate-limit pacing.
    */
   async dispatchDmsForCampaign(campaignId: string, guild: Guild, client: Client): Promise<void> {
@@ -463,45 +599,15 @@ export class MembershipCampaignService {
           continue;
         }
 
-        const stayCustomId = buildMembershipVerificationCustomId('stay', campaignId, user.id);
-        const leaveCustomId = buildMembershipVerificationCustomId('leave', campaignId, user.id);
-
-        const row = new ActionRowBuilder<ButtonBuilder>().addComponents(
-          new ButtonBuilder()
-            .setCustomId(stayCustomId)
-            .setLabel('I WANT TO STAY')
-            .setStyle(ButtonStyle.Success)
-            .setEmoji('👑'),
-          new ButtonBuilder()
-            .setCustomId(leaveCustomId)
-            .setLabel("I DON'T WANT TO STAY")
-            .setStyle(ButtonStyle.Danger)
-            .setEmoji('🚪'),
-        );
-
-        const dmEmbed = new EmbedBuilder()
-          .setColor(0xf1c40f)
-          .setTitle('👑 IMPORTANT: CONFIRM YOUR MEMBERSHIP')
-          .setDescription(
-            `Our server **${guild.name}** is transitioning into a private community exclusively for members who want to remain part of it.\n\n` +
-              `You have **7 days** to confirm your decision.\n\n` +
-              `**Do you want to keep your place in the server?**`,
-          )
-          .setFooter({
-            text: 'Chief Meow • Persistent & Private Verification (Buttons work exclusively for you)',
-          });
-
-        const dmMessage = await user.send({
-          embeds: [dmEmbed],
-          components: [row],
-        });
+        const dmResult = await this.sendVerificationDmToUser(user, guild.name, campaignId);
 
         await this.repo.updateMemberDmDelivery(
           campaignId,
           user.id,
-          'delivered',
-          dmMessage.id,
-          dmMessage.channelId,
+          dmResult.success ? 'delivered' : 'failed',
+          dmResult.messageId,
+          dmResult.channelId,
+          dmResult.error,
         );
 
         // Pacing delay (150ms) to respect Discord rate limits
@@ -690,6 +796,38 @@ export class MembershipCampaignService {
     if (action === 'leave_confirm') {
       await this.repo.declineMember(campaignId, targetUserId);
 
+      const guild = await client.guilds.fetch(campaign.guildId).catch(() => null);
+      const guildMember = guild ? await guild.members.fetch(targetUserId).catch(() => null) : null;
+      const isFounder =
+        (guild && guildMember ? this.isMemberFounder(guildMember, guild) : false) ||
+        member.exemptionReason === 'founder_manual_override';
+
+      if (isFounder) {
+        const founderGoodbyeEmbed = new EmbedBuilder()
+          .setColor(0x95a5a6)
+          .setTitle('👋 YOU HAVE CHOSEN TO LEAVE')
+          .setDescription(
+            `Your decision has been recorded as **I DON'T WANT TO STAY**.\n\n` +
+              `As a Founder / protected member, you are **not** automatically removed from the server by Chief Meow. You may leave at your own discretion or coordinate with an administrator.`,
+          )
+          .setFooter({ text: 'Chief Meow • Founder Verification' })
+          .setTimestamp();
+
+        await interaction.update({
+          embeds: [founderGoodbyeEmbed],
+          components: [],
+        });
+
+        await this.repo.recordRemovalResult(
+          campaignId,
+          targetUserId,
+          'skipped',
+          'Founder / protected member: automatic removal disabled',
+          'declined',
+        );
+        return;
+      }
+
       const goodbyeEmbed = new EmbedBuilder()
         .setColor(0x95a5a6)
         .setTitle('👋 YOU HAVE LEFT THE SERVER')
@@ -707,27 +845,23 @@ export class MembershipCampaignService {
 
       // Remove from guild
       try {
-        const guild = await client.guilds.fetch(campaign.guildId).catch(() => null);
-        if (guild) {
-          const guildMember = await guild.members.fetch(targetUserId).catch(() => null);
-          if (guildMember) {
-            await guildMember.kick('Membership verification campaign: user opted out');
-            await this.repo.recordRemovalResult(
-              campaignId,
-              targetUserId,
-              'success',
-              undefined,
-              'declined',
-            );
-          } else {
-            await this.repo.recordRemovalResult(
-              campaignId,
-              targetUserId,
-              'skipped',
-              'Member already left guild',
-              'declined',
-            );
-          }
+        if (guildMember) {
+          await guildMember.kick('Membership verification campaign: user opted out');
+          await this.repo.recordRemovalResult(
+            campaignId,
+            targetUserId,
+            'success',
+            undefined,
+            'declined',
+          );
+        } else {
+          await this.repo.recordRemovalResult(
+            campaignId,
+            targetUserId,
+            'skipped',
+            'Member already left guild',
+            'declined',
+          );
         }
       } catch (kickErr) {
         const errMessage = kickErr instanceof Error ? kickErr.message : String(kickErr);
@@ -889,6 +1023,158 @@ export class MembershipCampaignService {
       }
     } finally {
       activeGuildLaunches.delete(interaction.guildId);
+    }
+  }
+
+  /**
+   * Handles interactive confirmation buttons for Founder verification override.
+   */
+  async handleFounderOverrideButtonInteraction(
+    interaction: ButtonInteraction,
+    parsed: ParsedFounderOverrideCustomId,
+    _client: Client,
+  ): Promise<void> {
+    const { action, actorId, targetUserId, timestamp } = parsed;
+
+    if (!interaction.guild || !interaction.guildId) {
+      await interaction.reply({
+        content: '❌ Founder verification can only be managed inside a server.',
+        flags: MessageFlags.Ephemeral,
+      });
+      return;
+    }
+
+    if (interaction.user.id !== actorId) {
+      await interaction.reply({
+        content: '❌ Only the administrator who initiated this resend command can confirm or cancel it.',
+        flags: MessageFlags.Ephemeral,
+      });
+      return;
+    }
+
+    try {
+      checkStaffAuthorization(interaction);
+    } catch {
+      await interaction.reply({
+        content:
+          '❌ You do not have permission to execute this staff command. Administrator or Manage Server permission required.',
+        flags: MessageFlags.Ephemeral,
+      });
+      return;
+    }
+
+    const now = Date.now();
+    if (now - timestamp > CAMPAIGN_LAUNCH_EXPIRY_MS) {
+      await interaction.update({
+        content:
+          '⏱️ Founder verification confirmation prompt has expired (valid for 15 minutes). No DM was sent. You can rerun `/membership-campaign resend` when ready.',
+        embeds: [],
+        components: [],
+      });
+      return;
+    }
+
+    if (action === 'cancel') {
+      await interaction.update({
+        content: '❌ Founder verification has been cancelled. No DM was sent.',
+        embeds: [],
+        components: [],
+      });
+      return;
+    }
+
+    // Action === 'confirm'
+    await interaction.update({
+      content: '⏳ Initializing Founder verification override and sending DM...',
+      embeds: [],
+      components: [],
+    });
+
+    const campaign = await this.repo.getActiveCampaign(interaction.guildId);
+    if (!campaign) {
+      await interaction.editReply({
+        content: '❌ No active campaign running in this server.',
+      });
+      return;
+    }
+
+    const targetMember = await interaction.guild.members.fetch(targetUserId).catch(() => null);
+    if (!targetMember) {
+      await interaction.editReply({
+        content: '❌ Founder member not found in the server.',
+      });
+      return;
+    }
+
+    // Prevent overwriting prior final decision
+    const existingMember = await this.repo.getMember(campaign.id, targetUserId);
+    if (
+      existingMember &&
+      (existingMember.status === 'confirmed' || existingMember.status === 'declined')
+    ) {
+      await interaction.editReply({
+        content: `❌ <@${targetUserId}> has already made a decision for this campaign (**${existingMember.status.toUpperCase()}**). Existing decisions cannot be altered.`,
+      });
+      return;
+    }
+
+    // 1. Record / upsert Founder in DB with is_exempt = true, status = pending, exemption_reason = founder_manual_override
+    await this.repo.upsertMember({
+      campaignId: campaign.id,
+      guildId: interaction.guildId,
+      userId: targetMember.id,
+      userTag: targetMember.user.tag || targetMember.displayName,
+      isExempt: true,
+      exemptionReason: 'founder_manual_override',
+      status: 'pending',
+    });
+
+    // 2. Deliver the DM
+    const dmResult = await this.sendVerificationDmToUser(
+      targetMember.user,
+      interaction.guild.name,
+      campaign.id,
+    );
+
+    // 3. Track DM delivery status
+    await this.repo.updateMemberDmDelivery(
+      campaign.id,
+      targetMember.id,
+      dmResult.success ? 'delivered' : 'failed',
+      dmResult.messageId,
+      dmResult.channelId,
+      dmResult.error,
+    );
+
+    if (dmResult.success) {
+      const deadlineUnix = campaign.deadlineAt
+        ? Math.floor(campaign.deadlineAt.getTime() / 1000)
+        : 0;
+
+      const successEmbed = new EmbedBuilder()
+        .setColor(0x2ecc71)
+        .setTitle('👑 FOUNDER VERIFICATION DM SENT')
+        .setDescription(
+          `Successfully sent verification DM to Founder <@${targetMember.id}> (${targetMember.user.tag}).\n\n` +
+            `• **Exemption Status:** Protected (cannot be automatically removed at deadline)\n` +
+            `• **Original Deadline:** <t:${deadlineUnix}:F> (<t:${deadlineUnix}:R>)\n` +
+            `• **Decision Buttons:** \`I WANT TO STAY\` and \`I DON'T WANT TO STAY\`\n\n` +
+            `*Their response will be recorded when they select an option in their private DM.*`,
+        )
+        .setFooter({ text: 'Chief Meow • Founder Verification Override' })
+        .setTimestamp();
+
+      await interaction.editReply({
+        content: null,
+        embeds: [successEmbed],
+        components: [],
+      });
+    } else {
+      await interaction.editReply({
+        content: `⚠️ Could not deliver verification DM to Founder <@${targetMember.id}> (${dmResult.error ?? 'DMs closed'}). Recorded with failed DM status for staff review.`,
+        embeds: [],
+        components: [],
+      });
     }
   }
 
@@ -1225,7 +1511,7 @@ export class MembershipCampaignService {
     // 4. Publish Final Campaign Results report
     try {
       let channel: TextChannel | null = null;
-      if (campaign.announcementChannelId) {
+      if (campaign.announcementChannelId && guild?.channels?.fetch) {
         channel = (await guild.channels
           .fetch(campaign.announcementChannelId)
           .catch(() => null)) as TextChannel | null;

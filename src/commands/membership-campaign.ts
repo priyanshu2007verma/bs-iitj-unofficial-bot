@@ -15,6 +15,7 @@ import {
   MembershipCampaignService,
   CAMPAIGN_ANNOUNCEMENT_CHANNEL_NAME,
   buildCampaignLaunchCustomId,
+  buildFounderOverrideCustomId,
   CAMPAIGN_LAUNCH_EXPIRY_MS,
 } from '../membership-campaign/index.js';
 import { checkStaffAuthorization } from '../shared/permissions.js';
@@ -62,6 +63,17 @@ export const membershipCampaignDefinition: CommandDefinition = new SlashCommandB
             { name: 'Archive (hide from members)', value: 'archive' },
             { name: 'Delete permanently', value: 'delete' },
           ),
+      ),
+  )
+  .addSubcommand((sub) =>
+    sub
+      .setName('resend')
+      .setDescription('Resend verification DM to a member or manually selected Founder (Staff only)')
+      .addUserOption((opt) =>
+        opt
+          .setName('member')
+          .setDescription('The member to send the verification DM to')
+          .setRequired(true),
       ),
   );
 
@@ -305,6 +317,116 @@ export const handleMembershipCampaign: CommandHandler = async (
       const msg = archiveErr instanceof Error ? archiveErr.message : String(archiveErr);
       await interaction.editReply({
         content: `❌ Could not archive channel: ${msg}`,
+      });
+    }
+    return;
+  }
+
+  // Subcommand: RESEND
+  if (subcommand === 'resend') {
+    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+
+    const targetUser = interaction.options.getUser('member', true);
+    const targetMember = await interaction.guild.members.fetch(targetUser.id).catch(() => null);
+    if (!targetMember) {
+      await interaction.editReply({
+        content: '❌ Selected member is not currently in this server.',
+      });
+      return;
+    }
+
+    if (targetMember.user.bot) {
+      await interaction.editReply({
+        content: '❌ Cannot send verification DMs to bot accounts.',
+      });
+      return;
+    }
+
+    const activeCampaign = await repo.getActiveCampaign(interaction.guildId);
+    if (!activeCampaign) {
+      await interaction.editReply({
+        content: '❌ There is no active membership campaign running in this server.',
+      });
+      return;
+    }
+
+    // Check if member already has a final decision
+    const existingMember = await repo.getMember(activeCampaign.id, targetMember.id);
+    if (
+      existingMember &&
+      (existingMember.status === 'confirmed' || existingMember.status === 'declined')
+    ) {
+      await interaction.editReply({
+        content: `❌ <@${targetMember.id}> has already made a decision for this campaign (**${existingMember.status.toUpperCase()}**). Existing decisions cannot be altered.`,
+      });
+      return;
+    }
+
+    const isFounder = service.isMemberFounder(targetMember, interaction.guild);
+
+    if (isFounder) {
+      // Founders require explicit confirmation
+      const timestamp = Date.now();
+      const deadlineUnix = activeCampaign.deadlineAt
+        ? Math.floor(activeCampaign.deadlineAt.getTime() / 1000)
+        : 0;
+
+      const confirmRow = new ActionRowBuilder<ButtonBuilder>().addComponents(
+        new ButtonBuilder()
+          .setCustomId(
+            buildFounderOverrideCustomId(
+              'confirm',
+              interaction.user.id,
+              targetMember.id,
+              timestamp,
+            ),
+          )
+          .setLabel('CONFIRM & SEND DM')
+          .setStyle(ButtonStyle.Danger)
+          .setEmoji('👑'),
+        new ButtonBuilder()
+          .setCustomId(
+            buildFounderOverrideCustomId(
+              'cancel',
+              interaction.user.id,
+              targetMember.id,
+              timestamp,
+            ),
+          )
+          .setLabel('CANCEL')
+          .setStyle(ButtonStyle.Secondary),
+      );
+
+      const confirmEmbed = new EmbedBuilder()
+        .setColor(0xe67e22)
+        .setTitle('⚠️ CONFIRM FOUNDER VERIFICATION OVERRIDE')
+        .setDescription(
+          `You are about to send a targeted membership verification DM to **Founder** <@${targetMember.id}> (${targetMember.user.tag}).\n\n` +
+            `### 🛡️ Founder Protection Rules:\n` +
+            `• **Manual Override:** Recorded as a manually initiated Founder verification.\n` +
+            `• **Immunity Preserved:** The Founder remains protected and will **NEVER** be automatically kicked by the campaign deadline.\n` +
+            `• **Voluntary Opt-Out:** If the Founder selects **I DON'T WANT TO STAY**, their decision is recorded, but they will **not** be automatically kicked.\n` +
+            `• **Original Deadline:** The original campaign deadline remains unchanged (<t:${deadlineUnix}:F>).\n\n` +
+            `**Are you sure you want to send the verification DM to this Founder?**`,
+        )
+        .setFooter({ text: 'Chief Meow • Founder Verification Override' });
+
+      await interaction.editReply({
+        embeds: [confirmEmbed],
+        components: [confirmRow],
+      });
+      return;
+    }
+
+    // Regular member resend
+    const result = await service.resendVerificationDm(activeCampaign, targetMember);
+    if (result.success) {
+      await interaction.editReply({
+        content: `✅ Successfully resent membership verification DM to <@${targetMember.id}>.`,
+      });
+    } else {
+      await interaction.editReply({
+        content: `⚠️ Failed to deliver DM to <@${targetMember.id}> (${result.error ?? 'DMs closed'}). They have been recorded with failed DM status.`,
       });
     }
     return;

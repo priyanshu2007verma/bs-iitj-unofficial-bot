@@ -342,6 +342,53 @@ export class MembershipCampaignRepository {
     return res.rowCount ?? 0;
   }
 
+  async upsertMember(
+    data: {
+      campaignId: string;
+      guildId: string;
+      userId: string;
+      userTag: string;
+      isExempt: boolean;
+      exemptionReason?: string | null;
+      status: MemberCampaignStatus;
+    },
+    client?: PoolClient,
+  ): Promise<MembershipCampaignMember> {
+    const executor = client || this.pool;
+    const res = await executor.query<MemberRow>(
+      `
+      INSERT INTO public.membership_campaign_members (
+        campaign_id, guild_id, user_id, user_tag, is_exempt, exemption_reason, status, updated_at
+      )
+      VALUES ($1, $2, $3, $4, $5, $6, $7, NOW())
+      ON CONFLICT (campaign_id, user_id) DO UPDATE
+      SET is_exempt = EXCLUDED.is_exempt,
+          exemption_reason = EXCLUDED.exemption_reason,
+          status = CASE 
+            WHEN public.membership_campaign_members.status IN ('confirmed', 'declined') THEN public.membership_campaign_members.status
+            ELSE EXCLUDED.status 
+          END,
+          user_tag = EXCLUDED.user_tag,
+          updated_at = NOW()
+      RETURNING *;
+      `,
+      [
+        data.campaignId,
+        data.guildId,
+        data.userId,
+        data.userTag,
+        data.isExempt,
+        data.exemptionReason ?? null,
+        data.status,
+      ],
+    );
+    const row = res.rows[0];
+    if (!row) {
+      throw new Error(`Failed to upsert campaign member ${data.userId}`);
+    }
+    return mapMemberRow(row);
+  }
+
   async getMember(campaignId: string, userId: string): Promise<MembershipCampaignMember | null> {
     const res = await this.pool.query<MemberRow>(
       `

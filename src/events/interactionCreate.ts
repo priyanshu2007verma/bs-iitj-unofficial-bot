@@ -18,6 +18,7 @@ import { LEADERBOARD_REFRESH_BUTTON_ID, LeaderboardPanelService } from '../econo
 import {
   parseMembershipVerificationCustomId,
   parseCampaignLaunchCustomId,
+  parseFounderOverrideCustomId,
   getActiveMembershipCampaignService,
   MembershipCampaignRepository,
   MembershipCampaignService,
@@ -388,6 +389,23 @@ export function registerInteractionCreateEvent(client: Client): void {
           await campaignService.handleLaunchConfirmationInteraction(
             interaction,
             launchState,
+            client,
+          );
+          return;
+        }
+
+        // 3c. Handle persistent Founder Verification Override buttons
+        const founderState = parseFounderOverrideCustomId(interaction.customId);
+        if (founderState) {
+          let campaignService = getActiveMembershipCampaignService();
+          if (!campaignService) {
+            const pool = getPool();
+            const repo = new MembershipCampaignRepository(pool);
+            campaignService = new MembershipCampaignService(pool, repo);
+          }
+          await campaignService.handleFounderOverrideButtonInteraction(
+            interaction,
+            founderState,
             client,
           );
           return;
