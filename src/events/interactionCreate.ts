@@ -17,6 +17,7 @@ import { StudentDashboardService } from '../dashboard/services/student-dashboard
 import { LEADERBOARD_REFRESH_BUTTON_ID, LeaderboardPanelService } from '../economy/index.js';
 import {
   parseMembershipVerificationCustomId,
+  parseCampaignLaunchCustomId,
   getActiveMembershipCampaignService,
   MembershipCampaignRepository,
   MembershipCampaignService,
@@ -372,6 +373,23 @@ export function registerInteractionCreateEvent(client: Client): void {
             campaignService = new MembershipCampaignService(pool, repo);
           }
           await campaignService.handleButtonInteraction(interaction, mvState, client);
+          return;
+        }
+
+        // 3b. Handle persistent 7-Day Membership Campaign Launch Confirmation buttons
+        const launchState = parseCampaignLaunchCustomId(interaction.customId);
+        if (launchState) {
+          let campaignService = getActiveMembershipCampaignService();
+          if (!campaignService) {
+            const pool = getPool();
+            const repo = new MembershipCampaignRepository(pool);
+            campaignService = new MembershipCampaignService(pool, repo);
+          }
+          await campaignService.handleLaunchConfirmationInteraction(
+            interaction,
+            launchState,
+            client,
+          );
           return;
         }
 

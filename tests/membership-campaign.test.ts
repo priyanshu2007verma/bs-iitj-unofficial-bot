@@ -12,6 +12,10 @@ import {
 import {
   parseMembershipVerificationCustomId,
   buildMembershipVerificationCustomId,
+  parseCampaignLaunchCustomId,
+  buildCampaignLaunchCustomId,
+  CAMPAIGN_LAUNCH_EXPIRY_MS,
+  clearActiveGuildLaunchesForTest,
   MembershipCampaignRepository,
   MembershipCampaignService,
   CAMPAIGN_ANNOUNCEMENT_CHANNEL_NAME,
@@ -78,6 +82,33 @@ describe('7-Day Membership Verification Campaign Test Suite', () => {
 
       expect(parseMembershipVerificationCustomId('invalid_id')).toBeNull();
       expect(parseMembershipVerificationCustomId('mv:unknown:c1:u1')).toBeNull();
+    });
+
+    it('builds and parses campaign launch confirmation custom IDs correctly', () => {
+      const now = 1732350000000;
+      const confirmId = buildCampaignLaunchCustomId('confirm', sampleOwnerId, now);
+      expect(confirmId).toBe(`mc:launch:confirm:${sampleOwnerId}:${now}`);
+
+      const parsedConfirm = parseCampaignLaunchCustomId(confirmId);
+      expect(parsedConfirm).toEqual({
+        action: 'confirm',
+        actorId: sampleOwnerId,
+        timestamp: now,
+      });
+
+      const cancelId = buildCampaignLaunchCustomId('cancel', sampleOwnerId, now);
+      expect(cancelId).toBe(`mc:launch:cancel:${sampleOwnerId}:${now}`);
+
+      const parsedCancel = parseCampaignLaunchCustomId(cancelId);
+      expect(parsedCancel).toEqual({
+        action: 'cancel',
+        actorId: sampleOwnerId,
+        timestamp: now,
+      });
+
+      expect(parseCampaignLaunchCustomId('invalid')).toBeNull();
+      expect(parseCampaignLaunchCustomId('mc:launch:unknown:user:123')).toBeNull();
+      expect(parseCampaignLaunchCustomId('mc:launch:confirm:user:not-a-number')).toBeNull();
     });
   });
 
@@ -818,5 +849,417 @@ describe('7-Day Membership Verification Campaign Test Suite', () => {
 
       await expect(handleMembershipCampaign(interaction)).rejects.toThrow('Unauthorized');
     });
+
+    it('executes launch subcommand: blocks launch if active campaign already exists', async () => {
+      vi.spyOn(permissionsModule, 'checkStaffAuthorization').mockReturnValue(undefined);
+      vi.spyOn(MembershipCampaignRepository.prototype, 'getActiveCampaign').mockResolvedValue({
+        id: sampleCampaignId,
+        status: 'active',
+      } as MembershipCampaign);
+
+      const deferReplyMock = vi.fn().mockResolvedValue(undefined);
+      const editReplyMock = vi.fn().mockResolvedValue(undefined);
+
+      const interaction = {
+        guildId: sampleGuildId,
+        guild: {} as Guild,
+        user: { id: sampleOwnerId },
+        options: {
+          getSubcommand: vi.fn().mockReturnValue('launch'),
+        },
+        deferReply: deferReplyMock,
+        editReply: editReplyMock,
+      } as unknown as ChatInputCommandInteraction;
+
+      await handleMembershipCampaign(interaction);
+
+      expect(editReplyMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          content: expect.stringContaining('already running in this server'),
+        }),
+      );
+    });
+
+    it('executes launch subcommand: displays confirmation embed with persistent buttons and 15-minute expiration without waiting on a collector', async () => {
+      vi.spyOn(permissionsModule, 'checkStaffAuthorization').mockReturnValue(undefined);
+      vi.spyOn(MembershipCampaignRepository.prototype, 'getActiveCampaign').mockResolvedValue(null);
+      vi.spyOn(MembershipCampaignService.prototype, 'previewCampaign').mockResolvedValue({
+        guildId: sampleGuildId,
+        totalMembers: 10,
+        exemptCount: 2,
+        eligibleCount: 8,
+        exemptBreakdown: {
+          serverOwner: 1,
+          botOwner: 0,
+          bots: 1,
+          staffRoles: 0,
+          administrators: 0,
+        },
+        eligibleUserIds: ['u1', 'u2'],
+      });
+
+      const deferReplyMock = vi.fn().mockResolvedValue(undefined);
+      const editReplyMock = vi.fn().mockResolvedValue(undefined);
+
+      const interaction = {
+        guildId: sampleGuildId,
+        guild: {} as Guild,
+        user: { id: sampleOwnerId },
+        options: {
+          getSubcommand: vi.fn().mockReturnValue('launch'),
+        },
+        deferReply: deferReplyMock,
+        editReply: editReplyMock,
+      } as unknown as ChatInputCommandInteraction;
+
+      await handleMembershipCampaign(interaction);
+
+      expect(deferReplyMock).toHaveBeenCalledWith({ flags: expect.anything() });
+      expect(editReplyMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          embeds: expect.arrayContaining([
+            expect.objectContaining({
+              data: expect.objectContaining({
+                title: expect.stringContaining('CONFIRM CAMPAIGN LAUNCH'),
+                description: expect.stringContaining('This confirmation prompt is valid until'),
+              }),
+            }),
+          ]),
+          components: expect.arrayContaining([
+            expect.objectContaining({
+              components: expect.arrayContaining([
+                expect.objectContaining({
+                  data: expect.objectContaining({
+                    custom_id: expect.stringMatching(new RegExp(`^mc:launch:confirm:${sampleOwnerId}:\\d+$`)),
+                  }),
+                }),
+                expect.objectContaining({
+                  data: expect.objectContaining({
+                    custom_id: expect.stringMatching(new RegExp(`^mc:launch:cancel:${sampleOwnerId}:\\d+$`)),
+                  }),
+                }),
+              ]),
+            }),
+          ]),
+        }),
+      );
+    });
+  });
+
+  describe('8. Persistent Launch Button Handling (handleLaunchConfirmationInteraction)', () => {
+    let mockClient: Client;
+    let mockGuild: Guild;
+
+    beforeEach(() => {
+      clearActiveGuildLaunchesForTest();
+      mockGuild = {
+        id: sampleGuildId,
+        name: 'Test University Server',
+      } as unknown as Guild;
+
+      mockClient = {
+        guilds: {
+          fetch: vi.fn().mockResolvedValue(mockGuild),
+        },
+        user: { id: 'bot-id' },
+      } as unknown as Client;
+    });
+
+    it('successfully confirms and launches campaign when authorized actor confirms within 15 minutes', async () => {
+      vi.spyOn(permissionsModule, 'checkStaffAuthorization').mockReturnValue(undefined);
+      vi.spyOn(MembershipCampaignRepository.prototype, 'getActiveCampaign').mockResolvedValue(null);
+
+      const launchedCampaign: MembershipCampaign = {
+        id: sampleCampaignId,
+        guildId: sampleGuildId,
+        status: 'active',
+        announcementChannelId: 'ann-chan-1',
+        announcementMessageId: 'ann-msg-1',
+        generalChannelId: 'gen-chan-1',
+        startedAt: new Date(),
+        deadlineAt: new Date(Date.now() + 7 * 24 * 3600 * 1000),
+        completedAt: null,
+        createdBy: sampleOwnerId,
+        totalEligible: 5,
+        totalExempt: 2,
+        totalConfirmed: 0,
+        totalDeclined: 0,
+        totalRemovedNonResponse: 0,
+        totalFailedDms: 0,
+        totalFailedRemovals: 0,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      };
+
+      vi.spyOn(service, 'launchCampaign').mockResolvedValue(launchedCampaign);
+
+      const updateMock = vi.fn().mockResolvedValue(undefined);
+      const editReplyMock = vi.fn().mockResolvedValue(undefined);
+
+      const interaction = {
+        guildId: sampleGuildId,
+        guild: mockGuild,
+        user: { id: sampleOwnerId },
+        update: updateMock,
+        editReply: editReplyMock,
+      } as unknown as ButtonInteraction;
+
+      const parsed = {
+        action: 'confirm' as const,
+        actorId: sampleOwnerId,
+        timestamp: Date.now() - 30000, // 30 seconds ago
+      };
+
+      await service.handleLaunchConfirmationInteraction(interaction, parsed, mockClient);
+
+      // Promptly acknowledges interaction
+      expect(updateMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          content: expect.stringContaining('Initializing campaign'),
+          components: [],
+        }),
+      );
+
+      // Verifies launchCampaign was called
+      expect(service.launchCampaign).toHaveBeenCalledWith(mockGuild, sampleOwnerId, mockClient);
+
+      // Edits reply with success embed
+      expect(editReplyMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          content: null,
+          embeds: expect.arrayContaining([
+            expect.objectContaining({
+              data: expect.objectContaining({
+                title: expect.stringContaining('7-DAY MEMBERSHIP CAMPAIGN LAUNCHED'),
+              }),
+            }),
+          ]),
+        }),
+      );
+    });
+
+    it('cancels campaign launch cleanly when administrator clicks cancel', async () => {
+      vi.spyOn(permissionsModule, 'checkStaffAuthorization').mockReturnValue(undefined);
+
+      const updateMock = vi.fn().mockResolvedValue(undefined);
+      const launchSpy = vi.spyOn(service, 'launchCampaign');
+
+      const interaction = {
+        guildId: sampleGuildId,
+        guild: mockGuild,
+        user: { id: sampleOwnerId },
+        update: updateMock,
+      } as unknown as ButtonInteraction;
+
+      const parsed = {
+        action: 'cancel' as const,
+        actorId: sampleOwnerId,
+        timestamp: Date.now() - 10000,
+      };
+
+      await service.handleLaunchConfirmationInteraction(interaction, parsed, mockClient);
+
+      expect(updateMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          content: expect.stringContaining('Campaign launch has been cancelled. No changes were made.'),
+          components: [],
+        }),
+      );
+      expect(launchSpy).not.toHaveBeenCalled();
+    });
+
+    it('rejects confirmation if confirmation prompt expired (> 15 minutes)', async () => {
+      vi.spyOn(permissionsModule, 'checkStaffAuthorization').mockReturnValue(undefined);
+
+      const updateMock = vi.fn().mockResolvedValue(undefined);
+      const launchSpy = vi.spyOn(service, 'launchCampaign');
+
+      const interaction = {
+        guildId: sampleGuildId,
+        guild: mockGuild,
+        user: { id: sampleOwnerId },
+        update: updateMock,
+      } as unknown as ButtonInteraction;
+
+      const parsed = {
+        action: 'confirm' as const,
+        actorId: sampleOwnerId,
+        timestamp: Date.now() - (CAMPAIGN_LAUNCH_EXPIRY_MS + 5000), // expired 5 seconds ago
+      };
+
+      await service.handleLaunchConfirmationInteraction(interaction, parsed, mockClient);
+
+      expect(updateMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          content: expect.stringContaining('Campaign launch confirmation has expired (valid for 15 minutes). No campaign was launched. You can rerun `/membership-campaign launch` when ready.'),
+          components: [],
+        }),
+      );
+      expect(launchSpy).not.toHaveBeenCalled();
+    });
+
+    it('rejects button click if clicking user is not the initiating administrator', async () => {
+      const replyMock = vi.fn().mockResolvedValue(undefined);
+
+      const interaction = {
+        guildId: sampleGuildId,
+        guild: mockGuild,
+        user: { id: 'different-user-id' },
+        reply: replyMock,
+      } as unknown as ButtonInteraction;
+
+      const parsed = {
+        action: 'confirm' as const,
+        actorId: sampleOwnerId,
+        timestamp: Date.now() - 5000,
+      };
+
+      await service.handleLaunchConfirmationInteraction(interaction, parsed, mockClient);
+
+      expect(replyMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          content: expect.stringContaining('Only the administrator who initiated this launch command can confirm or cancel it'),
+        }),
+      );
+    });
+
+    it('rejects button click if user no longer has staff authorization', async () => {
+      vi.spyOn(permissionsModule, 'checkStaffAuthorization').mockImplementation(() => {
+        throw new Error('Unauthorized');
+      });
+
+      const replyMock = vi.fn().mockResolvedValue(undefined);
+
+      const interaction = {
+        guildId: sampleGuildId,
+        guild: mockGuild,
+        user: { id: sampleOwnerId },
+        reply: replyMock,
+      } as unknown as ButtonInteraction;
+
+      const parsed = {
+        action: 'confirm' as const,
+        actorId: sampleOwnerId,
+        timestamp: Date.now() - 5000,
+      };
+
+      await service.handleLaunchConfirmationInteraction(interaction, parsed, mockClient);
+
+      expect(replyMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          content: expect.stringContaining('You do not have permission to execute this staff command'),
+        }),
+      );
+    });
+
+    it('prevents concurrent double clicks for the same guild', async () => {
+      vi.spyOn(permissionsModule, 'checkStaffAuthorization').mockReturnValue(undefined);
+      vi.spyOn(MembershipCampaignRepository.prototype, 'getActiveCampaign').mockResolvedValue(null);
+
+      // Simulate a long-running launchCampaign
+      let finishLaunch: (c: MembershipCampaign) => void = () => {};
+      const launchPromise = new Promise<MembershipCampaign>((resolve) => {
+        finishLaunch = resolve;
+      });
+      vi.spyOn(service, 'launchCampaign').mockReturnValue(launchPromise);
+
+      const updateMock1 = vi.fn().mockResolvedValue(undefined);
+      const editReplyMock1 = vi.fn().mockResolvedValue(undefined);
+
+      const interaction1 = {
+        guildId: sampleGuildId,
+        guild: mockGuild,
+        user: { id: sampleOwnerId },
+        update: updateMock1,
+        editReply: editReplyMock1,
+      } as unknown as ButtonInteraction;
+
+      const parsed = {
+        action: 'confirm' as const,
+        actorId: sampleOwnerId,
+        timestamp: Date.now() - 1000,
+      };
+
+      // Start first click
+      const firstCallPromise = service.handleLaunchConfirmationInteraction(interaction1, parsed, mockClient);
+
+      // Second click while first is still in progress
+      const replyMock2 = vi.fn().mockResolvedValue(undefined);
+      const interaction2 = {
+        guildId: sampleGuildId,
+        guild: mockGuild,
+        user: { id: sampleOwnerId },
+        reply: replyMock2,
+      } as unknown as ButtonInteraction;
+
+      await service.handleLaunchConfirmationInteraction(interaction2, parsed, mockClient);
+
+      expect(replyMock2).toHaveBeenCalledWith(
+        expect.objectContaining({
+          content: expect.stringContaining('already currently in progress for this server'),
+        }),
+      );
+
+      // Finish first click
+      finishLaunch({
+        id: sampleCampaignId,
+        guildId: sampleGuildId,
+        status: 'active',
+        announcementChannelId: 'c1',
+        announcementMessageId: 'm1',
+        generalChannelId: 'g1',
+        startedAt: new Date(),
+        deadlineAt: new Date(),
+        completedAt: null,
+        createdBy: sampleOwnerId,
+        totalEligible: 1,
+        totalExempt: 0,
+        totalConfirmed: 0,
+        totalDeclined: 0,
+        totalRemovedNonResponse: 0,
+        totalFailedDms: 0,
+        totalFailedRemovals: 0,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      });
+
+      await firstCallPromise;
+      expect(editReplyMock1).toHaveBeenCalled();
+    });
+
+    it('rejects confirmation if active campaign already exists in DB', async () => {
+      vi.spyOn(permissionsModule, 'checkStaffAuthorization').mockReturnValue(undefined);
+      vi.spyOn(MembershipCampaignRepository.prototype, 'getActiveCampaign').mockResolvedValue({
+        id: sampleCampaignId,
+        status: 'active',
+      } as MembershipCampaign);
+
+      const updateMock = vi.fn().mockResolvedValue(undefined);
+      const launchSpy = vi.spyOn(service, 'launchCampaign');
+
+      const interaction = {
+        guildId: sampleGuildId,
+        guild: mockGuild,
+        user: { id: sampleOwnerId },
+        update: updateMock,
+      } as unknown as ButtonInteraction;
+
+      const parsed = {
+        action: 'confirm' as const,
+        actorId: sampleOwnerId,
+        timestamp: Date.now() - 5000,
+      };
+
+      await service.handleLaunchConfirmationInteraction(interaction, parsed, mockClient);
+
+      expect(updateMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          content: expect.stringContaining('already running in this server'),
+          components: [],
+        }),
+      );
+      expect(launchSpy).not.toHaveBeenCalled();
+    });
   });
 });
+

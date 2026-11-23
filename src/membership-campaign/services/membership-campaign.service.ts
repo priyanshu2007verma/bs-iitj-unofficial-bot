@@ -1,12 +1,14 @@
 import {
   ActionRowBuilder,
   ButtonBuilder,
+  ButtonInteraction,
   ButtonStyle,
   ChannelType,
   Client,
   EmbedBuilder,
   Guild,
   GuildMember,
+  MessageFlags,
   PermissionFlagsBits,
   TextChannel,
   User,
@@ -17,13 +19,24 @@ import type {
   CampaignDetailedReport,
   CampaignPreviewStats,
   MembershipCampaign,
+  ParsedCampaignLaunchCustomId,
   ParsedMembershipVerificationCustomId,
 } from '../types.js';
-import { buildMembershipVerificationCustomId } from '../types.js';
+import {
+  buildMembershipVerificationCustomId,
+  CAMPAIGN_LAUNCH_EXPIRY_MS,
+} from '../types.js';
 import { logger } from '../../shared/logger.js';
+import { checkStaffAuthorization } from '../../shared/permissions.js';
 import type { Config } from '../../config/index.js';
 
 export const CAMPAIGN_ANNOUNCEMENT_CHANNEL_NAME = '🔔・membership-update';
+
+const activeGuildLaunches = new Set<string>();
+
+export function clearActiveGuildLaunchesForTest(): void {
+  activeGuildLaunches.clear();
+}
 
 let activeMembershipCampaignServiceInstance: MembershipCampaignService | null = null;
 
@@ -734,6 +747,151 @@ export class MembershipCampaignService {
       return;
     }
   }
+
+  /**
+   * Handles persistent button interactions for campaign launch confirmation (/membership-campaign launch).
+   */
+  async handleLaunchConfirmationInteraction(
+    interaction: ButtonInteraction,
+    parsed: ParsedCampaignLaunchCustomId,
+    client: Client,
+  ): Promise<void> {
+    const { action, actorId, timestamp } = parsed;
+
+    // 1. Check if used in guild
+    if (!interaction.guild || !interaction.guildId) {
+      await interaction.reply({
+        content: '❌ Campaign launch can only be confirmed inside a server.',
+        flags: MessageFlags.Ephemeral,
+      });
+      return;
+    }
+
+    // 2. Only the initiating administrator can confirm or cancel
+    if (interaction.user.id !== actorId) {
+      await interaction.reply({
+        content: '❌ Only the administrator who initiated this launch command can confirm or cancel it.',
+        flags: MessageFlags.Ephemeral,
+      });
+      return;
+    }
+
+    // 3. Re-verify staff authorization
+    try {
+      checkStaffAuthorization(interaction);
+    } catch {
+      await interaction.reply({
+        content:
+          '❌ You do not have permission to execute this staff command. Administrator or Manage Server permission required.',
+        flags: MessageFlags.Ephemeral,
+      });
+      return;
+    }
+
+    // 4. Check if confirmation prompt has expired (15 minutes)
+    const now = Date.now();
+    if (now - timestamp > CAMPAIGN_LAUNCH_EXPIRY_MS) {
+      await interaction.update({
+        content:
+          '⏱️ Campaign launch confirmation has expired (valid for 15 minutes). No campaign was launched. You can rerun `/membership-campaign launch` when ready.',
+        embeds: [],
+        components: [],
+      });
+      return;
+    }
+
+    // 5. Handle Cancel
+    if (action === 'cancel') {
+      await interaction.update({
+        content: '❌ Campaign launch has been cancelled. No changes were made.',
+        embeds: [],
+        components: [],
+      });
+      return;
+    }
+
+    // 6. Handle Confirm
+    if (activeGuildLaunches.has(interaction.guildId)) {
+      await interaction.reply({
+        content:
+          '⏳ A campaign launch is already currently in progress for this server. Please wait...',
+        flags: MessageFlags.Ephemeral,
+      });
+      return;
+    }
+
+    // Acquire guild launch lock synchronously before any async operations
+    activeGuildLaunches.add(interaction.guildId);
+
+    try {
+      // Check if active campaign already exists
+      const existingActive = await this.repo.getActiveCampaign(interaction.guildId);
+      if (existingActive) {
+        await interaction.update({
+          content: `❌ An active campaign (ID: \`${existingActive.id}\`, Status: \`${existingActive.status}\`) is already running in this server.`,
+          embeds: [],
+          components: [],
+        });
+        return;
+      }
+
+      // Promptly acknowledge interaction to satisfy Discord's 3-second lifecycle
+      await interaction.update({
+        content: '⏳ Initializing campaign, configuring channel, and starting DM dispatch...',
+        embeds: [],
+        components: [],
+      });
+
+      const campaign = await this.launchCampaign(
+        interaction.guild,
+        interaction.user.id,
+        client,
+      );
+
+      const deadlineUnix = campaign.deadlineAt
+        ? Math.floor(campaign.deadlineAt.getTime() / 1000)
+        : 0;
+
+      const launchedEmbed = new EmbedBuilder()
+        .setColor(0x2ecc71)
+        .setTitle('✅ 7-DAY MEMBERSHIP CAMPAIGN LAUNCHED')
+        .setDescription(
+          `The membership verification campaign is now **active**.\n\n` +
+            `• **Campaign ID:** \`${campaign.id}\`\n` +
+            `• **Announcement Channel:** <#${campaign.announcementChannelId}>\n` +
+            `• **Eligible Members Targeted:** ${campaign.totalEligible}\n` +
+            `• **Protected / Exempt Members:** ${campaign.totalExempt}\n` +
+            `• **Deadline:** <t:${deadlineUnix}:F> (<t:${deadlineUnix}:R>)\n\n` +
+            `*Individual DMs are being delivered in the background. Use \`/membership-campaign status\` to monitor progress.*`,
+        )
+        .setFooter({ text: 'Chief Meow • Campaign Active' })
+        .setTimestamp();
+
+      await interaction.editReply({
+        content: null,
+        embeds: [launchedEmbed],
+        components: [],
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      logger.error('[MEMBERSHIP_CAMPAIGN] Failed to launch campaign from interaction', err);
+      if (interaction.replied || interaction.deferred) {
+        await interaction.editReply({
+          content: `❌ Failed to launch campaign: ${msg}`,
+          embeds: [],
+          components: [],
+        });
+      } else {
+        await interaction.reply({
+          content: `❌ Failed to launch campaign: ${msg}`,
+          flags: MessageFlags.Ephemeral,
+        });
+      }
+    } finally {
+      activeGuildLaunches.delete(interaction.guildId);
+    }
+  }
+
 
   /**
    * Publishes member confirmation announcement to BOTH #general and 🔔・membership-update.

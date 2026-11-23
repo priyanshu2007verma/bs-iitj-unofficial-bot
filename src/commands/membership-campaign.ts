@@ -3,7 +3,6 @@ import {
   ButtonBuilder,
   ButtonStyle,
   ChatInputCommandInteraction,
-  ComponentType,
   EmbedBuilder,
   MessageFlags,
   PermissionFlagsBits,
@@ -15,7 +14,9 @@ import { MembershipCampaignRepository } from '../membership-campaign/repositorie
 import {
   MembershipCampaignService,
   CAMPAIGN_ANNOUNCEMENT_CHANNEL_NAME,
-} from '../membership-campaign/services/membership-campaign.service.js';
+  buildCampaignLaunchCustomId,
+  CAMPAIGN_LAUNCH_EXPIRY_MS,
+} from '../membership-campaign/index.js';
 import { checkStaffAuthorization } from '../shared/permissions.js';
 import { loadConfig } from '../config/index.js';
 
@@ -154,15 +155,17 @@ export const handleMembershipCampaign: CommandHandler = async (
     }
 
     const preview = await service.previewCampaign(interaction.guild);
+    const timestamp = Date.now();
+    const expiryUnix = Math.floor((timestamp + CAMPAIGN_LAUNCH_EXPIRY_MS) / 1000);
 
     const confirmRow = new ActionRowBuilder<ButtonBuilder>().addComponents(
       new ButtonBuilder()
-        .setCustomId('btn_mc_launch_confirm')
+        .setCustomId(buildCampaignLaunchCustomId('confirm', interaction.user.id, timestamp))
         .setLabel('CONFIRM LAUNCH')
         .setStyle(ButtonStyle.Danger)
         .setEmoji('🚀'),
       new ButtonBuilder()
-        .setCustomId('btn_mc_launch_cancel')
+        .setCustomId(buildCampaignLaunchCustomId('cancel', interaction.user.id, timestamp))
         .setLabel('CANCEL')
         .setStyle(ButtonStyle.Secondary),
     );
@@ -178,74 +181,15 @@ export const handleMembershipCampaign: CommandHandler = async (
           `• Schedule 7 daily reminders in \`#${CAMPAIGN_ANNOUNCEMENT_CHANNEL_NAME}\`\n` +
           `• Dispatch individual DMs to **${preview.eligibleCount} eligible members**\n` +
           `• 7-day confirmation deadline will begin immediately\n\n` +
+          `⏱️ **This confirmation prompt is valid until <t:${expiryUnix}:T> (<t:${expiryUnix}:R>).**\n\n` +
           `**Are you sure you want to proceed?**`,
       )
       .setFooter({ text: 'This action will begin member outreach.' });
 
-    const responseMsg = await interaction.editReply({
+    await interaction.editReply({
       embeds: [confirmEmbed],
       components: [confirmRow],
     });
-
-    try {
-      const confirmation = await responseMsg.awaitMessageComponent({
-        filter: (i) => i.user.id === interaction.user.id,
-        componentType: ComponentType.Button,
-        time: 60000,
-      });
-
-      if (confirmation.customId === 'btn_mc_launch_cancel') {
-        await confirmation.update({
-          content: '❌ Campaign launch has been cancelled. No changes were made.',
-          embeds: [],
-          components: [],
-        });
-        return;
-      }
-
-      await confirmation.update({
-        content: '⏳ Initializing campaign, configuring channel, and starting DM dispatch...',
-        embeds: [],
-        components: [],
-      });
-
-      const campaign = await service.launchCampaign(
-        interaction.guild,
-        interaction.user.id,
-        interaction.client,
-      );
-
-      const deadlineUnix = campaign.deadlineAt
-        ? Math.floor(campaign.deadlineAt.getTime() / 1000)
-        : 0;
-
-      const launchedEmbed = new EmbedBuilder()
-        .setColor(0x2ecc71)
-        .setTitle('✅ 7-DAY MEMBERSHIP CAMPAIGN LAUNCHED')
-        .setDescription(
-          `The membership verification campaign is now **active**.\n\n` +
-            `• **Campaign ID:** \`${campaign.id}\`\n` +
-            `• **Announcement Channel:** <#${campaign.announcementChannelId}>\n` +
-            `• **Eligible Members Targeted:** ${campaign.totalEligible}\n` +
-            `• **Protected / Exempt Members:** ${campaign.totalExempt}\n` +
-            `• **Deadline:** <t:${deadlineUnix}:F> (<t:${deadlineUnix}:R>)\n\n` +
-            `*Individual DMs are being delivered in the background. Use \`/membership-campaign status\` to monitor progress.*`,
-        )
-        .setFooter({ text: 'Chief Meow • Campaign Active' })
-        .setTimestamp();
-
-      await interaction.editReply({
-        content: null,
-        embeds: [launchedEmbed],
-        components: [],
-      });
-    } catch {
-      await interaction.editReply({
-        content: '⏱️ Campaign launch confirmation timed out. No changes were made.',
-        embeds: [],
-        components: [],
-      });
-    }
     return;
   }
 

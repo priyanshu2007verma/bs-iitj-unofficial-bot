@@ -134,3 +134,38 @@ export function buildMembershipVerificationCustomId(
 ): string {
   return `mv:${action}:${campaignId}:${targetUserId}`;
 }
+
+export interface ParsedCampaignLaunchCustomId {
+  action: 'confirm' | 'cancel';
+  actorId: string;
+  timestamp: number;
+}
+
+export const CAMPAIGN_LAUNCH_EXPIRY_MS = 15 * 60 * 1000; // 15 minutes
+
+export function parseCampaignLaunchCustomId(
+  customId: string,
+): ParsedCampaignLaunchCustomId | null {
+  if (!customId.startsWith('mc:launch:')) return null;
+  const parts = customId.split(':');
+  if (parts.length !== 5) return null;
+  const [, , action, actorId, tsStr] = parts;
+  if (action !== 'confirm' && action !== 'cancel') return null;
+  if (!actorId || !tsStr) return null;
+  const timestamp = parseInt(tsStr, 10);
+  if (Number.isNaN(timestamp)) return null;
+  return {
+    action,
+    actorId,
+    timestamp,
+  };
+}
+
+export function buildCampaignLaunchCustomId(
+  action: 'confirm' | 'cancel',
+  actorId: string,
+  timestamp: number,
+): string {
+  return `mc:launch:${action}:${actorId}:${timestamp}`;
+}
+
