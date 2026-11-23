@@ -49,6 +49,10 @@ describe('Slash Commands', () => {
       expect(commandMap.has('pay')).toBe(true);
       expect(commandMap.has('leaderboard')).toBe(true);
       expect(commandMap.has('shop')).toBe(true);
+      expect(commandMap.has('buy')).toBe(true);
+      expect(commandMap.has('inventory')).toBe(true);
+      expect(commandMap.has('use')).toBe(true);
+      expect(commandMap.has('bucks-history')).toBe(true);
       expect(commandMap.has('bucks-admin')).toBe(true);
       expect(commandMap.has('bucks-leaderboard')).toBe(true);
       expect(commandMap.has('punish')).toBe(true);
@@ -56,7 +60,10 @@ describe('Slash Commands', () => {
       expect(commandMap.has('punish-stop')).toBe(true);
       expect(commandMap.has('punish-resume')).toBe(true);
       expect(commandMap.has('punish-list')).toBe(true);
-      expect(commandDefinitions).toHaveLength(37);
+      expect(commandMap.has('classes-clear')).toBe(true);
+      expect(commandMap.has('membership-campaign')).toBe(true);
+      expect(commandMap.has('say')).toBe(true);
+      expect(commandDefinitions).toHaveLength(44);
       expect(commandDefinitions.map((c) => c.name)).toEqual([
         'ping',
         'help',
@@ -88,6 +95,10 @@ describe('Slash Commands', () => {
         'pay',
         'leaderboard',
         'shop',
+        'buy',
+        'inventory',
+        'use',
+        'bucks-history',
         'bucks-admin',
         'bucks-leaderboard',
         'punish',
@@ -95,6 +106,9 @@ describe('Slash Commands', () => {
         'punish-stop',
         'punish-resume',
         'punish-list',
+        'classes-clear',
+        'membership-campaign',
+        'say',
       ]);
     });
   });
