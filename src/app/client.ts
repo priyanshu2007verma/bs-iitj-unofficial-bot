@@ -26,6 +26,12 @@ import {
   getActiveLeaderboardPanelService,
 } from '../economy/services/leaderboard-panel.service.js';
 import { getActivePunishmentService } from '../punishment/index.js';
+import {
+  MembershipCampaignRepository,
+  MembershipCampaignService,
+  getActiveMembershipCampaignService,
+  setActiveMembershipCampaignService,
+} from '../membership-campaign/index.js';
 
 let activeWorker: SchedulerWorker | null = null;
 let activeHealthServer: HealthServer | null = null;
@@ -95,6 +101,17 @@ export function setupGracefulShutdown(client: Client): void {
         punishmentService.stopExpirationSweeper();
       } catch {
         // Ignored during shutdown if not initialized
+      }
+
+      // 2d. Stop Membership Campaign auto-checker
+      try {
+        const activeCampaignService = getActiveMembershipCampaignService();
+        if (activeCampaignService) {
+          activeCampaignService.stopAutoChecker();
+          setActiveMembershipCampaignService(null);
+        }
+      } catch {
+        // Ignored during shutdown
       }
 
       // 3. Destroy Discord client
@@ -211,6 +228,18 @@ export async function startBot(config: Config): Promise<Client> {
       } catch (punishErr) {
         logger.warn('Failed to recover active voice punishments on startup', {
           error: punishErr instanceof Error ? punishErr.message : String(punishErr),
+        });
+      }
+
+      // Start 7-Day Membership Verification Campaign background checker
+      try {
+        const campaignRepo = new MembershipCampaignRepository(pool);
+        const campaignService = new MembershipCampaignService(pool, campaignRepo, config);
+        campaignService.startAutoChecker(client);
+        setActiveMembershipCampaignService(campaignService);
+      } catch (campaignErr) {
+        logger.warn('Failed to start Membership Campaign background checker on startup', {
+          error: campaignErr instanceof Error ? campaignErr.message : String(campaignErr),
         });
       }
     } catch (err) {

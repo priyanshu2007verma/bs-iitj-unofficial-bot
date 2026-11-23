@@ -15,6 +15,13 @@ import { parseDashboardCustomId } from '../academic/types.js';
 import { parseStudentDashboardCustomId } from '../dashboard/types.js';
 import { StudentDashboardService } from '../dashboard/services/student-dashboard.service.js';
 import { LEADERBOARD_REFRESH_BUTTON_ID, LeaderboardPanelService } from '../economy/index.js';
+import {
+  parseMembershipVerificationCustomId,
+  getActiveMembershipCampaignService,
+  MembershipCampaignRepository,
+  MembershipCampaignService,
+} from '../membership-campaign/index.js';
+import { getPool } from '../database/pool.js';
 import { logger } from '../shared/logger.js';
 
 /**
@@ -355,6 +362,19 @@ export function registerInteractionCreateEvent(client: Client): void {
     // 3. Handle Button interactions
     if (interaction.isButton()) {
       try {
+        // 3a. Handle persistent 7-Day Membership Verification Campaign DM & Guild buttons
+        const mvState = parseMembershipVerificationCustomId(interaction.customId);
+        if (mvState) {
+          let campaignService = getActiveMembershipCampaignService();
+          if (!campaignService) {
+            const pool = getPool();
+            const repo = new MembershipCampaignRepository(pool);
+            campaignService = new MembershipCampaignService(pool, repo);
+          }
+          await campaignService.handleButtonInteraction(interaction, mvState, client);
+          return;
+        }
+
         if (!interaction.guildId) {
           await interaction.reply({
             content: 'Resource Hub buttons are only available inside a server.',

@@ -38,7 +38,7 @@ export const handleHelp: CommandHandler = async (
       {
         name: '🛡️ Staff Commands',
         value:
-          '• `/class-add` — Schedule a new class or recurring lecture series (Staff only).\n• `/test-add` — Schedule a quiz, exam, or deadline (Staff only).\n• `/schedule-remove` — Cancel an event series or occurrence (Staff only).\n• `/classes-clear` — Bulk clear upcoming class entries within a date range (Staff only).\n• `/schedule-status` — Inspect background reminder queue metrics (Staff only).\n• `/resource-add` — Add a new study resource (Staff only).\n• `/resource-remove` — Deactivate a resource by ID (Staff only).',
+          '• `/class-add` — Schedule a new class or recurring lecture series (Staff only).\n• `/test-add` — Schedule a quiz, exam, or deadline (Staff only).\n• `/schedule-remove` — Cancel an event series or occurrence (Staff only).\n• `/classes-clear` — Bulk clear upcoming class entries within a date range (Staff only).\n• `/membership-campaign` — Manage 7-day membership verification campaign (Staff only).\n• `/schedule-status` — Inspect background reminder queue metrics (Staff only).\n• `/resource-add` — Add a new study resource (Staff only).\n• `/resource-remove` — Deactivate a resource by ID (Staff only).',
       },
     )
     .setFooter({
