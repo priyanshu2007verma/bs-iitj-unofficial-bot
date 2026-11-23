@@ -25,6 +25,11 @@ export const membershipCampaignDefinition: CommandDefinition = new SlashCommandB
   .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild)
   .addSubcommand((sub) =>
     sub
+      .setName('setup')
+      .setDescription('Create or reuse the temporary announcement channel without launching'),
+  )
+  .addSubcommand((sub) =>
+    sub
       .setName('preview')
       .setDescription('Preview campaign metrics and eligible members without sending DMs'),
   )
@@ -77,6 +82,28 @@ export const handleMembershipCampaign: CommandHandler = async (
   const repo = new MembershipCampaignRepository(pool);
   const config = loadConfig();
   const service = new MembershipCampaignService(pool, repo, config);
+
+  // Subcommand: SETUP
+  if (subcommand === 'setup') {
+    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+
+    if (!interaction.client.user) {
+      await interaction.editReply({ content: '❌ Discord client user is not ready.' });
+      return;
+    }
+
+    const { channel, created } = await service.ensureAnnouncementChannel(
+      interaction.guild,
+      interaction.client.user,
+    );
+
+    const message = created
+      ? `✅ Successfully created temporary announcement channel <#${channel.id}> (\`${channel.name}\`) with read-only permissions for regular members.`
+      : `✅ Reused existing channel <#${channel.id}> (\`${channel.name}\`) and verified its permissions.`;
+
+    await interaction.editReply({ content: message });
+    return;
+  }
 
   // Subcommand: PREVIEW
   if (subcommand === 'preview') {

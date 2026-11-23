@@ -174,13 +174,15 @@ describe('7-Day Membership Verification Campaign Test Suite', () => {
         },
         roles: {
           everyone: { id: 'everyone-role-id' },
+          cache: new Map(),
         },
       } as unknown as Guild;
 
       const mockClientUser = { id: 'bot-client-id' } as User;
 
-      const channel = await service.ensureAnnouncementChannel(mockGuild, mockClientUser);
-      expect(channel).toBe(mockChannel);
+      const result = await service.ensureAnnouncementChannel(mockGuild, mockClientUser);
+      expect(result.channel).toBe(mockChannel);
+      expect(result.created).toBe(true);
       expect(createChannelMock).toHaveBeenCalledWith(
         expect.objectContaining({
           name: CAMPAIGN_ANNOUNCEMENT_CHANNEL_NAME,
@@ -195,6 +197,41 @@ describe('7-Day Membership Verification Campaign Test Suite', () => {
           ]),
         }),
       );
+    });
+
+    it('reuses existing #membership-update channel without creating duplicates', async () => {
+      const existingChannel = {
+        id: 'existing-chan-id',
+        name: CAMPAIGN_ANNOUNCEMENT_CHANNEL_NAME,
+        type: 0,
+        permissionOverwrites: {
+          edit: vi.fn().mockResolvedValue(undefined),
+        },
+      };
+
+      const createChannelMock = vi.fn();
+      const mockGuild = {
+        id: sampleGuildId,
+        name: 'Test Guild',
+        channels: {
+          cache: {
+            find: vi.fn().mockReturnValue(existingChannel),
+          },
+          create: createChannelMock,
+        },
+        roles: {
+          everyone: { id: 'everyone-role-id' },
+          cache: new Map(),
+        },
+      } as unknown as Guild;
+
+      const mockClientUser = { id: 'bot-client-id' } as User;
+
+      const result = await service.ensureAnnouncementChannel(mockGuild, mockClientUser);
+      expect(result.channel).toBe(existingChannel);
+      expect(result.created).toBe(false);
+      expect(createChannelMock).not.toHaveBeenCalled();
+      expect(existingChannel.permissionOverwrites.edit).toHaveBeenCalled();
     });
   });
 
@@ -224,12 +261,13 @@ describe('7-Day Membership Verification Campaign Test Suite', () => {
       );
     });
 
-    it('confirms membership when member clicks Stay, updates DM and announces in general once', async () => {
+    it('confirms membership when member clicks Stay, updates DM and announces in BOTH #general and #membership-update', async () => {
       vi.spyOn(repo, 'getCampaignById').mockResolvedValue({
         id: sampleCampaignId,
         guildId: sampleGuildId,
         status: 'active',
         generalChannelId: 'general-channel-id',
+        announcementChannelId: 'ann-chan-id',
       } as unknown as MembershipCampaign);
 
       vi.spyOn(repo, 'getMember').mockResolvedValue({
@@ -251,16 +289,29 @@ describe('7-Day Membership Verification Campaign Test Suite', () => {
       } as unknown as ButtonInteraction;
 
       const generalSendMock = vi.fn().mockResolvedValue({ id: 'gen-msg-1' });
+      const updateChanSendMock = vi.fn().mockResolvedValue({ id: 'update-msg-1' });
+
       const mockGeneralChannel = {
         id: 'general-channel-id',
         send: generalSendMock,
+      };
+      const mockUpdateChannel = {
+        id: 'ann-chan-id',
+        send: updateChanSendMock,
+        messages: {
+          fetch: vi.fn().mockResolvedValue([]),
+        },
       };
 
       const mockClient = {
         guilds: {
           fetch: vi.fn().mockResolvedValue({
             channels: {
-              fetch: vi.fn().mockResolvedValue(mockGeneralChannel),
+              fetch: vi.fn((id) => {
+                if (id === 'general-channel-id') return Promise.resolve(mockGeneralChannel);
+                if (id === 'ann-chan-id') return Promise.resolve(mockUpdateChannel);
+                return Promise.resolve(null);
+              }),
             },
           }),
         },
@@ -285,9 +336,153 @@ describe('7-Day Membership Verification Campaign Test Suite', () => {
       expect(tryLockSpy).toHaveBeenCalledWith(sampleCampaignId, sampleMemberId);
       expect(generalSendMock).toHaveBeenCalledWith(
         expect.objectContaining({
-          content: expect.stringContaining('MEMBER CONFIRMED!'),
+          content: expect.stringContaining(`Welcome, <@${sampleMemberId}>! You've secured your place in our private community. 👑`),
         }),
       );
+      expect(updateChanSendMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          content: expect.stringContaining(`Welcome, <@${sampleMemberId}>! You've secured your place in our private community. 👑`),
+        }),
+      );
+    });
+
+    it('prevents duplicate announcements in both channels upon repeated confirmation clicks', async () => {
+      vi.spyOn(repo, 'getCampaignById').mockResolvedValue({
+        id: sampleCampaignId,
+        guildId: sampleGuildId,
+        status: 'active',
+        generalChannelId: 'general-channel-id',
+        announcementChannelId: 'ann-chan-id',
+      } as unknown as MembershipCampaign);
+
+      vi.spyOn(repo, 'getMember').mockResolvedValue({
+        id: 'member-row-1',
+        campaignId: sampleCampaignId,
+        userId: sampleMemberId,
+        status: 'confirmed',
+      } as unknown as MembershipCampaignMember);
+
+      // tryLock returns false because it was already locked/announced
+      vi.spyOn(repo, 'tryLockMemberGeneralAnnouncement').mockResolvedValue(false);
+      service.announcedInUpdateCache.add(`${sampleCampaignId}:${sampleMemberId}`);
+
+      const generalSendMock = vi.fn();
+      const updateChanSendMock = vi.fn();
+
+      const mockGeneralChannel = {
+        id: 'general-channel-id',
+        send: generalSendMock,
+      };
+      const mockUpdateChannel = {
+        id: 'ann-chan-id',
+        send: updateChanSendMock,
+        messages: {
+          fetch: vi.fn().mockResolvedValue([]),
+        },
+      };
+
+      const mockClient = {
+        guilds: {
+          fetch: vi.fn().mockResolvedValue({
+            channels: {
+              fetch: vi.fn((id) => {
+                if (id === 'general-channel-id') return Promise.resolve(mockGeneralChannel);
+                if (id === 'ann-chan-id') return Promise.resolve(mockUpdateChannel);
+                return Promise.resolve(null);
+              }),
+            },
+          }),
+        },
+      } as unknown as Client;
+
+      const replyMock = vi.fn().mockResolvedValue(undefined);
+      const interaction = {
+        user: { id: sampleMemberId },
+        reply: replyMock,
+      } as unknown as ButtonInteraction;
+
+      await service.handleButtonInteraction(
+        interaction,
+        {
+          action: 'stay',
+          campaignId: sampleCampaignId,
+          targetUserId: sampleMemberId,
+        },
+        mockClient,
+      );
+
+      expect(generalSendMock).not.toHaveBeenCalled();
+      expect(updateChanSendMock).not.toHaveBeenCalled();
+      expect(replyMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          content: expect.stringContaining('already confirmed'),
+          ephemeral: true,
+        }),
+      );
+    });
+
+    it('allows safe retry when posting in #general fails without duplicating in #membership-update', async () => {
+      const unlockSpy = vi.spyOn(repo, 'unlockMemberGeneralAnnouncement').mockResolvedValue(undefined);
+      const campaign = {
+        id: sampleCampaignId,
+        guildId: sampleGuildId,
+        status: 'active',
+        generalChannelId: 'general-channel-id',
+        announcementChannelId: 'ann-chan-id',
+      } as unknown as MembershipCampaign;
+
+      // First run: general fails, update succeeds
+      vi.spyOn(repo, 'tryLockMemberGeneralAnnouncement').mockResolvedValueOnce(true);
+
+      const generalSendMock = vi.fn().mockRejectedValueOnce(new Error('Discord 50035 error'));
+      const updateChanSendMock = vi.fn().mockResolvedValue({ id: 'update-msg-1' });
+
+      const mockGeneralChannel = { id: 'general-channel-id', send: generalSendMock };
+      const mockUpdateChannel = {
+        id: 'ann-chan-id',
+        send: updateChanSendMock,
+        messages: { fetch: vi.fn().mockResolvedValue([]) },
+      };
+
+      const mockClient = {
+        guilds: {
+          fetch: vi.fn().mockResolvedValue({
+            channels: {
+              fetch: vi.fn((id) => {
+                if (id === 'general-channel-id') return Promise.resolve(mockGeneralChannel);
+                if (id === 'ann-chan-id') return Promise.resolve(mockUpdateChannel);
+                return Promise.resolve(null);
+              }),
+            },
+          }),
+        },
+      } as unknown as Client;
+
+      const result1 = await service.publishMemberConfirmationToChannels(
+        campaign,
+        sampleMemberId,
+        mockClient,
+      );
+
+      expect(result1.generalSuccess).toBe(false);
+      expect(result1.updateSuccess).toBe(true);
+      expect(unlockSpy).toHaveBeenCalledWith(sampleCampaignId, sampleMemberId);
+      expect(service.announcedInUpdateCache.has(`${sampleCampaignId}:${sampleMemberId}`)).toBe(true);
+
+      // Retry: general succeeds, update is skipped (already sent)
+      vi.spyOn(repo, 'tryLockMemberGeneralAnnouncement').mockResolvedValueOnce(true);
+      generalSendMock.mockResolvedValueOnce({ id: 'gen-msg-retry' });
+
+      const result2 = await service.publishMemberConfirmationToChannels(
+        campaign,
+        sampleMemberId,
+        mockClient,
+      );
+
+      expect(result2.generalSuccess).toBe(true);
+      expect(result2.updateSuccess).toBe(true);
+      expect(generalSendMock).toHaveBeenCalledTimes(2);
+      expect(updateChanSendMock).toHaveBeenCalledTimes(1); // update channel was NOT duplicated!
     });
 
     it('shows confirmation step when member clicks Leave, and kicks only after leave_confirm', async () => {
@@ -521,16 +716,94 @@ describe('7-Day Membership Verification Campaign Test Suite', () => {
   });
 
   describe('7. Slash Command (/membership-campaign)', () => {
-    it('validates slash command definition has ManageGuild permission and 5 subcommands', () => {
+    it('validates slash command definition has ManageGuild permission and 6 subcommands', () => {
       const json = membershipCampaignDefinition.toJSON();
       expect(json.name).toBe('membership-campaign');
       expect(json.default_member_permissions).toBe(String(PermissionFlagsBits.ManageGuild));
       const subcommands = json.options?.map((o) => o.name);
+      expect(subcommands).toContain('setup');
       expect(subcommands).toContain('preview');
       expect(subcommands).toContain('launch');
       expect(subcommands).toContain('status');
       expect(subcommands).toContain('review');
       expect(subcommands).toContain('archive');
+    });
+
+    it('executes setup subcommand: creates channel without launching campaign', async () => {
+      vi.spyOn(permissionsModule, 'checkStaffAuthorization').mockReturnValue(undefined);
+
+      const deferReplyMock = vi.fn().mockResolvedValue(undefined);
+      const editReplyMock = vi.fn().mockResolvedValue(undefined);
+
+      const mockChannel = {
+        id: 'new-setup-chan-id',
+        name: CAMPAIGN_ANNOUNCEMENT_CHANNEL_NAME,
+      };
+
+      vi.spyOn(MembershipCampaignService.prototype, 'ensureAnnouncementChannel').mockResolvedValue({
+        channel: mockChannel as unknown as TextChannel,
+        created: true,
+      });
+
+      const interaction = {
+        guildId: sampleGuildId,
+        guild: {} as Guild,
+        options: {
+          getSubcommand: vi.fn().mockReturnValue('setup'),
+        },
+        client: {
+          user: { id: 'bot-id' },
+        },
+        deferReply: deferReplyMock,
+        editReply: editReplyMock,
+      } as unknown as ChatInputCommandInteraction;
+
+      await handleMembershipCampaign(interaction);
+
+      expect(deferReplyMock).toHaveBeenCalledWith({ flags: expect.anything() });
+      expect(editReplyMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          content: expect.stringContaining('Successfully created temporary announcement channel'),
+        }),
+      );
+    });
+
+    it('executes setup subcommand: reuses existing channel and confirms', async () => {
+      vi.spyOn(permissionsModule, 'checkStaffAuthorization').mockReturnValue(undefined);
+
+      const deferReplyMock = vi.fn().mockResolvedValue(undefined);
+      const editReplyMock = vi.fn().mockResolvedValue(undefined);
+
+      const mockChannel = {
+        id: 'existing-setup-chan-id',
+        name: CAMPAIGN_ANNOUNCEMENT_CHANNEL_NAME,
+      };
+
+      vi.spyOn(MembershipCampaignService.prototype, 'ensureAnnouncementChannel').mockResolvedValue({
+        channel: mockChannel as unknown as TextChannel,
+        created: false,
+      });
+
+      const interaction = {
+        guildId: sampleGuildId,
+        guild: {} as Guild,
+        options: {
+          getSubcommand: vi.fn().mockReturnValue('setup'),
+        },
+        client: {
+          user: { id: 'bot-id' },
+        },
+        deferReply: deferReplyMock,
+        editReply: editReplyMock,
+      } as unknown as ChatInputCommandInteraction;
+
+      await handleMembershipCampaign(interaction);
+
+      expect(editReplyMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          content: expect.stringContaining('Reused existing channel'),
+        }),
+      );
     });
 
     it('rejects unauthorized users who lack staff permissions', async () => {

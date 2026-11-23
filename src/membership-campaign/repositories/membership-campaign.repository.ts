@@ -427,6 +427,22 @@ export class MembershipCampaignRepository {
     return (res.rowCount ?? 0) > 0;
   }
 
+  /**
+   * Unlocks general announcement flag if message delivery failed, allowing safe retry.
+   */
+  async unlockMemberGeneralAnnouncement(campaignId: string, userId: string): Promise<void> {
+    await this.pool.query(
+      `
+      UPDATE public.membership_campaign_members
+      SET announced_in_general = FALSE,
+          announced_in_general_at = NULL,
+          updated_at = NOW()
+      WHERE campaign_id = $1 AND user_id = $2;
+      `,
+      [campaignId, userId],
+    );
+  }
+
   async declineMember(
     campaignId: string,
     userId: string,

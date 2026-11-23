@@ -40,6 +40,7 @@ export function setActiveMembershipCampaignService(
 export class MembershipCampaignService {
   private autoCheckerTimer: NodeJS.Timeout | null = null;
   private isChecking = false;
+  readonly announcedInUpdateCache = new Set<string>();
 
   constructor(
     private readonly pool: Pool,
@@ -166,47 +167,95 @@ export class MembershipCampaignService {
   /**
    * Finds or creates the dedicated public announcement channel.
    * Configures channel permissions so members can view but cannot send messages.
+   * Authorized staff retain message sending and viewing permissions.
    */
-  async ensureAnnouncementChannel(guild: Guild, clientUser: User): Promise<TextChannel> {
+  async ensureAnnouncementChannel(
+    guild: Guild,
+    clientUser: User,
+  ): Promise<{ channel: TextChannel; created: boolean }> {
     const existing = guild.channels.cache.find(
       (c) => c.name === CAMPAIGN_ANNOUNCEMENT_CHANNEL_NAME && c.type === ChannelType.GuildText,
     ) as TextChannel | undefined;
 
     if (existing) {
-      return existing;
+      try {
+        if (typeof existing.permissionOverwrites?.edit === 'function') {
+          await existing.permissionOverwrites.edit(guild.roles.everyone.id, {
+            ViewChannel: true,
+            ReadMessageHistory: true,
+            SendMessages: false,
+            AddReactions: false,
+            CreatePublicThreads: false,
+            CreatePrivateThreads: false,
+            SendMessagesInThreads: false,
+          });
+
+          const staffRoleId = process.env.DISCORD_STAFF_ROLE_ID;
+          if (staffRoleId && guild.roles.cache.has(staffRoleId)) {
+            await existing.permissionOverwrites.edit(staffRoleId, {
+              ViewChannel: true,
+              ReadMessageHistory: true,
+              SendMessages: true,
+              EmbedLinks: true,
+            });
+          }
+        }
+      } catch (err) {
+        logger.warn(
+          '[MEMBERSHIP_CAMPAIGN] Failed to update permission overwrites on existing channel',
+          { error: err instanceof Error ? err.message : String(err) },
+        );
+      }
+      return { channel: existing, created: false };
+    }
+
+    const permissionOverwrites = [
+      {
+        id: guild.roles.everyone.id,
+        allow: [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.ReadMessageHistory],
+        deny: [
+          PermissionFlagsBits.SendMessages,
+          PermissionFlagsBits.AddReactions,
+          PermissionFlagsBits.CreatePublicThreads,
+          PermissionFlagsBits.CreatePrivateThreads,
+          PermissionFlagsBits.SendMessagesInThreads,
+        ],
+      },
+      {
+        id: clientUser.id,
+        allow: [
+          PermissionFlagsBits.ViewChannel,
+          PermissionFlagsBits.SendMessages,
+          PermissionFlagsBits.EmbedLinks,
+          PermissionFlagsBits.AttachFiles,
+          PermissionFlagsBits.ReadMessageHistory,
+          PermissionFlagsBits.ManageChannels,
+        ],
+      },
+    ];
+
+    const staffRoleId = process.env.DISCORD_STAFF_ROLE_ID;
+    if (staffRoleId && guild.roles.cache.has(staffRoleId)) {
+      permissionOverwrites.push({
+        id: staffRoleId,
+        allow: [
+          PermissionFlagsBits.ViewChannel,
+          PermissionFlagsBits.ReadMessageHistory,
+          PermissionFlagsBits.SendMessages,
+          PermissionFlagsBits.EmbedLinks,
+        ],
+        deny: [],
+      });
     }
 
     const channel = await guild.channels.create({
       name: CAMPAIGN_ANNOUNCEMENT_CHANNEL_NAME,
       type: ChannelType.GuildText,
       topic: 'Official 7-Day Membership Verification Campaign Announcements & Updates',
-      permissionOverwrites: [
-        {
-          id: guild.roles.everyone.id,
-          allow: [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.ReadMessageHistory],
-          deny: [
-            PermissionFlagsBits.SendMessages,
-            PermissionFlagsBits.AddReactions,
-            PermissionFlagsBits.CreatePublicThreads,
-            PermissionFlagsBits.CreatePrivateThreads,
-            PermissionFlagsBits.SendMessagesInThreads,
-          ],
-        },
-        {
-          id: clientUser.id,
-          allow: [
-            PermissionFlagsBits.ViewChannel,
-            PermissionFlagsBits.SendMessages,
-            PermissionFlagsBits.EmbedLinks,
-            PermissionFlagsBits.AttachFiles,
-            PermissionFlagsBits.ReadMessageHistory,
-            PermissionFlagsBits.ManageChannels,
-          ],
-        },
-      ],
+      permissionOverwrites,
     });
 
-    return channel;
+    return { channel, created: true };
   }
 
   /**
@@ -240,7 +289,10 @@ export class MembershipCampaignService {
     }
 
     // 1. Ensure public announcement channel exists
-    const announcementChannel = await this.ensureAnnouncementChannel(guild, client.user);
+    const { channel: announcementChannel } = await this.ensureAnnouncementChannel(
+      guild,
+      client.user,
+    );
     const generalChannel = this.findGeneralChannel(guild);
 
     // 2. Fetch and categorize guild members
@@ -550,6 +602,8 @@ export class MembershipCampaignService {
     // Handle Stay action
     if (action === 'stay') {
       if (member.status === 'confirmed') {
+        // Safe retry of any pending channel announcements if previously interrupted
+        await this.publishMemberConfirmationToChannels(campaign, targetUserId, client);
         await interaction.reply({
           content: '✅ You have already confirmed your membership! You are all set.',
           ephemeral: true,
@@ -576,41 +630,8 @@ export class MembershipCampaignService {
         components: [], // Remove all buttons
       });
 
-      // Prevent duplicate announcements in #general
-      const shouldAnnounce = await this.repo.tryLockMemberGeneralAnnouncement(
-        campaignId,
-        targetUserId,
-      );
-
-      if (shouldAnnounce) {
-        try {
-          const guild = await client.guilds.fetch(campaign.guildId).catch(() => null);
-          if (guild) {
-            let generalChannel: TextChannel | null = null;
-            if (campaign.generalChannelId) {
-              generalChannel = (await guild.channels
-                .fetch(campaign.generalChannelId)
-                .catch(() => null)) as TextChannel | null;
-            }
-            if (!generalChannel) {
-              generalChannel = this.findGeneralChannel(guild);
-            }
-
-            if (generalChannel) {
-              await generalChannel.send({
-                content:
-                  `🐾 **MEMBER CONFIRMED!**\n\n` +
-                  `Welcome, <@${targetUserId}>! You've secured your place in our private community. 👑`,
-              });
-            }
-          }
-        } catch (announceErr) {
-          logger.error(
-            '[MEMBERSHIP_CAMPAIGN] Failed to publish welcome announcement in #general',
-            announceErr,
-          );
-        }
-      }
+      // Publish confirmation in TWO channels: #general and 🔔・membership-update
+      await this.publishMemberConfirmationToChannels(campaign, targetUserId, client);
       return;
     }
 
@@ -715,6 +736,137 @@ export class MembershipCampaignService {
   }
 
   /**
+   * Publishes member confirmation announcement to BOTH #general and 🔔・membership-update.
+   * Ensures each channel receives the message at most once, and allows safe retries if either fails.
+   */
+  async publishMemberConfirmationToChannels(
+    campaign: MembershipCampaign,
+    targetUserId: string,
+    client: Client,
+  ): Promise<{ generalSuccess: boolean; updateSuccess: boolean }> {
+    const confirmationContent =
+      `🐾 **MEMBER CONFIRMED!**\n\n` +
+      `Welcome, <@${targetUserId}>! You've secured your place in our private community. 👑`;
+
+    let generalSuccess = false;
+    let updateSuccess = false;
+
+    const guild = await client.guilds.fetch(campaign.guildId).catch(() => null);
+    if (!guild) {
+      logger.error('[MEMBERSHIP_CAMPAIGN] Guild not found while publishing member confirmation', {
+        guildId: campaign.guildId,
+        targetUserId,
+      });
+      return { generalSuccess, updateSuccess };
+    }
+
+    // 1. Channel 1: #general (Atomic DB lock via tryLockMemberGeneralAnnouncement)
+    try {
+      const shouldAnnounceGeneral = await this.repo.tryLockMemberGeneralAnnouncement(
+        campaign.id,
+        targetUserId,
+      );
+
+      if (shouldAnnounceGeneral) {
+        let generalChannel: TextChannel | null = null;
+        if (campaign.generalChannelId) {
+          generalChannel = (await guild.channels
+            .fetch(campaign.generalChannelId)
+            .catch(() => null)) as TextChannel | null;
+        }
+        if (!generalChannel) {
+          generalChannel = this.findGeneralChannel(guild);
+        }
+
+        if (generalChannel) {
+          await generalChannel.send({ content: confirmationContent });
+          generalSuccess = true;
+          logger.info('[MEMBERSHIP_CAMPAIGN] Published confirmation in general channel', {
+            campaignId: campaign.id,
+            channelId: generalChannel.id,
+            targetUserId,
+          });
+        } else {
+          logger.warn('[MEMBERSHIP_CAMPAIGN] General channel not found', {
+            guildId: guild.id,
+            targetUserId,
+          });
+          // Unlock so future retry can succeed when general channel is resolved
+          await this.repo.unlockMemberGeneralAnnouncement(campaign.id, targetUserId);
+        }
+      } else {
+        // Already announced previously in general
+        generalSuccess = true;
+      }
+    } catch (err) {
+      logger.error('[MEMBERSHIP_CAMPAIGN] Failed to send confirmation to general channel', {
+        error: err instanceof Error ? err.message : String(err),
+        targetUserId,
+      });
+      // Unlock on send failure so safe retry can re-attempt general
+      await this.repo.unlockMemberGeneralAnnouncement(campaign.id, targetUserId).catch(() => {});
+    }
+
+    // 2. Channel 2: 🔔・membership-update (In-memory cache + recent channel message check)
+    const updateCacheKey = `${campaign.id}:${targetUserId}`;
+    let alreadyAnnouncedUpdate = this.announcedInUpdateCache.has(updateCacheKey);
+
+    try {
+      let updateChannel: TextChannel | null = null;
+      if (campaign.announcementChannelId) {
+        updateChannel = (await guild.channels
+          .fetch(campaign.announcementChannelId)
+          .catch(() => null)) as TextChannel | null;
+      }
+      if (!updateChannel) {
+        const res = await this.ensureAnnouncementChannel(guild, client.user!);
+        updateChannel = res.channel;
+      }
+
+      if (updateChannel) {
+        if (!alreadyAnnouncedUpdate && typeof updateChannel.messages?.fetch === 'function') {
+          // Check recent messages to survive process restarts
+          try {
+            const recent = await updateChannel.messages.fetch({ limit: 50 });
+            alreadyAnnouncedUpdate = recent.some(
+              (m) =>
+                m.content.includes(`<@${targetUserId}>`) &&
+                m.content.includes('MEMBER CONFIRMED!'),
+            );
+            if (alreadyAnnouncedUpdate) {
+              this.announcedInUpdateCache.add(updateCacheKey);
+            }
+          } catch {
+            // Ignore fetch error, proceed with send attempt if not in cache
+          }
+        }
+
+        if (!alreadyAnnouncedUpdate) {
+          await updateChannel.send({ content: confirmationContent });
+          this.announcedInUpdateCache.add(updateCacheKey);
+          updateSuccess = true;
+          logger.info('[MEMBERSHIP_CAMPAIGN] Published confirmation in announcement channel', {
+            campaignId: campaign.id,
+            channelId: updateChannel.id,
+            targetUserId,
+          });
+        } else {
+          // Already announced previously in announcement channel
+          updateSuccess = true;
+        }
+      }
+    } catch (err) {
+      logger.error('[MEMBERSHIP_CAMPAIGN] Failed to send confirmation to announcement channel', {
+        error: err instanceof Error ? err.message : String(err),
+        targetUserId,
+      });
+      // Do not add to cache on failure, allowing safe retry
+    }
+
+    return { generalSuccess, updateSuccess };
+  }
+
+  /**
    * Processes all pending due daily reminders.
    * Invoked on periodic worker ticks.
    */
@@ -743,7 +895,8 @@ export class MembershipCampaignService {
             .catch(() => null)) as TextChannel | null;
         }
         if (!channel) {
-          channel = await this.ensureAnnouncementChannel(guild, client.user!);
+          const res = await this.ensureAnnouncementChannel(guild, client.user!);
+          channel = res.channel;
         }
 
         // Construct reminder message per dayIndex
