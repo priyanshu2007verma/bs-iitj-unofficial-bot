@@ -156,11 +156,16 @@ export class AiConversationService {
         model: this.config.model,
       });
 
+      const isRateLimit = errorMsg.includes('429');
+      const fallbackReply = isRateLimit
+        ? 'Bhai thoda aaram se, Groq ki sans phool gayi hai (Rate limit reached) 💀'
+        : 'Dimag hang ho gaya mera, ek second baad bol 💀';
+
       return {
         success: false,
         reason: 'error',
         error: errorMsg,
-        replyText: 'Dimag hang ho gaya mera, ek second baad bol 💀',
+        replyText: fallbackReply,
       };
     } finally {
       this.memory.releaseInFlight(options.userId);

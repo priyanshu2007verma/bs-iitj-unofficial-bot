@@ -19,6 +19,7 @@ import {
   handleMessageCreate,
 } from '../src/events/messageCreate.js';
 import { Message, Client, ChannelType } from 'discord.js';
+import { configSchema } from '../src/config/index.js';
 
 describe('Chief Meow — Savage Batchmate AI Conversation System', () => {
   const sampleGuildId = '1538571109430075432';
@@ -137,6 +138,24 @@ describe('Chief Meow — Savage Batchmate AI Conversation System', () => {
 
       // User B count is separate
       expect(memory.getDailyCount(userB)).toBe(0);
+    });
+
+    it('allows the 20th request and rejects the 21st request when daily limit is 20', () => {
+      const limit = 20;
+
+      // Simulate first 19 requests
+      for (let i = 0; i < 19; i++) {
+        expect(memory.isDailyLimitReached(userA, limit)).toBe(false);
+        memory.incrementDailyCount(userA);
+      }
+
+      // 20th request: limit not yet reached (count is 19)
+      expect(memory.isDailyLimitReached(userA, limit)).toBe(false);
+      memory.incrementDailyCount(userA); // 20th request processed, count becomes 20
+
+      // 21st request: limit reached (count is 20)
+      expect(memory.isDailyLimitReached(userA, limit)).toBe(true);
+      expect(memory.getDailyCount(userA)).toBe(20);
     });
 
     it('prevents concurrent in-flight requests for the same user', () => {
@@ -304,6 +323,82 @@ describe('Chief Meow — Savage Batchmate AI Conversation System', () => {
       );
     });
 
+    it('generates completion using GroqCloud with model openai/gpt-oss-20b', async () => {
+      const client = new AiClient({
+        ...baseConfig,
+        provider: 'groq',
+        model: 'openai/gpt-oss-20b',
+        baseUrl: 'https://api.groq.com/openai/v1',
+        apiKey: 'gsk_mock_groq_api_key',
+        maxResponseTokens: 300,
+      });
+
+      const mockResponse = {
+        choices: [
+          {
+            message: { content: 'Savage reply from Groq 💀' },
+          },
+        ],
+      };
+
+      const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue({
+        ok: true,
+        json: async () => mockResponse,
+      } as unknown as Response);
+
+      const reply = await client.generateCompletion([
+        { role: 'system', content: 'test prompt' },
+        { role: 'user', content: 'hello groq' },
+      ]);
+
+      expect(reply).toBe('Savage reply from Groq 💀');
+      expect(fetchSpy).toHaveBeenCalledWith(
+        'https://api.groq.com/openai/v1/chat/completions',
+        expect.objectContaining({
+          method: 'POST',
+          headers: expect.objectContaining({
+            'Content-Type': 'application/json',
+            Authorization: 'Bearer gsk_mock_groq_api_key',
+          }),
+          body: JSON.stringify({
+            model: 'openai/gpt-oss-20b',
+            messages: [
+              { role: 'system', content: 'test prompt' },
+              { role: 'user', content: 'hello groq' },
+            ],
+            max_tokens: 300,
+            temperature: 0.85,
+          }),
+        }),
+      );
+    });
+
+    it('respects Groq 429 response and retry-after header without retrying aggressively', async () => {
+      const client = new AiClient({
+        ...baseConfig,
+        provider: 'groq',
+        model: 'openai/gpt-oss-20b',
+        baseUrl: 'https://api.groq.com/openai/v1',
+      });
+
+      const mockHeaders = new Headers();
+      mockHeaders.set('retry-after', '15');
+
+      const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue({
+        ok: false,
+        status: 429,
+        statusText: 'Too Many Requests',
+        headers: mockHeaders,
+        text: async () => 'Rate limit exceeded: requests per minute',
+      } as unknown as Response);
+
+      await expect(
+        client.generateCompletion([{ role: 'user', content: 'hi' }]),
+      ).rejects.toThrow('groq rate limit exceeded (HTTP 429) (retry after 15s). Please slow down.');
+
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+    });
+
     it('throws when API key is missing', async () => {
       const client = new AiClient({
         ...baseConfig,
@@ -428,6 +523,60 @@ describe('Chief Meow — Savage Batchmate AI Conversation System', () => {
       expect(res.replyText).toContain('quota khatam');
     });
 
+    it('allows 20th message and returns quota rejection on the 21st message with limit 20', async () => {
+      const serviceWithLimit20 = new AiConversationService(
+        { ...baseConfig, dailyUserLimit: 20 },
+        memory,
+        client,
+      );
+
+      vi.spyOn(client, 'generateCompletion').mockResolvedValue('Bhai padhai kar le 💀');
+
+      // Pre-populate 19 requests
+      for (let i = 0; i < 19; i++) {
+        memory.incrementDailyCount(userA);
+      }
+
+      // 20th message: MUST BE ALLOWED
+      const res20 = await serviceWithLimit20.handleMessage({
+        guildId: sampleGuildId,
+        channelId: sampleChannelId,
+        userId: userA,
+        username: 'Student',
+        userMessage: '20th message',
+        isDirectMention: true,
+        isReplyToBot: false,
+      });
+
+      expect(res20.success).toBe(true);
+      expect(res20.reason).toBeUndefined();
+      expect(res20.replyText).toBe('Bhai padhai kar le 💀');
+      expect(memory.getDailyCount(userA)).toBe(20);
+
+      // Reset cooldown so cooldown check does not interfere with daily limit test
+      memory.clearAllMemory();
+      // Re-populate with 20 completed requests
+      for (let i = 0; i < 20; i++) {
+        memory.incrementDailyCount(userA);
+      }
+
+      // 21st message: MUST BE REJECTED with quota notification
+      const res21 = await serviceWithLimit20.handleMessage({
+        guildId: sampleGuildId,
+        channelId: sampleChannelId,
+        userId: userA,
+        username: 'Student',
+        userMessage: '21st message',
+        isDirectMention: true,
+        isReplyToBot: false,
+      });
+
+      expect(res21.success).toBe(true);
+      expect(res21.reason).toBe('daily_limit');
+      expect(res21.replyText).toContain('Bhai aaj ka quota khatam ho gaya tera');
+      serviceWithLimit20.stop();
+    });
+
     it('handles AI provider errors gracefully with witty fallback message', async () => {
       vi.spyOn(client, 'generateCompletion').mockRejectedValue(new Error('AI Server Down'));
 
@@ -444,6 +593,37 @@ describe('Chief Meow — Savage Batchmate AI Conversation System', () => {
       expect(res.success).toBe(false);
       expect(res.reason).toBe('error');
       expect(res.replyText).toContain('Dimag hang ho gaya mera');
+    });
+
+    it('returns witty rate-limit response on Groq 429 and does not fall back to Gemini', async () => {
+      const groqConfig: AiConversationConfig = {
+        ...baseConfig,
+        provider: 'groq',
+        model: 'openai/gpt-oss-20b',
+        baseUrl: 'https://api.groq.com/openai/v1',
+      };
+      const groqClient = new AiClient(groqConfig);
+      const groqService = new AiConversationService(groqConfig, memory, groqClient);
+
+      vi.spyOn(groqClient, 'generateCompletion').mockRejectedValue(
+        new Error('groq rate limit exceeded (HTTP 429) (retry after 10s). Please slow down.'),
+      );
+
+      const res = await groqService.handleMessage({
+        guildId: sampleGuildId,
+        channelId: sampleChannelId,
+        userId: userA,
+        username: 'Student',
+        userMessage: 'bhai kya scene hai',
+        isDirectMention: true,
+        isReplyToBot: false,
+      });
+
+      expect(res.success).toBe(false);
+      expect(res.reason).toBe('error');
+      expect(res.replyText).toContain('Groq ki sans phool gayi hai');
+      expect(res.replyText).not.toContain('Gemini');
+      groqService.stop();
     });
 
     it('enforces Discord message 2000 character limit', async () => {
@@ -631,7 +811,7 @@ describe('Chief Meow — Savage Batchmate AI Conversation System', () => {
       expect(cleanUserPrompt(`hey <@${sampleBotId}> check this`, sampleBotId)).toBe('hey  check this');
     });
 
-    it('executes handleMessageCreate, sends typing indicator and replies to user', async () => {
+    it('executes handleMessageCreate, sends typing indicator and replies to user with explicit mention and safe allowedMentions', async () => {
       const sendTypingMock = vi.fn().mockResolvedValue(undefined);
       const replyMock = vi.fn().mockResolvedValue(undefined);
 
@@ -659,10 +839,115 @@ describe('Chief Meow — Savage Batchmate AI Conversation System', () => {
       expect(sendTypingMock).toHaveBeenCalled();
       expect(replyMock).toHaveBeenCalledWith(
         expect.objectContaining({
-          content: 'Bas tere academic future ki tarah unstable hoon 💀',
-          allowedMentions: { repliedUser: true },
+          content: `<@${userA}> Bas tere academic future ki tarah unstable hoon 💀`,
+          allowedMentions: {
+            users: [userA],
+            roles: [],
+            parse: [],
+            repliedUser: true,
+          },
         }),
       );
+    });
+
+    it('falls back to channel.send with explicit mention and safe allowedMentions if reply fails', async () => {
+      const sendTypingMock = vi.fn().mockResolvedValue(undefined);
+      const replyMock = vi.fn().mockRejectedValue(new Error('Unknown Message (reply target deleted)'));
+      const channelSendMock = vi.fn().mockResolvedValue(undefined);
+
+      vi.spyOn(service, 'handleMessage').mockResolvedValue({
+        success: true,
+        replyText: 'Bhai tu phir aa gaya 😭',
+      });
+
+      const message = {
+        author: { bot: false, id: userB, username: 'Student2' },
+        member: { displayName: 'Student2' },
+        guildId: sampleGuildId,
+        channelId: sampleChannelId,
+        content: `<@${sampleBotId}> hello`,
+        mentions: { users: new Map([[sampleBotId, {}]]) },
+        channel: {
+          type: ChannelType.GuildText,
+          sendTyping: sendTypingMock,
+          send: channelSendMock,
+        },
+        reply: replyMock,
+      } as unknown as Message;
+
+      await handleMessageCreate(message, mockClient, service);
+
+      expect(replyMock).toHaveBeenCalled();
+      expect(channelSendMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          content: `<@${userB}> Bhai tu phir aa gaya 😭`,
+          allowedMentions: {
+            users: [userB],
+            roles: [],
+            parse: [],
+            repliedUser: true,
+          },
+        }),
+      );
+    });
+
+    it('does not duplicate mention if reply text already starts with the member mention', async () => {
+      const replyMock = vi.fn().mockResolvedValue(undefined);
+
+      vi.spyOn(service, 'handleMessage').mockResolvedValue({
+        success: true,
+        replyText: `<@${userA}> already mentioned 💀`,
+      });
+
+      const message = {
+        author: { bot: false, id: userA, username: 'Student1' },
+        member: { displayName: 'Student1' },
+        guildId: sampleGuildId,
+        channelId: sampleChannelId,
+        content: `<@${sampleBotId}> hi`,
+        mentions: { users: new Map([[sampleBotId, {}]]) },
+        channel: {
+          type: ChannelType.GuildText,
+          sendTyping: vi.fn().mockResolvedValue(undefined),
+        },
+        reply: replyMock,
+      } as unknown as Message;
+
+      await handleMessageCreate(message, mockClient, service);
+
+      expect(replyMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          content: `<@${userA}> already mentioned 💀`,
+        }),
+      );
+    });
+  });
+
+  describe('6. Configuration & Schema Validation', () => {
+    const validMinimalEnv = {
+      DISCORD_BOT_TOKEN: 'fake-bot-token',
+      DISCORD_APPLICATION_ID: '1558854087108464670',
+      DISCORD_DEVELOPMENT_GUILD_ID: '1538571109430075432',
+    };
+
+    it('defaults AI_DAILY_USER_LIMIT to 20 when omitted', () => {
+      const parsed = configSchema.parse(validMinimalEnv);
+      expect(parsed.AI_DAILY_USER_LIMIT).toBe(20);
+    });
+
+    it('accepts explicitly configured AI_DAILY_USER_LIMIT = 20', () => {
+      const parsed = configSchema.parse({
+        ...validMinimalEnv,
+        AI_DAILY_USER_LIMIT: '20',
+      });
+      expect(parsed.AI_DAILY_USER_LIMIT).toBe(20);
+    });
+
+    it('defaults to Groq provider with openai/gpt-oss-20b model and Groq endpoint', () => {
+      const parsed = configSchema.parse(validMinimalEnv);
+      expect(parsed.AI_PROVIDER).toBe('groq');
+      expect(parsed.AI_MODEL).toBe('openai/gpt-oss-20b');
+      expect(parsed.AI_BASE_URL).toBe('https://api.groq.com/openai/v1');
     });
   });
 });

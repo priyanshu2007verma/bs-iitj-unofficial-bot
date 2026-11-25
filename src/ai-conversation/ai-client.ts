@@ -109,7 +109,9 @@ export class AiClient {
 
     const baseUrl = (this.config.baseUrl || defaultBaseUrl).replace(/\/+$/, '');
     const url = `${baseUrl}/chat/completions`;
-    const model = this.config.model || (this.config.provider === 'groq' ? 'llama-3.3-70b-versatile' : 'gpt-4o-mini');
+    const model =
+      this.config.model ||
+      (this.config.provider === 'groq' ? 'openai/gpt-oss-20b' : 'gpt-4o-mini');
 
     const body = {
       model,
@@ -130,6 +132,23 @@ export class AiClient {
 
     if (!response.ok) {
       const errText = await response.text().catch(() => '');
+
+      if (response.status === 429) {
+        const retryAfter = response.headers.get('retry-after');
+        const retryMsg = retryAfter ? ` (retry after ${retryAfter}s)` : '';
+        logger.warn(
+          `[AI_CLIENT] ${this.config.provider} rate limit (429) reached${retryMsg}`,
+          {
+            provider: this.config.provider,
+            retryAfter,
+            error: errText.slice(0, 300),
+          },
+        );
+        throw new Error(
+          `${this.config.provider} rate limit exceeded (HTTP 429)${retryMsg}. Please slow down.`,
+        );
+      }
+
       logger.error('[AI_CLIENT] OpenAI-compatible API error', {
         provider: this.config.provider,
         status: response.status,

@@ -136,19 +136,36 @@ export async function handleMessageCreate(
   });
 
   if (result.success && result.replyText) {
+    const userMention = `<@${message.author.id}>`;
+    const formattedContent = result.replyText.startsWith(userMention)
+      ? result.replyText
+      : `${userMention} ${result.replyText}`;
+
+    const allowedMentions = {
+      users: [message.author.id],
+      roles: [],
+      parse: [] as [],
+      repliedUser: true,
+    };
+
     try {
       await message.reply({
-        content: result.replyText,
-        allowedMentions: { repliedUser: true },
+        content: formattedContent,
+        allowedMentions,
       });
     } catch (replyErr) {
       logger.warn('[MESSAGE_CREATE] Failed to send reply reference, falling back to channel send', {
         error: replyErr instanceof Error ? replyErr.message : String(replyErr),
       });
       if ('send' in message.channel && typeof message.channel.send === 'function') {
-        await message.channel.send({ content: result.replyText }).catch((sendErr: unknown) => {
-          logger.error('[MESSAGE_CREATE] Failed to send fallback message in channel', sendErr);
-        });
+        await message.channel
+          .send({
+            content: formattedContent,
+            allowedMentions,
+          })
+          .catch((sendErr: unknown) => {
+            logger.error('[MESSAGE_CREATE] Failed to send fallback message in channel', sendErr);
+          });
       }
     }
   }

@@ -110,21 +110,21 @@ export const configSchema = z
       .default(false),
     AI_PROVIDER: z
       .enum(['gemini', 'openai', 'groq', 'openrouter', 'custom'])
-      .default('gemini'),
+      .default('groq'),
     AI_API_KEY: z.preprocess(
       (val) => (val === '' || val === undefined ? undefined : val),
       z.string().min(1).optional(),
     ),
-    AI_MODEL: z.string().default('gemini-1.5-flash'),
+    AI_MODEL: z.string().default('openai/gpt-oss-20b'),
     AI_BASE_URL: z.preprocess(
       (val) => (val === '' || val === undefined ? undefined : val),
-      z.string().url().optional(),
+      z.string().url().default('https://api.groq.com/openai/v1'),
     ),
     AI_REQUEST_TIMEOUT_MS: z.coerce.number().int().positive().default(15000),
     AI_USER_COOLDOWN_SECONDS: z.coerce.number().int().nonnegative().default(4),
     AI_MAX_CONTEXT_EXCHANGES: z.coerce.number().int().positive().max(50).default(15),
     AI_MAX_RESPONSE_TOKENS: z.coerce.number().int().positive().max(2000).default(300),
-    AI_DAILY_USER_LIMIT: z.coerce.number().int().positive().default(50),
+    AI_DAILY_USER_LIMIT: z.coerce.number().int().positive().default(20),
     AI_CONTINUATION_WINDOW_SECONDS: z.coerce.number().int().positive().default(120),
   })
   .superRefine((data, ctx) => {
