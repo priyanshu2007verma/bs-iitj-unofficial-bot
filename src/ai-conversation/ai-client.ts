@@ -113,12 +113,17 @@ export class AiClient {
       this.config.model ||
       (this.config.provider === 'groq' ? 'openai/gpt-oss-20b' : 'gpt-4o-mini');
 
-    const body = {
+    const body: Record<string, unknown> = {
       model,
       messages,
       max_tokens: this.config.maxResponseTokens,
       temperature: 0.85,
     };
+
+    // Groq reasoning configuration: hide reasoning so final answer is returned cleanly without consuming tokens
+    if (this.config.provider === 'groq') {
+      body.reasoning_format = 'hidden';
+    }
 
     const response = await fetch(url, {
       method: 'POST',
@@ -130,16 +135,22 @@ export class AiClient {
       signal: AbortSignal.timeout(this.config.timeoutMs),
     });
 
+    const groqRequestId =
+      response.headers?.get?.('x-groq-request-id') ||
+      response.headers?.get?.('x-request-id') ||
+      undefined;
+
     if (!response.ok) {
       const errText = await response.text().catch(() => '');
 
       if (response.status === 429) {
-        const retryAfter = response.headers.get('retry-after');
+        const retryAfter = response.headers?.get?.('retry-after');
         const retryMsg = retryAfter ? ` (retry after ${retryAfter}s)` : '';
         logger.warn(
           `[AI_CLIENT] ${this.config.provider} rate limit (429) reached${retryMsg}`,
           {
             provider: this.config.provider,
+            requestId: groqRequestId,
             retryAfter,
             error: errText.slice(0, 300),
           },
@@ -153,6 +164,7 @@ export class AiClient {
         provider: this.config.provider,
         status: response.status,
         statusText: response.statusText,
+        requestId: groqRequestId,
         error: errText.slice(0, 300),
       });
       throw new Error(
@@ -161,15 +173,77 @@ export class AiClient {
     }
 
     const json = (await response.json()) as {
+      id?: string;
+      model?: string;
       choices?: Array<{
+        index?: number;
         message?: {
-          content?: string;
+          role?: string;
+          content?: string | null;
+          reasoning?: string | null;
         };
+        finish_reason?: string;
       }>;
+      usage?: {
+        prompt_tokens?: number;
+        completion_tokens?: number;
+        total_tokens?: number;
+        completion_tokens_details?: {
+          reasoning_tokens?: number;
+        };
+      };
     };
 
-    const content = json.choices?.[0]?.message?.content;
-    if (!content || content.trim() === '') {
+    const choiceCount = Array.isArray(json.choices) ? json.choices.length : 0;
+    if (choiceCount === 0 || !json.choices?.[0]) {
+      logger.error('[AI_CLIENT] Response missing choices array or choice 0', {
+        provider: this.config.provider,
+        httpStatus: response.status,
+        model: json.model || model,
+        requestId: groqRequestId || json.id,
+        choiceCount,
+      });
+      throw new Error(`${this.config.provider} API returned no choices in response.`);
+    }
+
+    const firstChoice = json.choices[0];
+    const finishReason = firstChoice.finish_reason;
+    const content = firstChoice.message?.content;
+    const hasReasoning = Boolean(firstChoice.message?.reasoning);
+
+    // Safe metadata-only diagnostic log (zero prompt, transcript, or reasoning text logged)
+    logger.debug('[AI_CLIENT] Completion metadata', {
+      provider: this.config.provider,
+      httpStatus: response.status,
+      model: json.model || model,
+      requestId: groqRequestId || json.id,
+      finishReason,
+      hasContent: typeof content === 'string' && content.trim() !== '',
+      contentLength: typeof content === 'string' ? content.length : 0,
+      hasReasoningField: hasReasoning,
+      promptTokens: json.usage?.prompt_tokens,
+      completionTokens: json.usage?.completion_tokens,
+      reasoningTokens: json.usage?.completion_tokens_details?.reasoning_tokens,
+      totalTokens: json.usage?.total_tokens,
+    });
+
+    if (typeof content !== 'string' || content.trim() === '') {
+      logger.warn('[AI_CLIENT] Empty content detected in API response', {
+        provider: this.config.provider,
+        httpStatus: response.status,
+        model: json.model || model,
+        requestId: groqRequestId || json.id,
+        finishReason,
+        hasReasoningField: hasReasoning,
+        completionTokens: json.usage?.completion_tokens,
+      });
+
+      if (finishReason === 'length') {
+        throw new Error(
+          `${this.config.provider} API response truncated due to token limit (finish_reason: length) before completion was generated.`,
+        );
+      }
+
       throw new Error(`${this.config.provider} API returned an empty response.`);
     }
 

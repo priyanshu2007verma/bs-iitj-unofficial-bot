@@ -368,9 +368,194 @@ describe('Chief Meow — Savage Batchmate AI Conversation System', () => {
             ],
             max_tokens: 300,
             temperature: 0.85,
+            reasoning_format: 'hidden',
           }),
         }),
       );
+    });
+
+    it('never leaks internal reasoning to Discord when reasoning field is present in Groq response', async () => {
+      const client = new AiClient({
+        ...baseConfig,
+        provider: 'groq',
+        model: 'openai/gpt-oss-20b',
+        baseUrl: 'https://api.groq.com/openai/v1',
+        apiKey: 'gsk_mock_groq_api_key',
+      });
+
+      const mockResponse = {
+        id: 'chatcmpl-123',
+        model: 'openai/gpt-oss-20b',
+        choices: [
+          {
+            index: 0,
+            message: {
+              role: 'assistant',
+              content: 'Tension mat le bhai, back sabki aayegi 💀',
+              reasoning: 'The user is worried about exams. I need to be sarcastic and witty in Hinglish.',
+            },
+            finish_reason: 'stop',
+          },
+        ],
+        usage: {
+          prompt_tokens: 50,
+          completion_tokens: 25,
+          total_tokens: 75,
+          completion_tokens_details: {
+            reasoning_tokens: 15,
+          },
+        },
+      };
+
+      vi.spyOn(globalThis, 'fetch').mockResolvedValue({
+        ok: true,
+        headers: new Headers({ 'x-groq-request-id': 'req_groq_123' }),
+        json: async () => mockResponse,
+      } as unknown as Response);
+
+      const reply = await client.generateCompletion([
+        { role: 'system', content: 'test prompt' },
+        { role: 'user', content: 'exam aa gaya' },
+      ]);
+
+      expect(reply).toBe('Tension mat le bhai, back sabki aayegi 💀');
+      expect(reply).not.toContain('The user is worried about exams');
+      expect(reply).not.toContain('reasoning');
+    });
+
+    it('handles null content in Groq choices safely with classified error', async () => {
+      const client = new AiClient({
+        ...baseConfig,
+        provider: 'groq',
+        model: 'openai/gpt-oss-20b',
+        baseUrl: 'https://api.groq.com/openai/v1',
+      });
+
+      const mockResponse = {
+        choices: [
+          {
+            message: { role: 'assistant', content: null },
+            finish_reason: 'stop',
+          },
+        ],
+      };
+
+      vi.spyOn(globalThis, 'fetch').mockResolvedValue({
+        ok: true,
+        headers: new Headers(),
+        json: async () => mockResponse,
+      } as unknown as Response);
+
+      await expect(
+        client.generateCompletion([{ role: 'user', content: 'hi' }]),
+      ).rejects.toThrow('groq API returned an empty response.');
+    });
+
+    it('handles whitespace-only content in Groq choices safely', async () => {
+      const client = new AiClient({
+        ...baseConfig,
+        provider: 'groq',
+        model: 'openai/gpt-oss-20b',
+        baseUrl: 'https://api.groq.com/openai/v1',
+      });
+
+      const mockResponse = {
+        choices: [
+          {
+            message: { role: 'assistant', content: '   \n\t  ' },
+            finish_reason: 'stop',
+          },
+        ],
+      };
+
+      vi.spyOn(globalThis, 'fetch').mockResolvedValue({
+        ok: true,
+        headers: new Headers(),
+        json: async () => mockResponse,
+      } as unknown as Response);
+
+      await expect(
+        client.generateCompletion([{ role: 'user', content: 'hi' }]),
+      ).rejects.toThrow('groq API returned an empty response.');
+    });
+
+    it('identifies and classifies token exhaustion when finish_reason is length and content is empty', async () => {
+      const client = new AiClient({
+        ...baseConfig,
+        provider: 'groq',
+        model: 'openai/gpt-oss-20b',
+        baseUrl: 'https://api.groq.com/openai/v1',
+      });
+
+      const mockResponse = {
+        choices: [
+          {
+            message: { role: 'assistant', content: '' },
+            finish_reason: 'length',
+          },
+        ],
+        usage: {
+          prompt_tokens: 100,
+          completion_tokens: 300,
+          total_tokens: 400,
+        },
+      };
+
+      vi.spyOn(globalThis, 'fetch').mockResolvedValue({
+        ok: true,
+        headers: new Headers(),
+        json: async () => mockResponse,
+      } as unknown as Response);
+
+      await expect(
+        client.generateCompletion([{ role: 'user', content: 'write essay' }]),
+      ).rejects.toThrow(
+        'groq API response truncated due to token limit (finish_reason: length) before completion was generated.',
+      );
+    });
+
+    it('handles missing or empty choices array from Groq API', async () => {
+      const client = new AiClient({
+        ...baseConfig,
+        provider: 'groq',
+        model: 'openai/gpt-oss-20b',
+        baseUrl: 'https://api.groq.com/openai/v1',
+      });
+
+      const mockResponse = {
+        choices: [],
+      };
+
+      vi.spyOn(globalThis, 'fetch').mockResolvedValue({
+        ok: true,
+        headers: new Headers(),
+        json: async () => mockResponse,
+      } as unknown as Response);
+
+      await expect(
+        client.generateCompletion([{ role: 'user', content: 'hi' }]),
+      ).rejects.toThrow('groq API returned no choices in response.');
+    });
+
+    it('handles Groq HTTP 500 / 503 server errors cleanly', async () => {
+      const client = new AiClient({
+        ...baseConfig,
+        provider: 'groq',
+        model: 'openai/gpt-oss-20b',
+        baseUrl: 'https://api.groq.com/openai/v1',
+      });
+
+      vi.spyOn(globalThis, 'fetch').mockResolvedValue({
+        ok: false,
+        status: 503,
+        statusText: 'Service Unavailable',
+        headers: new Headers(),
+        text: async () => 'GroqCloud backend temporarily unavailable',
+      } as unknown as Response);
+
+      await expect(
+        client.generateCompletion([{ role: 'user', content: 'hi' }]),
+      ).rejects.toThrow('groq API returned status 503: Service Unavailable');
     });
 
     it('respects Groq 429 response and retry-after header without retrying aggressively', async () => {
