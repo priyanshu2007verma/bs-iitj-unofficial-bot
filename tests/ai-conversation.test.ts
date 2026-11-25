@@ -39,7 +39,7 @@ describe('Chief Meow — Savage Batchmate AI Conversation System', () => {
     maxContextExchanges: 5,
     maxResponseTokens: 200,
     dailyUserLimit: 10,
-    continuationWindowMs: 60000, // 1 minute
+    continuationWindowMs: 120000, // 2 minutes / 120 seconds
   };
 
   describe('1. Temporary In-Memory Store & Reset Behavior', () => {
@@ -856,43 +856,12 @@ describe('Chief Meow — Savage Batchmate AI Conversation System', () => {
       vi.restoreAllMocks();
     });
 
-    it('ignores bot messages to prevent bot-to-bot loops', async () => {
-      const message = {
-        author: { bot: true, id: 'bot-123' },
-        guildId: sampleGuildId,
-        channelId: sampleChannelId,
-        content: `<@${sampleBotId}> hello`,
-        mentions: { users: new Map([[sampleBotId, {}]]) },
-      } as unknown as Message;
+    // -------------------------------------------------------------
+    // Required 10 Trigger Regression Scenarios
+    // -------------------------------------------------------------
 
-      const check = await shouldRespondToMessage(message, mockClient, service);
-      expect(check.shouldRespond).toBe(false);
-    });
-
-    it('ignores webhook and system messages', async () => {
-      const webhookMsg = {
-        author: { bot: false, id: userA },
-        webhookId: 'webhook-999',
-        guildId: sampleGuildId,
-        content: `<@${sampleBotId}> hello`,
-      } as unknown as Message;
-
-      const check = await shouldRespondToMessage(webhookMsg, mockClient, service);
-      expect(check.shouldRespond).toBe(false);
-    });
-
-    it('ignores messages authored by Chief Meow itself', async () => {
-      const selfMsg = {
-        author: { bot: false, id: sampleBotId },
-        guildId: sampleGuildId,
-        content: 'I am talking to myself',
-      } as unknown as Message;
-
-      const check = await shouldRespondToMessage(selfMsg, mockClient, service);
-      expect(check.shouldRespond).toBe(false);
-    });
-
-    it('triggers when Chief Meow is directly mentioned and cleans prompt', async () => {
+    // 1. Direct mention triggers response
+    it('1. Direct mention triggers response', async () => {
       const message = {
         author: { bot: false, id: userA },
         guildId: sampleGuildId,
@@ -904,22 +873,24 @@ describe('Chief Meow — Savage Batchmate AI Conversation System', () => {
       const check = await shouldRespondToMessage(message, mockClient, service);
       expect(check.shouldRespond).toBe(true);
       expect(check.isDirectMention).toBe(true);
+      expect(check.isReplyToBot).toBe(false);
       expect(check.cleanPrompt).toBe('bhai kya haal hai?');
     });
 
-    it('triggers when replying directly to a message authored by Chief Meow', async () => {
+    // 2. Direct reply to Chief Meow triggers response
+    it('2. Direct reply to Chief Meow triggers response', async () => {
       const message = {
         author: { bot: false, id: userA },
         guildId: sampleGuildId,
         channelId: sampleChannelId,
         content: 'chal jhoota',
         mentions: { users: new Map() },
-        reference: { messageId: 'ref-msg-1' },
+        reference: { messageId: 'ref-bot-msg-1' },
         channel: {
           messages: {
             cache: new Map([
               [
-                'ref-msg-1',
+                'ref-bot-msg-1',
                 { author: { id: sampleBotId }, content: 'Chief Meow message' },
               ],
             ]),
@@ -933,7 +904,8 @@ describe('Chief Meow — Savage Batchmate AI Conversation System', () => {
       expect(check.cleanPrompt).toBe('chal jhoota');
     });
 
-    it('triggers as natural conversation continuation within active session window', async () => {
+    // 3. Same user, same channel, within 120 seconds triggers continuation
+    it('3. Same user, same channel, within 120 seconds triggers continuation', async () => {
       // Establish active session
       memory.addExchange(
         sampleGuildId,
@@ -959,30 +931,184 @@ describe('Chief Meow — Savage Batchmate AI Conversation System', () => {
       expect(check.cleanPrompt).toBe('toh kya karun ab?');
     });
 
-    it('does NOT trigger on unrelated messages between other members', async () => {
-      // User B sends an ordinary message with no mention and no active session
-      const ordinaryMsg = {
+    // 4. Different user in the same channel does NOT trigger
+    it('4. Different user in the same channel does NOT trigger', async () => {
+      // User A has an active session in the channel
+      memory.addExchange(
+        sampleGuildId,
+        sampleChannelId,
+        userA,
+        'bhai kal exam hai',
+        'aur prep aaj yaad aayi?',
+        5,
+      );
+
+      // User B chats in the same channel without mentioning Chief Meow
+      const userBMsg = {
         author: { bot: false, id: userB },
         guildId: sampleGuildId,
         channelId: sampleChannelId,
+        content: 'kisi ke paas notes hai kya?',
+        mentions: { users: new Map() },
+      } as unknown as Message;
+
+      const handleSpy = vi.spyOn(service, 'handleMessage');
+      const check = await shouldRespondToMessage(userBMsg, mockClient, service);
+      expect(check.shouldRespond).toBe(false);
+
+      await handleMessageCreate(userBMsg, mockClient, service);
+      expect(handleSpy).not.toHaveBeenCalled();
+    });
+
+    // 5. Same user in a different channel does NOT trigger
+    it('5. Same user in a different channel does NOT trigger', async () => {
+      // User A has an active session in sampleChannelId
+      memory.addExchange(
+        sampleGuildId,
+        sampleChannelId,
+        userA,
+        'bhai kal exam hai',
+        'aur prep aaj yaad aayi?',
+        5,
+      );
+
+      // User A chats in a different channel without mentioning Chief Meow
+      const otherChannelMsg = {
+        author: { bot: false, id: userA },
+        guildId: sampleGuildId,
+        channelId: 'different-channel-999',
         content: 'anyone ready for lunch?',
         mentions: { users: new Map() },
       } as unknown as Message;
 
-      const check = await shouldRespondToMessage(ordinaryMsg, mockClient, service);
+      const handleSpy = vi.spyOn(service, 'handleMessage');
+      const check = await shouldRespondToMessage(otherChannelMsg, mockClient, service);
       expect(check.shouldRespond).toBe(false);
+
+      await handleMessageCreate(otherChannelMsg, mockClient, service);
+      expect(handleSpy).not.toHaveBeenCalled();
     });
 
-    it('does NOT trigger continuation when message mentions someone else or replies to someone else', async () => {
-      // User A has an active session, but is now replying to User B
-      memory.addExchange(sampleGuildId, sampleChannelId, userA, 'hey', 'sup', 5);
+    // 6. Same user after 120 seconds does NOT trigger
+    it('6. Same user after 120 seconds does NOT trigger', async () => {
+      // User A had an exchange > 120 seconds ago
+      memory.addExchange(
+        sampleGuildId,
+        sampleChannelId,
+        userA,
+        'purani baat',
+        'purana reply',
+        5,
+      );
+      const ctx = memory.getContext(sampleGuildId, sampleChannelId, userA);
+      ctx.lastActiveTimestamp = Date.now() - 125000; // 125 seconds ago (exceeds 120s window)
 
-      const replyingToOtherMsg = {
+      const expiredMsg = {
         author: { bot: false, id: userA },
         guildId: sampleGuildId,
         channelId: sampleChannelId,
-        content: 'are you coming?',
-        mentions: { users: new Map([[userB, {}]]) }, // Mentions User B
+        content: 'so gaya kya bhai',
+        mentions: { users: new Map() },
+      } as unknown as Message;
+
+      const handleSpy = vi.spyOn(service, 'handleMessage');
+      const check = await shouldRespondToMessage(expiredMsg, mockClient, service);
+      expect(check.shouldRespond).toBe(false);
+
+      await handleMessageCreate(expiredMsg, mockClient, service);
+      expect(handleSpy).not.toHaveBeenCalled();
+    });
+
+    // 7. Unrelated message without mention or reply does NOT trigger
+    it('7. Unrelated message without mention or reply does NOT trigger', async () => {
+      // No active session in memory
+      const ordinaryMsg = {
+        author: { bot: false, id: userA },
+        guildId: sampleGuildId,
+        channelId: sampleChannelId,
+        content: 'kal DSA ka test hai kya?',
+        mentions: { users: new Map() },
+      } as unknown as Message;
+
+      const handleSpy = vi.spyOn(service, 'handleMessage');
+      const check = await shouldRespondToMessage(ordinaryMsg, mockClient, service);
+      expect(check.shouldRespond).toBe(false);
+
+      await handleMessageCreate(ordinaryMsg, mockClient, service);
+      expect(handleSpy).not.toHaveBeenCalled();
+    });
+
+    // 8. Bot messages do NOT trigger
+    it('8. Bot messages do NOT trigger', async () => {
+      // Other bot sends a message mentioning Chief Meow
+      const otherBotMsg = {
+        author: { bot: true, id: 'bot-123' },
+        guildId: sampleGuildId,
+        channelId: sampleChannelId,
+        content: `<@${sampleBotId}> hello Chief Meow`,
+        mentions: { users: new Map([[sampleBotId, {}]]) },
+      } as unknown as Message;
+
+      const handleSpy = vi.spyOn(service, 'handleMessage');
+      const checkBot = await shouldRespondToMessage(otherBotMsg, mockClient, service);
+      expect(checkBot.shouldRespond).toBe(false);
+      await handleMessageCreate(otherBotMsg, mockClient, service);
+      expect(handleSpy).not.toHaveBeenCalled();
+
+      // Chief Meow self-message
+      const selfMsg = {
+        author: { bot: false, id: sampleBotId },
+        guildId: sampleGuildId,
+        channelId: sampleChannelId,
+        content: 'I am talking to myself',
+      } as unknown as Message;
+
+      const checkSelf = await shouldRespondToMessage(selfMsg, mockClient, service);
+      expect(checkSelf.shouldRespond).toBe(false);
+      await handleMessageCreate(selfMsg, mockClient, service);
+      expect(handleSpy).not.toHaveBeenCalled();
+    });
+
+    // 9. Webhook messages do NOT trigger
+    it('9. Webhook messages do NOT trigger', async () => {
+      const webhookMsg = {
+        author: { bot: false, id: userA },
+        webhookId: 'webhook-999',
+        guildId: sampleGuildId,
+        channelId: sampleChannelId,
+        content: `<@${sampleBotId}> automated webhook ping`,
+        mentions: { users: new Map([[sampleBotId, {}]]) },
+      } as unknown as Message;
+
+      const handleSpy = vi.spyOn(service, 'handleMessage');
+      const check = await shouldRespondToMessage(webhookMsg, mockClient, service);
+      expect(check.shouldRespond).toBe(false);
+
+      await handleMessageCreate(webhookMsg, mockClient, service);
+      expect(handleSpy).not.toHaveBeenCalled();
+    });
+
+    // 10. A session existing in memory alone does NOT trigger unrelated messages
+    it('10. A session existing in memory alone does NOT trigger unrelated messages', async () => {
+      // Establish active session for User A
+      memory.addExchange(
+        sampleGuildId,
+        sampleChannelId,
+        userA,
+        'bhai kal exam hai',
+        'aur prep aaj yaad aayi?',
+        5,
+      );
+
+      const handleSpy = vi.spyOn(service, 'handleMessage');
+
+      // 10a. User A sends message replying to User B (not Chief Meow)
+      const replyToOtherMsg = {
+        author: { bot: false, id: userA },
+        guildId: sampleGuildId,
+        channelId: sampleChannelId,
+        content: 'are you coming to the library?',
+        mentions: { users: new Map([[userB, {}]]) },
         reference: { messageId: 'user-b-msg' },
         channel: {
           messages: {
@@ -991,8 +1117,66 @@ describe('Chief Meow — Savage Batchmate AI Conversation System', () => {
         },
       } as unknown as Message;
 
-      const check = await shouldRespondToMessage(replyingToOtherMsg, mockClient, service);
-      expect(check.shouldRespond).toBe(false);
+      const checkReply = await shouldRespondToMessage(replyToOtherMsg, mockClient, service);
+      expect(checkReply.shouldRespond).toBe(false);
+      await handleMessageCreate(replyToOtherMsg, mockClient, service);
+      expect(handleSpy).not.toHaveBeenCalled();
+
+      // 10b. User A sends message mentioning User B (without mentioning Chief Meow)
+      const mentionOtherMsg = {
+        author: { bot: false, id: userA },
+        guildId: sampleGuildId,
+        channelId: sampleChannelId,
+        content: `<@${userB}> did you finish the assignment?`,
+        mentions: { users: new Map([[userB, {}]]) },
+      } as unknown as Message;
+
+      const checkMention = await shouldRespondToMessage(mentionOtherMsg, mockClient, service);
+      expect(checkMention.shouldRespond).toBe(false);
+      await handleMessageCreate(mentionOtherMsg, mockClient, service);
+      expect(handleSpy).not.toHaveBeenCalled();
+
+      // 10c. User A sends message mentioning @everyone
+      const everyoneMsg = {
+        author: { bot: false, id: userA },
+        guildId: sampleGuildId,
+        channelId: sampleChannelId,
+        content: '@everyone class is cancelled!',
+        mentions: { users: new Map(), everyone: true },
+      } as unknown as Message;
+
+      const checkEveryone = await shouldRespondToMessage(everyoneMsg, mockClient, service);
+      expect(checkEveryone.shouldRespond).toBe(false);
+      await handleMessageCreate(everyoneMsg, mockClient, service);
+      expect(handleSpy).not.toHaveBeenCalled();
+
+      // 10d. User A sends message mentioning a role
+      const roleMsg = {
+        author: { bot: false, id: userA },
+        guildId: sampleGuildId,
+        channelId: sampleChannelId,
+        content: '<@&123456789> any updates?',
+        mentions: { users: new Map(), roles: new Map([['123456789', {}]]) },
+      } as unknown as Message;
+
+      const checkRole = await shouldRespondToMessage(roleMsg, mockClient, service);
+      expect(checkRole.shouldRespond).toBe(false);
+      await handleMessageCreate(roleMsg, mockClient, service);
+      expect(handleSpy).not.toHaveBeenCalled();
+
+      // 10e. User A sends empty/whitespace message
+      const emptyMsg = {
+        author: { bot: false, id: userA },
+        guildId: sampleGuildId,
+        channelId: sampleChannelId,
+        content: '   ',
+        mentions: { users: new Map() },
+      } as unknown as Message;
+
+      const checkEmpty = await shouldRespondToMessage(emptyMsg, mockClient, service);
+      expect(checkEmpty.shouldRespond).toBe(false);
+      await handleMessageCreate(emptyMsg, mockClient, service);
+      expect(handleSpy).not.toHaveBeenCalled();
     });
 
     it('cleans various Discord mention formats cleanly', () => {

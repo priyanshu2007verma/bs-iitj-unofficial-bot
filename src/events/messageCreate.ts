@@ -33,49 +33,86 @@ export async function shouldRespondToMessage(
     isReplyToBot: false,
   };
 
-  // 1. Ignore bots, webhooks, system messages, and self
-  if (!client.user) return notEligible;
-  if (message.author.bot || message.webhookId || message.system) return notEligible;
-  if (message.author.id === client.user.id) return notEligible;
+  // 1. Client and bot user must be initialized
+  if (!client?.user) return notEligible;
+  const botId = client.user.id;
 
-  // 2. Must be in a guild text/announcement/thread channel
+  // 2. Ignore messages without an author, bots, webhooks, system messages, and self
+  if (!message.author) return notEligible;
+  if (message.author.bot || message.webhookId || message.system) return notEligible;
+  if (message.author.id === botId) return notEligible;
+
+  // 3. Must be in a guild text/announcement/thread channel
   if (!message.guildId) return notEligible;
 
-  // 3. AI Service must be active and enabled
+  // 4. AI Service must be active and enabled
   if (!aiService.isEnabled()) return notEligible;
 
-  const botId = client.user.id;
-  const isDirectMention = message.mentions.users.has(botId);
-
-  // 4. Check if directly replying to a message authored by Chief Meow
+  // 5. Check if directly replying to a message authored by Chief Meow
   let isReplyToBot = false;
+  let isReplyToOther = false;
+
   if (message.reference?.messageId) {
-    let refMsg = message.channel.messages.cache.get(message.reference.messageId);
-    if (!refMsg && typeof message.channel.messages?.fetch === 'function') {
+    let refMsg = message.channel?.messages?.cache?.get(message.reference.messageId);
+    if (!refMsg && typeof message.channel?.messages?.fetch === 'function') {
       refMsg = await message.channel.messages
         .fetch(message.reference.messageId)
         .catch(() => undefined);
     }
-    if (refMsg?.author?.id === botId) {
-      isReplyToBot = true;
+    if (refMsg) {
+      if (refMsg.author?.id === botId) {
+        isReplyToBot = true;
+      } else {
+        isReplyToOther = true;
+      }
+    } else {
+      // If reference messageId exists but cannot be verified as bot, treat as non-bot reply
+      isReplyToOther = true;
     }
   }
 
-  // 5. Check if continuing an existing active conversation session
+  // 6. Check Direct Mention
+  // Explicit mention in content (<@botId> or <@!botId>) or mentions.users has botId without being an unrelated reply ping
+  const mentionRegex = new RegExp(`<@!?${botId}>`);
+  const hasExplicitMentionInContent = mentionRegex.test(message.content || '');
+  const hasUserMention = Boolean(message.mentions?.users?.has(botId));
+  const isDirectMention = hasExplicitMentionInContent || (hasUserMention && !isReplyToOther);
+
+  // 7. Check Conversation Continuation
+  // Only eligible if NOT a direct mention and NOT a direct reply to the bot
   let isContinuation = false;
   if (!isDirectMention && !isReplyToBot) {
-    // If user mentioned someone else, or replied to someone else, do not intercept
-    const hasOtherMentions =
-      message.mentions.users.size > 0 && !message.mentions.users.has(botId);
-    const hasOtherReply = Boolean(message.reference?.messageId) && !isReplyToBot;
-
-    if (!hasOtherMentions && !hasOtherReply) {
-      isContinuation = aiService.hasActiveContinuation(
-        message.guildId,
-        message.channelId,
-        message.author.id,
-      );
+    // If user is replying to someone else or an unverified message, do not intercept
+    if (isReplyToOther || Boolean(message.reference?.messageId)) {
+      return notEligible;
     }
+
+    // If message pings @everyone or @here, do not intercept
+    if (message.mentions?.everyone) {
+      return notEligible;
+    }
+
+    // If message mentions any roles, do not intercept
+    if (message.mentions?.roles && message.mentions.roles.size > 0) {
+      return notEligible;
+    }
+
+    // If message mentions any other user, do not intercept
+    if (message.mentions?.users && message.mentions.users.size > 0) {
+      return notEligible;
+    }
+
+    // If message content is empty or whitespace, do not intercept
+    if (!message.content || !message.content.trim()) {
+      return notEligible;
+    }
+
+    // Check strict session in memory for this exact (guildId, channelId, author.id)
+    isContinuation = aiService.hasActiveContinuation(
+      message.guildId,
+      message.channelId,
+      message.author.id,
+    );
   }
 
   if (!isDirectMention && !isReplyToBot && !isContinuation) {
@@ -83,10 +120,14 @@ export async function shouldRespondToMessage(
   }
 
   // Clean prompt
-  let cleanPrompt = cleanUserPrompt(message.content, botId);
+  let cleanPrompt = cleanUserPrompt(message.content || '', botId);
   if (!cleanPrompt) {
-    // User just pinged the bot with no text
-    cleanPrompt = 'bhai';
+    if (isDirectMention || isReplyToBot) {
+      // User just pinged or replied to the bot with no text
+      cleanPrompt = 'bhai';
+    } else {
+      return notEligible;
+    }
   }
 
   return {

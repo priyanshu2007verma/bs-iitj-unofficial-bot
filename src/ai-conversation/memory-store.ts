@@ -70,7 +70,7 @@ export class AiMemoryStore {
         channelId,
         userId,
         messages: [],
-        lastActiveTimestamp: Date.now(),
+        lastActiveTimestamp: 0,
       };
       this.conversations.set(key, ctx);
     }
@@ -120,7 +120,8 @@ export class AiMemoryStore {
 
   /**
    * Checks whether the user has an active conversational session in this channel
-   * within the continuation window (e.g., 2 minutes).
+   * within the continuation window (e.g., 2 minutes / 120 seconds).
+   * Requires a valid previous interaction (at least 1 completed exchange, i.e. 2 messages).
    */
   hasActiveContinuationSession(
     guildId: string,
@@ -130,10 +131,11 @@ export class AiMemoryStore {
   ): boolean {
     const key = this.buildKey(guildId, channelId, userId);
     const ctx = this.conversations.get(key);
-    if (!ctx || ctx.messages.length === 0) {
+    if (!ctx || ctx.messages.length < 2) {
       return false;
     }
-    return Date.now() - ctx.lastActiveTimestamp <= continuationWindowMs;
+    const elapsed = Date.now() - ctx.lastActiveTimestamp;
+    return elapsed >= 0 && elapsed <= continuationWindowMs;
   }
 
   /**
