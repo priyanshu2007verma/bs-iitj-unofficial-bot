@@ -1,0 +1,668 @@
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import {
+  AiMemoryStore,
+  getMsUntilNextMidnightIST,
+} from '../src/ai-conversation/memory-store.js';
+import {
+  CHIEF_MEOW_SYSTEM_PROMPT,
+  buildPromptMessages,
+} from '../src/ai-conversation/personality.js';
+import { AiClient } from '../src/ai-conversation/ai-client.js';
+import {
+  AiConversationService,
+  DISCORD_MESSAGE_MAX_LENGTH,
+} from '../src/ai-conversation/ai-conversation.service.js';
+import type { AiConversationConfig } from '../src/ai-conversation/types.js';
+import {
+  shouldRespondToMessage,
+  cleanUserPrompt,
+  handleMessageCreate,
+} from '../src/events/messageCreate.js';
+import { Message, Client, ChannelType } from 'discord.js';
+
+describe('Chief Meow — Savage Batchmate AI Conversation System', () => {
+  const sampleGuildId = '1538571109430075432';
+  const sampleChannelId = '100000000000000001';
+  const sampleBotId = '1558854087108464670';
+  const userA = '200000000000000001';
+  const userB = '200000000000000002';
+
+  const baseConfig: AiConversationConfig = {
+    enabled: true,
+    provider: 'gemini',
+    apiKey: 'mock-gemini-api-key',
+    model: 'gemini-1.5-flash',
+    baseUrl: undefined,
+    timeoutMs: 5000,
+    userCooldownSeconds: 3,
+    maxContextExchanges: 5,
+    maxResponseTokens: 200,
+    dailyUserLimit: 10,
+    continuationWindowMs: 60000, // 1 minute
+  };
+
+  describe('1. Temporary In-Memory Store & Reset Behavior', () => {
+    let memory: AiMemoryStore;
+
+    beforeEach(() => {
+      memory = new AiMemoryStore(false); // disable auto-schedulers in test
+    });
+
+    afterEach(() => {
+      memory.destroy();
+    });
+
+    it('scopes conversation context strictly per guild, channel, and user', () => {
+      memory.addExchange(sampleGuildId, sampleChannelId, userA, 'hello', 'sup', 5);
+      memory.addExchange(sampleGuildId, sampleChannelId, userB, 'who are you', 'chief', 5);
+      memory.addExchange(sampleGuildId, 'other-channel', userA, 'channel 2', 'reply 2', 5);
+
+      const ctxUserA = memory.getContext(sampleGuildId, sampleChannelId, userA);
+      const ctxUserB = memory.getContext(sampleGuildId, sampleChannelId, userB);
+      const ctxUserAChan2 = memory.getContext(sampleGuildId, 'other-channel', userA);
+
+      expect(ctxUserA.messages).toHaveLength(2);
+      expect(ctxUserA.messages[0].content).toBe('hello');
+      expect(ctxUserA.messages[1].content).toBe('sup');
+
+      expect(ctxUserB.messages).toHaveLength(2);
+      expect(ctxUserB.messages[0].content).toBe('who are you');
+
+      expect(ctxUserAChan2.messages).toHaveLength(2);
+      expect(ctxUserAChan2.messages[0].content).toBe('channel 2');
+    });
+
+    it('enforces maximum context exchanges using a sliding window', () => {
+      const maxExchanges = 3; // total 6 messages max
+      for (let i = 1; i <= 5; i++) {
+        memory.addExchange(
+          sampleGuildId,
+          sampleChannelId,
+          userA,
+          `question ${i}`,
+          `answer ${i}`,
+          maxExchanges,
+        );
+      }
+
+      const ctx = memory.getContext(sampleGuildId, sampleChannelId, userA);
+      expect(ctx.messages).toHaveLength(6);
+      expect(ctx.messages[0].content).toBe('question 3');
+      expect(ctx.messages[1].content).toBe('answer 3');
+      expect(ctx.messages[4].content).toBe('question 5');
+      expect(ctx.messages[5].content).toBe('answer 5');
+    });
+
+    it('detects active continuation sessions and honors the continuation window', () => {
+      expect(
+        memory.hasActiveContinuationSession(sampleGuildId, sampleChannelId, userA, 60000),
+      ).toBe(false);
+
+      memory.addExchange(sampleGuildId, sampleChannelId, userA, 'kal class hai kya', 'nahi bhai', 5);
+
+      expect(
+        memory.hasActiveContinuationSession(sampleGuildId, sampleChannelId, userA, 60000),
+      ).toBe(true);
+
+      // Other user in same channel has no continuation session
+      expect(
+        memory.hasActiveContinuationSession(sampleGuildId, sampleChannelId, userB, 60000),
+      ).toBe(false);
+    });
+
+    it('enforces per-user cooldown correctly', () => {
+      expect(memory.checkCooldown(userA, 3).inCooldown).toBe(false);
+
+      memory.recordRequestTimestamp(userA);
+
+      const check1 = memory.checkCooldown(userA, 3);
+      expect(check1.inCooldown).toBe(true);
+      expect(check1.remainingMs).toBeGreaterThan(0);
+
+      // User B should not be affected by User A's cooldown
+      expect(memory.checkCooldown(userB, 3).inCooldown).toBe(false);
+    });
+
+    it('tracks and limits daily requests per user', () => {
+      const limit = 3;
+      expect(memory.isDailyLimitReached(userA, limit)).toBe(false);
+
+      memory.incrementDailyCount(userA);
+      memory.incrementDailyCount(userA);
+      expect(memory.isDailyLimitReached(userA, limit)).toBe(false);
+
+      memory.incrementDailyCount(userA);
+      expect(memory.isDailyLimitReached(userA, limit)).toBe(true);
+      expect(memory.getDailyCount(userA)).toBe(3);
+
+      // User B count is separate
+      expect(memory.getDailyCount(userB)).toBe(0);
+    });
+
+    it('prevents concurrent in-flight requests for the same user', () => {
+      expect(memory.acquireInFlight(userA)).toBe(true);
+      expect(memory.acquireInFlight(userA)).toBe(false); // Second acquire fails
+
+      // Different user succeeds
+      expect(memory.acquireInFlight(userB)).toBe(true);
+
+      memory.releaseInFlight(userA);
+      expect(memory.acquireInFlight(userA)).toBe(true);
+      memory.releaseInFlight(userA);
+      memory.releaseInFlight(userB);
+    });
+
+    it('clears all memory on daily reset or process restart with zero persistent residue', () => {
+      memory.addExchange(sampleGuildId, sampleChannelId, userA, 'msg', 'reply', 5);
+      memory.recordRequestTimestamp(userA);
+      memory.incrementDailyCount(userA);
+      memory.acquireInFlight(userB);
+
+      expect(memory.conversationCount).toBe(1);
+      expect(memory.userCount).toBe(1);
+
+      // Daily reset triggered
+      memory.clearAllMemory();
+
+      expect(memory.conversationCount).toBe(0);
+      expect(memory.userCount).toBe(0);
+      expect(memory.checkCooldown(userA, 5).inCooldown).toBe(false);
+      expect(memory.isDailyLimitReached(userA, 1)).toBe(false);
+      expect(memory.acquireInFlight(userB)).toBe(true);
+      memory.releaseInFlight(userB);
+    });
+
+    it('calculates milliseconds until midnight IST (UTC+5:30) accurately', () => {
+      const now = new Date('2026-11-25T10:00:00.000Z'); // 15:30 IST
+      const ms = getMsUntilNextMidnightIST(now);
+
+      // Should be 8.5 hours remaining = 8.5 * 3600 * 1000 = 30,600,000 ms
+      expect(ms).toBe(30600000);
+    });
+
+    it('prunes stale conversations older than TTL', () => {
+      memory.addExchange(sampleGuildId, sampleChannelId, userA, 'old', 'reply', 5);
+      const ctx = memory.getContext(sampleGuildId, sampleChannelId, userA);
+      ctx.lastActiveTimestamp = Date.now() - (25 * 60 * 60 * 1000); // 25 hours ago
+
+      memory.addExchange(sampleGuildId, sampleChannelId, userB, 'fresh', 'reply', 5);
+
+      const pruned = memory.pruneStaleConversations(24 * 60 * 60 * 1000);
+      expect(pruned).toBe(1);
+      expect(memory.conversationCount).toBe(1);
+      expect(memory.hasActiveContinuationSession(sampleGuildId, sampleChannelId, userA, 60000)).toBe(false);
+    });
+  });
+
+  describe('2. Personality Engine & Prompt Construction', () => {
+    it('contains savage persona traits and safety boundaries in system prompt', () => {
+      expect(CHIEF_MEOW_SYSTEM_PROMPT).toContain('Chief Meow');
+      expect(CHIEF_MEOW_SYSTEM_PROMPT).toContain('savage');
+      expect(CHIEF_MEOW_SYSTEM_PROMPT).toContain('friendly toxicity');
+      expect(CHIEF_MEOW_SYSTEM_PROMPT).toContain('Hinglish');
+      expect(CHIEF_MEOW_SYSTEM_PROMPT).toContain('No Hate Speech');
+      expect(CHIEF_MEOW_SYSTEM_PROMPT).toContain('No Self-Harm');
+      expect(CHIEF_MEOW_SYSTEM_PROMPT).toContain('Consent & Boundaries');
+    });
+
+    it('formats conversation turns and attaches username correctly', () => {
+      const history = [
+        { role: 'user' as const, content: 'Bhai kal quiz hai' },
+        { role: 'assistant' as const, content: 'Tension mat le, fail sab honge 💀' },
+      ];
+
+      const promptMsgs = buildPromptMessages(
+        CHIEF_MEOW_SYSTEM_PROMPT,
+        history,
+        'Aryan',
+        'kuch padh le',
+      );
+
+      expect(promptMsgs[0].role).toBe('system');
+      expect(promptMsgs[1].role).toBe('user');
+      expect(promptMsgs[1].content).toBe('Bhai kal quiz hai');
+      expect(promptMsgs[2].role).toBe('assistant');
+      expect(promptMsgs[2].content).toBe('Tension mat le, fail sab honge 💀');
+      expect(promptMsgs[3].role).toBe('user');
+      expect(promptMsgs[3].content).toBe('Aryan: kuch padh le');
+    });
+  });
+
+  describe('3. External AI Client (Gemini & OpenAI Providers)', () => {
+    afterEach(() => {
+      vi.restoreAllMocks();
+    });
+
+    it('generates completion using Google Gemini REST format', async () => {
+      const client = new AiClient({
+        ...baseConfig,
+        provider: 'gemini',
+      });
+
+      const mockResponse = {
+        candidates: [
+          {
+            content: {
+              parts: [{ text: 'Padhai kar le bhai, back lag jayegi 💀' }],
+            },
+          },
+        ],
+      };
+
+      const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue({
+        ok: true,
+        json: async () => mockResponse,
+      } as unknown as Response);
+
+      const reply = await client.generateCompletion([
+        { role: 'system', content: 'test prompt' },
+        { role: 'user', content: 'hello' },
+      ]);
+
+      expect(reply).toBe('Padhai kar le bhai, back lag jayegi 💀');
+      expect(fetchSpy).toHaveBeenCalledWith(
+        expect.stringContaining('generativelanguage.googleapis.com'),
+        expect.objectContaining({
+          method: 'POST',
+        }),
+      );
+    });
+
+    it('generates completion using OpenAI/Groq compatible chat completions format', async () => {
+      const client = new AiClient({
+        ...baseConfig,
+        provider: 'groq',
+        model: 'llama-3.3-70b-versatile',
+      });
+
+      const mockResponse = {
+        choices: [
+          {
+            message: { content: 'Bas tere future ki tarah unstable hoon 🗿' },
+          },
+        ],
+      };
+
+      const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue({
+        ok: true,
+        json: async () => mockResponse,
+      } as unknown as Response);
+
+      const reply = await client.generateCompletion([
+        { role: 'system', content: 'test prompt' },
+        { role: 'user', content: 'kya haal hai' },
+      ]);
+
+      expect(reply).toBe('Bas tere future ki tarah unstable hoon 🗿');
+      expect(fetchSpy).toHaveBeenCalledWith(
+        expect.stringContaining('api.groq.com/openai/v1/chat/completions'),
+        expect.objectContaining({
+          headers: expect.objectContaining({
+            Authorization: 'Bearer mock-gemini-api-key',
+          }),
+        }),
+      );
+    });
+
+    it('throws when API key is missing', async () => {
+      const client = new AiClient({
+        ...baseConfig,
+        apiKey: undefined,
+      });
+
+      await expect(
+        client.generateCompletion([{ role: 'user', content: 'hi' }]),
+      ).rejects.toThrow('AI API key is missing');
+    });
+
+    it('handles HTTP error responses from AI provider', async () => {
+      const client = new AiClient(baseConfig);
+
+      vi.spyOn(globalThis, 'fetch').mockResolvedValue({
+        ok: false,
+        status: 429,
+        statusText: 'Too Many Requests',
+        text: async () => 'Rate limit exceeded',
+      } as unknown as Response);
+
+      await expect(
+        client.generateCompletion([{ role: 'user', content: 'hi' }]),
+      ).rejects.toThrow('Gemini API returned status 429: Too Many Requests');
+    });
+  });
+
+  describe('4. AI Conversation Service Core Orchestration', () => {
+    let service: AiConversationService;
+    let memory: AiMemoryStore;
+    let client: AiClient;
+
+    beforeEach(() => {
+      memory = new AiMemoryStore(false);
+      client = new AiClient(baseConfig);
+      service = new AiConversationService(baseConfig, memory, client);
+    });
+
+    afterEach(() => {
+      service.stop();
+      vi.restoreAllMocks();
+    });
+
+    it('returns disabled if feature is toggled off or apiKey is missing', async () => {
+      const disabledService = new AiConversationService(
+        { ...baseConfig, enabled: false },
+        memory,
+        client,
+      );
+      expect(disabledService.isEnabled()).toBe(false);
+
+      const res = await disabledService.handleMessage({
+        guildId: sampleGuildId,
+        channelId: sampleChannelId,
+        userId: userA,
+        username: 'TestUser',
+        userMessage: 'hi',
+        isDirectMention: true,
+        isReplyToBot: false,
+      });
+      expect(res.success).toBe(false);
+      expect(res.reason).toBe('disabled');
+    });
+
+    it('successfully processes message and stores exchange in context', async () => {
+      vi.spyOn(client, 'generateCompletion').mockResolvedValue('Legendary planning bhai 🗿');
+
+      const res = await service.handleMessage({
+        guildId: sampleGuildId,
+        channelId: sampleChannelId,
+        userId: userA,
+        username: 'Rohan',
+        userMessage: 'kal exam hai',
+        isDirectMention: true,
+        isReplyToBot: false,
+      });
+
+      expect(res.success).toBe(true);
+      expect(res.replyText).toBe('Legendary planning bhai 🗿');
+
+      const ctx = memory.getContext(sampleGuildId, sampleChannelId, userA);
+      expect(ctx.messages).toHaveLength(2);
+      expect(ctx.messages[0].content).toBe('kal exam hai');
+      expect(ctx.messages[1].content).toBe('Legendary planning bhai 🗿');
+    });
+
+    it('rejects message when user is on cooldown', async () => {
+      memory.recordRequestTimestamp(userA);
+
+      const res = await service.handleMessage({
+        guildId: sampleGuildId,
+        channelId: sampleChannelId,
+        userId: userA,
+        username: 'Rohan',
+        userMessage: 'spammed message',
+        isDirectMention: true,
+        isReplyToBot: false,
+      });
+
+      expect(res.success).toBe(false);
+      expect(res.reason).toBe('cooldown');
+      expect(res.cooldownRemainingMs).toBeGreaterThan(0);
+    });
+
+    it('returns savage quota notification when user reaches daily limit', async () => {
+      for (let i = 0; i < baseConfig.dailyUserLimit; i++) {
+        memory.incrementDailyCount(userA);
+      }
+
+      const res = await service.handleMessage({
+        guildId: sampleGuildId,
+        channelId: sampleChannelId,
+        userId: userA,
+        username: 'Rohan',
+        userMessage: 'one more message',
+        isDirectMention: true,
+        isReplyToBot: false,
+      });
+
+      expect(res.success).toBe(true);
+      expect(res.reason).toBe('daily_limit');
+      expect(res.replyText).toContain('quota khatam');
+    });
+
+    it('handles AI provider errors gracefully with witty fallback message', async () => {
+      vi.spyOn(client, 'generateCompletion').mockRejectedValue(new Error('AI Server Down'));
+
+      const res = await service.handleMessage({
+        guildId: sampleGuildId,
+        channelId: sampleChannelId,
+        userId: userA,
+        username: 'Rohan',
+        userMessage: 'hello',
+        isDirectMention: true,
+        isReplyToBot: false,
+      });
+
+      expect(res.success).toBe(false);
+      expect(res.reason).toBe('error');
+      expect(res.replyText).toContain('Dimag hang ho gaya mera');
+    });
+
+    it('enforces Discord message 2000 character limit', async () => {
+      const veryLongReply = 'x'.repeat(2500);
+      vi.spyOn(client, 'generateCompletion').mockResolvedValue(veryLongReply);
+
+      const res = await service.handleMessage({
+        guildId: sampleGuildId,
+        channelId: sampleChannelId,
+        userId: userA,
+        username: 'Rohan',
+        userMessage: 'give long story',
+        isDirectMention: true,
+        isReplyToBot: false,
+      });
+
+      expect(res.success).toBe(true);
+      expect(res.replyText?.length).toBeLessThanOrEqual(DISCORD_MESSAGE_MAX_LENGTH);
+      expect(res.replyText?.endsWith('...')).toBe(true);
+    });
+  });
+
+  describe('5. Discord Message Triggers & Safety Filter (messageCreate)', () => {
+    let service: AiConversationService;
+    let memory: AiMemoryStore;
+    let mockClient: Client;
+
+    beforeEach(() => {
+      memory = new AiMemoryStore(false);
+      const clientObj = new AiClient(baseConfig);
+      service = new AiConversationService(baseConfig, memory, clientObj);
+
+      mockClient = {
+        user: { id: sampleBotId },
+      } as unknown as Client;
+    });
+
+    afterEach(() => {
+      service.stop();
+      vi.restoreAllMocks();
+    });
+
+    it('ignores bot messages to prevent bot-to-bot loops', async () => {
+      const message = {
+        author: { bot: true, id: 'bot-123' },
+        guildId: sampleGuildId,
+        channelId: sampleChannelId,
+        content: `<@${sampleBotId}> hello`,
+        mentions: { users: new Map([[sampleBotId, {}]]) },
+      } as unknown as Message;
+
+      const check = await shouldRespondToMessage(message, mockClient, service);
+      expect(check.shouldRespond).toBe(false);
+    });
+
+    it('ignores webhook and system messages', async () => {
+      const webhookMsg = {
+        author: { bot: false, id: userA },
+        webhookId: 'webhook-999',
+        guildId: sampleGuildId,
+        content: `<@${sampleBotId}> hello`,
+      } as unknown as Message;
+
+      const check = await shouldRespondToMessage(webhookMsg, mockClient, service);
+      expect(check.shouldRespond).toBe(false);
+    });
+
+    it('ignores messages authored by Chief Meow itself', async () => {
+      const selfMsg = {
+        author: { bot: false, id: sampleBotId },
+        guildId: sampleGuildId,
+        content: 'I am talking to myself',
+      } as unknown as Message;
+
+      const check = await shouldRespondToMessage(selfMsg, mockClient, service);
+      expect(check.shouldRespond).toBe(false);
+    });
+
+    it('triggers when Chief Meow is directly mentioned and cleans prompt', async () => {
+      const message = {
+        author: { bot: false, id: userA },
+        guildId: sampleGuildId,
+        channelId: sampleChannelId,
+        content: `<@${sampleBotId}> bhai kya haal hai?`,
+        mentions: { users: new Map([[sampleBotId, {}]]) },
+      } as unknown as Message;
+
+      const check = await shouldRespondToMessage(message, mockClient, service);
+      expect(check.shouldRespond).toBe(true);
+      expect(check.isDirectMention).toBe(true);
+      expect(check.cleanPrompt).toBe('bhai kya haal hai?');
+    });
+
+    it('triggers when replying directly to a message authored by Chief Meow', async () => {
+      const message = {
+        author: { bot: false, id: userA },
+        guildId: sampleGuildId,
+        channelId: sampleChannelId,
+        content: 'chal jhoota',
+        mentions: { users: new Map() },
+        reference: { messageId: 'ref-msg-1' },
+        channel: {
+          messages: {
+            cache: new Map([
+              [
+                'ref-msg-1',
+                { author: { id: sampleBotId }, content: 'Chief Meow message' },
+              ],
+            ]),
+          },
+        },
+      } as unknown as Message;
+
+      const check = await shouldRespondToMessage(message, mockClient, service);
+      expect(check.shouldRespond).toBe(true);
+      expect(check.isReplyToBot).toBe(true);
+      expect(check.cleanPrompt).toBe('chal jhoota');
+    });
+
+    it('triggers as natural conversation continuation within active session window', async () => {
+      // Establish active session
+      memory.addExchange(
+        sampleGuildId,
+        sampleChannelId,
+        userA,
+        'bhai kal exam hai',
+        'aur prep aaj yaad aayi?',
+        5,
+      );
+
+      const followUpMsg = {
+        author: { bot: false, id: userA },
+        guildId: sampleGuildId,
+        channelId: sampleChannelId,
+        content: 'toh kya karun ab?',
+        mentions: { users: new Map() },
+      } as unknown as Message;
+
+      const check = await shouldRespondToMessage(followUpMsg, mockClient, service);
+      expect(check.shouldRespond).toBe(true);
+      expect(check.isDirectMention).toBe(false);
+      expect(check.isReplyToBot).toBe(false);
+      expect(check.cleanPrompt).toBe('toh kya karun ab?');
+    });
+
+    it('does NOT trigger on unrelated messages between other members', async () => {
+      // User B sends an ordinary message with no mention and no active session
+      const ordinaryMsg = {
+        author: { bot: false, id: userB },
+        guildId: sampleGuildId,
+        channelId: sampleChannelId,
+        content: 'anyone ready for lunch?',
+        mentions: { users: new Map() },
+      } as unknown as Message;
+
+      const check = await shouldRespondToMessage(ordinaryMsg, mockClient, service);
+      expect(check.shouldRespond).toBe(false);
+    });
+
+    it('does NOT trigger continuation when message mentions someone else or replies to someone else', async () => {
+      // User A has an active session, but is now replying to User B
+      memory.addExchange(sampleGuildId, sampleChannelId, userA, 'hey', 'sup', 5);
+
+      const replyingToOtherMsg = {
+        author: { bot: false, id: userA },
+        guildId: sampleGuildId,
+        channelId: sampleChannelId,
+        content: 'are you coming?',
+        mentions: { users: new Map([[userB, {}]]) }, // Mentions User B
+        reference: { messageId: 'user-b-msg' },
+        channel: {
+          messages: {
+            cache: new Map([['user-b-msg', { author: { id: userB } }]]),
+          },
+        },
+      } as unknown as Message;
+
+      const check = await shouldRespondToMessage(replyingToOtherMsg, mockClient, service);
+      expect(check.shouldRespond).toBe(false);
+    });
+
+    it('cleans various Discord mention formats cleanly', () => {
+      expect(cleanUserPrompt(`<@${sampleBotId}> hello`, sampleBotId)).toBe('hello');
+      expect(cleanUserPrompt(`<@!${sampleBotId}> what is up?`, sampleBotId)).toBe('what is up?');
+      expect(cleanUserPrompt(`hey <@${sampleBotId}> check this`, sampleBotId)).toBe('hey  check this');
+    });
+
+    it('executes handleMessageCreate, sends typing indicator and replies to user', async () => {
+      const sendTypingMock = vi.fn().mockResolvedValue(undefined);
+      const replyMock = vi.fn().mockResolvedValue(undefined);
+
+      vi.spyOn(service, 'handleMessage').mockResolvedValue({
+        success: true,
+        replyText: 'Bas tere academic future ki tarah unstable hoon 💀',
+      });
+
+      const message = {
+        author: { bot: false, id: userA, username: 'Student1' },
+        member: { displayName: 'Student1' },
+        guildId: sampleGuildId,
+        channelId: sampleChannelId,
+        content: `<@${sampleBotId}> kya haal hai`,
+        mentions: { users: new Map([[sampleBotId, {}]]) },
+        channel: {
+          type: ChannelType.GuildText,
+          sendTyping: sendTypingMock,
+        },
+        reply: replyMock,
+      } as unknown as Message;
+
+      await handleMessageCreate(message, mockClient, service);
+
+      expect(sendTypingMock).toHaveBeenCalled();
+      expect(replyMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          content: 'Bas tere academic future ki tarah unstable hoon 💀',
+          allowedMentions: { repliedUser: true },
+        }),
+      );
+    });
+  });
+});

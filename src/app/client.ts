@@ -32,6 +32,11 @@ import {
   getActiveMembershipCampaignService,
   setActiveMembershipCampaignService,
 } from '../membership-campaign/index.js';
+import {
+  AiConversationService,
+  getActiveAiConversationService,
+  setActiveAiConversationService,
+} from '../ai-conversation/index.js';
 
 let activeWorker: SchedulerWorker | null = null;
 let activeHealthServer: HealthServer | null = null;
@@ -39,12 +44,14 @@ let activeHealthServer: HealthServer | null = null;
 export { getActiveSchedulerWorker, setActiveSchedulerWorker };
 
 export function createDiscordClient(): Client {
-  // Use minimum required Gateway intents for slash commands, member notifications, and voice state tracking
+  // Use required Gateway intents for slash commands, notifications, voice tracking, and AI conversations
   const client = new Client({
     intents: [
       GatewayIntentBits.Guilds,
       GatewayIntentBits.GuildMembers,
       GatewayIntentBits.GuildVoiceStates,
+      GatewayIntentBits.GuildMessages,
+      GatewayIntentBits.MessageContent,
     ],
   });
 
@@ -109,6 +116,17 @@ export function setupGracefulShutdown(client: Client): void {
         if (activeCampaignService) {
           activeCampaignService.stopAutoChecker();
           setActiveMembershipCampaignService(null);
+        }
+      } catch {
+        // Ignored during shutdown
+      }
+
+      // 2e. Stop Chief Meow AI Conversation service
+      try {
+        const activeAiService = getActiveAiConversationService();
+        if (activeAiService) {
+          activeAiService.stop();
+          setActiveAiConversationService(null);
         }
       } catch {
         // Ignored during shutdown
@@ -240,6 +258,38 @@ export async function startBot(config: Config): Promise<Client> {
       } catch (campaignErr) {
         logger.warn('Failed to start Membership Campaign background checker on startup', {
           error: campaignErr instanceof Error ? campaignErr.message : String(campaignErr),
+        });
+      }
+
+      // Initialize Chief Meow Savage Batchmate AI Conversation Service
+      try {
+        const aiService = new AiConversationService({
+          enabled: config.AI_CONVERSATION_ENABLED,
+          provider: config.AI_PROVIDER,
+          apiKey: config.AI_API_KEY,
+          model: config.AI_MODEL,
+          baseUrl: config.AI_BASE_URL,
+          timeoutMs: config.AI_REQUEST_TIMEOUT_MS,
+          userCooldownSeconds: config.AI_USER_COOLDOWN_SECONDS,
+          maxContextExchanges: config.AI_MAX_CONTEXT_EXCHANGES,
+          maxResponseTokens: config.AI_MAX_RESPONSE_TOKENS,
+          dailyUserLimit: config.AI_DAILY_USER_LIMIT,
+          continuationWindowMs: (config.AI_CONTINUATION_WINDOW_SECONDS || 120) * 1000,
+        });
+        setActiveAiConversationService(aiService);
+        if (aiService.isEnabled()) {
+          logger.info('Chief Meow AI Conversation system initialized and active', {
+            provider: config.AI_PROVIDER,
+            model: config.AI_MODEL,
+          });
+        } else {
+          logger.info(
+            'Chief Meow AI Conversation system initialized (inactive: disabled or missing API key)',
+          );
+        }
+      } catch (aiErr) {
+        logger.warn('Failed to initialize AI Conversation Service on startup', {
+          error: aiErr instanceof Error ? aiErr.message : String(aiErr),
         });
       }
     } catch (err) {
