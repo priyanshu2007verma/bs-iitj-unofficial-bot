@@ -366,12 +366,17 @@ describe('Chief Meow — Savage Batchmate AI Conversation System', () => {
               { role: 'system', content: 'test prompt' },
               { role: 'user', content: 'hello groq' },
             ],
-            max_tokens: 300,
             temperature: 0.85,
-            reasoning_format: 'hidden',
+            include_reasoning: false,
+            max_completion_tokens: 300,
           }),
         }),
       );
+
+      const sentBody = JSON.parse(fetchSpy.mock.calls[0][1]?.body as string);
+      expect(sentBody.include_reasoning).toBe(false);
+      expect(sentBody.reasoning_format).toBeUndefined();
+      expect(sentBody.max_completion_tokens).toBe(300);
     });
 
     it('never leaks internal reasoning to Discord when reasoning field is present in Groq response', async () => {

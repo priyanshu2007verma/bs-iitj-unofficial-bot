@@ -116,13 +116,18 @@ export class AiClient {
     const body: Record<string, unknown> = {
       model,
       messages,
-      max_tokens: this.config.maxResponseTokens,
       temperature: 0.85,
     };
 
-    // Groq reasoning configuration: hide reasoning so final answer is returned cleanly without consuming tokens
+    // Groq GPT-OSS reasoning configuration:
+    // Official Groq documentation specifies include_reasoning: false for openai/gpt-oss-20b
+    // (reasoning_format is not supported on this model; never send both together).
+    // Prefer max_completion_tokens for reasoning model completion limits.
     if (this.config.provider === 'groq') {
-      body.reasoning_format = 'hidden';
+      body.include_reasoning = false;
+      body.max_completion_tokens = this.config.maxResponseTokens;
+    } else {
+      body.max_tokens = this.config.maxResponseTokens;
     }
 
     const response = await fetch(url, {
