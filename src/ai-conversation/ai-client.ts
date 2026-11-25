@@ -120,12 +120,13 @@ export class AiClient {
     };
 
     // Groq GPT-OSS reasoning configuration:
-    // Official Groq documentation specifies include_reasoning: false for openai/gpt-oss-20b
-    // (reasoning_format is not supported on this model; never send both together).
-    // Prefer max_completion_tokens for reasoning model completion limits.
+    // Official Groq documentation specifies include_reasoning: false and reasoning_effort: "low"
+    // for openai/gpt-oss-20b (reasoning_format is not supported on this model; never send both together).
+    // Prefer max_completion_tokens (1024) for reasoning model completion limits.
     if (this.config.provider === 'groq') {
       body.include_reasoning = false;
-      body.max_completion_tokens = this.config.maxResponseTokens;
+      body.reasoning_effort = 'low';
+      body.max_completion_tokens = this.config.maxResponseTokens || 1024;
     } else {
       body.max_tokens = this.config.maxResponseTokens;
     }

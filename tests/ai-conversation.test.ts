@@ -323,14 +323,14 @@ describe('Chief Meow — Savage Batchmate AI Conversation System', () => {
       );
     });
 
-    it('generates completion using GroqCloud with model openai/gpt-oss-20b', async () => {
+    it('generates completion using GroqCloud with model openai/gpt-oss-20b, reasoning_effort: low, and max_completion_tokens: 1024', async () => {
       const client = new AiClient({
         ...baseConfig,
         provider: 'groq',
         model: 'openai/gpt-oss-20b',
         baseUrl: 'https://api.groq.com/openai/v1',
         apiKey: 'gsk_mock_groq_api_key',
-        maxResponseTokens: 300,
+        maxResponseTokens: 1024,
       });
 
       const mockResponse = {
@@ -368,15 +368,17 @@ describe('Chief Meow — Savage Batchmate AI Conversation System', () => {
             ],
             temperature: 0.85,
             include_reasoning: false,
-            max_completion_tokens: 300,
+            reasoning_effort: 'low',
+            max_completion_tokens: 1024,
           }),
         }),
       );
 
       const sentBody = JSON.parse(fetchSpy.mock.calls[0][1]?.body as string);
       expect(sentBody.include_reasoning).toBe(false);
+      expect(sentBody.reasoning_effort).toBe('low');
       expect(sentBody.reasoning_format).toBeUndefined();
-      expect(sentBody.max_completion_tokens).toBe(300);
+      expect(sentBody.max_completion_tokens).toBe(1024);
     });
 
     it('never leaks internal reasoning to Discord when reasoning field is present in Groq response', async () => {
@@ -1317,11 +1319,12 @@ describe('Chief Meow — Savage Batchmate AI Conversation System', () => {
       expect(parsed.AI_DAILY_USER_LIMIT).toBe(20);
     });
 
-    it('defaults to Groq provider with openai/gpt-oss-20b model and Groq endpoint', () => {
+    it('defaults to Groq provider with openai/gpt-oss-20b model, Groq endpoint, and 1024 max tokens', () => {
       const parsed = configSchema.parse(validMinimalEnv);
       expect(parsed.AI_PROVIDER).toBe('groq');
       expect(parsed.AI_MODEL).toBe('openai/gpt-oss-20b');
       expect(parsed.AI_BASE_URL).toBe('https://api.groq.com/openai/v1');
+      expect(parsed.AI_MAX_RESPONSE_TOKENS).toBe(1024);
     });
   });
 });

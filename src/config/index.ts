@@ -123,7 +123,7 @@ export const configSchema = z
     AI_REQUEST_TIMEOUT_MS: z.coerce.number().int().positive().default(15000),
     AI_USER_COOLDOWN_SECONDS: z.coerce.number().int().nonnegative().default(4),
     AI_MAX_CONTEXT_EXCHANGES: z.coerce.number().int().positive().max(50).default(15),
-    AI_MAX_RESPONSE_TOKENS: z.coerce.number().int().positive().max(2000).default(300),
+    AI_MAX_RESPONSE_TOKENS: z.coerce.number().int().positive().max(2000).default(1024),
     AI_DAILY_USER_LIMIT: z.coerce.number().int().positive().default(20),
     AI_CONTINUATION_WINDOW_SECONDS: z.coerce.number().int().positive().default(120),
   })
