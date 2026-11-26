@@ -28,7 +28,6 @@ export interface AiConversationConfig {
   maxContextExchanges: number;
   maxResponseTokens: number;
   dailyUserLimit: number;
-  continuationWindowMs: number;
 }
 
 export interface GenerateReplyOptions {
@@ -38,6 +37,7 @@ export interface GenerateReplyOptions {
   username: string;
   userMessage: string;
   isDirectMention: boolean;
+  isReplyToChiefMeow?: boolean;
   isReplyToBot: boolean;
 }
 

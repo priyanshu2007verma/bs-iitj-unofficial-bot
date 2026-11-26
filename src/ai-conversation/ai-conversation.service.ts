@@ -30,19 +30,6 @@ export class AiConversationService {
   }
 
   /**
-   * Checks whether the user has an ongoing conversational flow in this channel.
-   */
-  hasActiveContinuation(guildId: string, channelId: string, userId: string): boolean {
-    if (!this.isEnabled()) return false;
-    return this.memory.hasActiveContinuationSession(
-      guildId,
-      channelId,
-      userId,
-      this.config.continuationWindowMs,
-    );
-  }
-
-  /**
    * Processes a user interaction and generates Chief Meow's response.
    */
   async handleMessage(options: GenerateReplyOptions): Promise<GenerateReplyResult> {

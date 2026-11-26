@@ -274,7 +274,6 @@ export async function startBot(config: Config): Promise<Client> {
           maxContextExchanges: config.AI_MAX_CONTEXT_EXCHANGES,
           maxResponseTokens: config.AI_MAX_RESPONSE_TOKENS,
           dailyUserLimit: config.AI_DAILY_USER_LIMIT,
-          continuationWindowMs: (config.AI_CONTINUATION_WINDOW_SECONDS || 120) * 1000,
         });
         setActiveAiConversationService(aiService);
         if (aiService.isEnabled()) {

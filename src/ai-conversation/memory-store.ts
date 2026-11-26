@@ -119,23 +119,10 @@ export class AiMemoryStore {
   }
 
   /**
-   * Checks whether the user has an active conversational session in this channel
-   * within the continuation window (e.g., 2 minutes / 120 seconds).
-   * Requires a valid previous interaction (at least 1 completed exchange, i.e. 2 messages).
+   * Checks whether a conversation context exists in memory for this user and channel.
    */
-  hasActiveContinuationSession(
-    guildId: string,
-    channelId: string,
-    userId: string,
-    continuationWindowMs: number,
-  ): boolean {
-    const key = this.buildKey(guildId, channelId, userId);
-    const ctx = this.conversations.get(key);
-    if (!ctx || ctx.messages.length < 2) {
-      return false;
-    }
-    const elapsed = Date.now() - ctx.lastActiveTimestamp;
-    return elapsed >= 0 && elapsed <= continuationWindowMs;
+  hasConversation(guildId: string, channelId: string, userId: string): boolean {
+    return this.conversations.has(this.buildKey(guildId, channelId, userId));
   }
 
   /**

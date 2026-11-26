@@ -125,7 +125,6 @@ export const configSchema = z
     AI_MAX_CONTEXT_EXCHANGES: z.coerce.number().int().positive().max(50).default(15),
     AI_MAX_RESPONSE_TOKENS: z.coerce.number().int().positive().max(2000).default(1024),
     AI_DAILY_USER_LIMIT: z.coerce.number().int().positive().default(20),
-    AI_CONTINUATION_WINDOW_SECONDS: z.coerce.number().int().positive().default(120),
   })
   .superRefine((data, ctx) => {
     const creds = [
