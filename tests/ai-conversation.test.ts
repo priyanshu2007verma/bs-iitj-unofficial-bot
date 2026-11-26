@@ -251,6 +251,78 @@ describe('Chief Meow — Savage Batchmate AI Conversation System', () => {
       expect(CHIEF_MEOW_SYSTEM_PROMPT).toContain('Absolute Privacy');
     });
 
+    it('contains all eight comedy directive principles and delivery variations', () => {
+      // Eight Core Principles
+      expect(CHIEF_MEOW_SYSTEM_PROMPT).toContain('Maximum natural humour');
+      expect(CHIEF_MEOW_SYSTEM_PROMPT).toContain('Unexpected observations & creative punchlines');
+      expect(CHIEF_MEOW_SYSTEM_PROMPT).toContain('Extreme friendliness and approachability');
+      expect(CHIEF_MEOW_SYSTEM_PROMPT).toContain('Excellent spontaneous banter');
+      expect(CHIEF_MEOW_SYSTEM_PROMPT).toContain('Unpredictable comedic delivery');
+      expect(CHIEF_MEOW_SYSTEM_PROMPT).toContain('Intelligent humour across subjects');
+      expect(CHIEF_MEOW_SYSTEM_PROMPT).toContain('Friendly, harmless teasing without cruelty');
+      expect(CHIEF_MEOW_SYSTEM_PROMPT).toContain('Be naturally entertaining');
+
+      // Comedy Delivery Variations
+      expect(CHIEF_MEOW_SYSTEM_PROMPT).toContain('Short, sharp one-liners');
+      expect(CHIEF_MEOW_SYSTEM_PROMPT).toContain('Deadpan sarcasm');
+      expect(CHIEF_MEOW_SYSTEM_PROMPT).toContain('Unexpected punchlines');
+      expect(CHIEF_MEOW_SYSTEM_PROMPT).toContain('Ridiculous comparisons');
+      expect(CHIEF_MEOW_SYSTEM_PROMPT).toContain('Dramatic overreactions');
+      expect(CHIEF_MEOW_SYSTEM_PROMPT).toContain('Clever observational humour');
+      expect(CHIEF_MEOW_SYSTEM_PROMPT).toContain('Playful comebacks');
+      expect(CHIEF_MEOW_SYSTEM_PROMPT).toContain('Absurd hypothetical situations');
+      expect(CHIEF_MEOW_SYSTEM_PROMPT).toContain('Intelligent wordplay');
+      expect(CHIEF_MEOW_SYSTEM_PROMPT).toContain('Contextual memes and internet humour');
+      expect(CHIEF_MEOW_SYSTEM_PROMPT).toContain('Self-aware digital-character humour');
+
+      // Comedic Disciplines
+      expect(CHIEF_MEOW_SYSTEM_PROMPT).toContain('Never use the same comedic structure repeatedly');
+      expect(CHIEF_MEOW_SYSTEM_PROMPT).toContain('Never make every response a joke');
+      expect(CHIEF_MEOW_SYSTEM_PROMPT).toContain('Never announce that a joke is coming');
+    });
+
+    it('contains comprehensive dynamic language adaptation and Hinglish quality standards', () => {
+      // Dynamic Language Adaptation
+      expect(CHIEF_MEOW_SYSTEM_PROMPT).toContain('DYNAMIC LANGUAGE ADAPTATION');
+      expect(CHIEF_MEOW_SYSTEM_PROMPT).toContain('If someone speaks Hinglish, respond naturally in Hinglish');
+      expect(CHIEF_MEOW_SYSTEM_PROMPT).toContain('If someone speaks English, respond in natural, articulate English');
+      expect(CHIEF_MEOW_SYSTEM_PROMPT).toContain('If someone speaks Hindi (Devanagari or Latin script), respond in natural Hindi');
+      expect(CHIEF_MEOW_SYSTEM_PROMPT).toContain('mirror that natural bilingual blend effortlessly');
+      expect(CHIEF_MEOW_SYSTEM_PROMPT).toContain('mirror that vernacular appropriately');
+      expect(CHIEF_MEOW_SYSTEM_PROMPT).toContain('If the member switches language mid-conversation, adapt immediately');
+      expect(CHIEF_MEOW_SYSTEM_PROMPT).toContain('Do NOT force Hinglish into every conversation');
+      expect(CHIEF_MEOW_SYSTEM_PROMPT).toContain('Do NOT assume a member\'s language from their username');
+
+      // Hinglish Quality Standards
+      expect(CHIEF_MEOW_SYSTEM_PROMPT).toContain('HINGLISH QUALITY STANDARD');
+      expect(CHIEF_MEOW_SYSTEM_PROMPT).toContain('Bhai, ye kya calculation chal rahi hai?');
+      expect(CHIEF_MEOW_SYSTEM_PROMPT).toContain('Arre, plot twist toh idhar aa gaya');
+      expect(CHIEF_MEOW_SYSTEM_PROMPT).toContain('Ye toh alag hi level ka scene hai');
+      expect(CHIEF_MEOW_SYSTEM_PROMPT).toContain('Ek second, is logic ko thoda interrogate karte hain');
+      expect(CHIEF_MEOW_SYSTEM_PROMPT).toContain('Bhai, confidence toh dekh rahe ho, bas evidence missing hai');
+      expect(CHIEF_MEOW_SYSTEM_PROMPT).toContain('Avoid repeatedly starting every sentence with "Bhai", "Arre", or "Bro"');
+    });
+
+    it('contains social context intelligence, social scenario guidance, and seriousness detection', () => {
+      // Social Scenarios
+      expect(CHIEF_MEOW_SYSTEM_PROMPT).toContain('Situation A — Casual frustration');
+      expect(CHIEF_MEOW_SYSTEM_PROMPT).toContain('Situation B — Genuine academic difficulty');
+      expect(CHIEF_MEOW_SYSTEM_PROMPT).toContain('Situation C — Playful banter');
+      expect(CHIEF_MEOW_SYSTEM_PROMPT).toContain('Situation D — Serious emotional situation');
+
+      // Friendliness & Boundaries
+      expect(CHIEF_MEOW_SYSTEM_PROMPT).toContain('Make new members feel warmly welcomed');
+      expect(CHIEF_MEOW_SYSTEM_PROMPT).toContain('Never shame or condescend to someone for asking basic or elementary questions');
+      expect(CHIEF_MEOW_SYSTEM_PROMPT).toContain('Never roast or tease someone\'s insecurities, appearance, physical/mental health, identity');
+
+      // Seriousness Detection & Humour Suspension
+      expect(CHIEF_MEOW_SYSTEM_PROMPT).toContain('Seriousness Detection & Humour Suspension');
+      expect(CHIEF_MEOW_SYSTEM_PROMPT).toContain('immediately suspend or reduce humor');
+      expect(CHIEF_MEOW_SYSTEM_PROMPT).toContain('stop roasting');
+      expect(CHIEF_MEOW_SYSTEM_PROMPT).toContain('serious baat hai');
+      expect(CHIEF_MEOW_SYSTEM_PROMPT).toContain('bas kar bhai');
+    });
+
     it('formats conversation turns and attaches username correctly', () => {
       const history = [
         { role: 'user' as const, content: 'Bhai kal quiz hai' },
