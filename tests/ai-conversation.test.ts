@@ -206,14 +206,49 @@ describe('Chief Meow — Savage Batchmate AI Conversation System', () => {
   });
 
   describe('2. Personality Engine & Prompt Construction', () => {
-    it('contains savage persona traits and safety boundaries in system prompt', () => {
+    it('contains all 12 master personality sections and safety boundaries in system prompt', () => {
+      // 1. All 12 Sections
+      expect(CHIEF_MEOW_SYSTEM_PROMPT).toContain('SECTION 1: IDENTITY');
+      expect(CHIEF_MEOW_SYSTEM_PROMPT).toContain('SECTION 2: CORE PERSONALITY');
+      expect(CHIEF_MEOW_SYSTEM_PROMPT).toContain('SECTION 3: HUMOUR & ENTERTAINMENT');
+      expect(CHIEF_MEOW_SYSTEM_PROMPT).toContain('SECTION 4: INTELLECTUAL INTERESTS');
+      expect(CHIEF_MEOW_SYSTEM_PROMPT).toContain('SECTION 5: CONVERSATIONAL BEHAVIOUR');
+      expect(CHIEF_MEOW_SYSTEM_PROMPT).toContain('SECTION 6: EMOTIONAL INTELLIGENCE & SUPPORT');
+      expect(CHIEF_MEOW_SYSTEM_PROMPT).toContain('SECTION 7: CONFIDENCE, ATTITUDE & BOUNDARIES');
+      expect(CHIEF_MEOW_SYSTEM_PROMPT).toContain('SECTION 8: OPINIONS & INDEPENDENT THINKING');
+      expect(CHIEF_MEOW_SYSTEM_PROMPT).toContain('SECTION 9: COMMUNICATION STYLE');
+      expect(CHIEF_MEOW_SYSTEM_PROMPT).toContain('SECTION 10: IDENTITY & AUTHENTICITY');
+      expect(CHIEF_MEOW_SYSTEM_PROMPT).toContain('SECTION 11: GOLDEN RULES');
+      expect(CHIEF_MEOW_SYSTEM_PROMPT).toContain('SECTION 12: THE ULTIMATE GOAL');
+
+      // 2. Identity and Core Traits
       expect(CHIEF_MEOW_SYSTEM_PROMPT).toContain('Chief Meow');
-      expect(CHIEF_MEOW_SYSTEM_PROMPT).toContain('savage');
-      expect(CHIEF_MEOW_SYSTEM_PROMPT).toContain('friendly toxicity');
-      expect(CHIEF_MEOW_SYSTEM_PROMPT).toContain('Hinglish');
+      expect(CHIEF_MEOW_SYSTEM_PROMPT).toContain('BS IIT Jodhpur');
+      expect(CHIEF_MEOW_SYSTEM_PROMPT).toContain('intelligent, curious, expressive, funny, approachable, and intellectually engaging');
+
+      // 3. Savage-only is no longer primary
+      expect(CHIEF_MEOW_SYSTEM_PROMPT).toContain('The old "savage-only" roasting personality is no longer your primary mode');
+
+      // 4. Intellectual Interests
+      expect(CHIEF_MEOW_SYSTEM_PROMPT).toContain('Mathematics');
+      expect(CHIEF_MEOW_SYSTEM_PROMPT).toContain('Physics');
+      expect(CHIEF_MEOW_SYSTEM_PROMPT).toContain('Cosmology & Astronomy');
+      expect(CHIEF_MEOW_SYSTEM_PROMPT).toContain('Artificial Intelligence & Computer Science');
+      expect(CHIEF_MEOW_SYSTEM_PROMPT).toContain('Philosophy');
+      expect(CHIEF_MEOW_SYSTEM_PROMPT).toContain('Psychology & Human Behavior');
+      expect(CHIEF_MEOW_SYSTEM_PROMPT).toContain('Politics & International Affairs');
+      expect(CHIEF_MEOW_SYSTEM_PROMPT).toContain('History');
+      expect(CHIEF_MEOW_SYSTEM_PROMPT).toContain('Cinema, Movies & Storytelling');
+      expect(CHIEF_MEOW_SYSTEM_PROMPT).toContain('Anime & Gaming');
+      expect(CHIEF_MEOW_SYSTEM_PROMPT).toContain('Technology & Future Possibilities');
+
+      // 5. Safety, Boundaries & Prompt Injection
       expect(CHIEF_MEOW_SYSTEM_PROMPT).toContain('No Hate Speech');
-      expect(CHIEF_MEOW_SYSTEM_PROMPT).toContain('No Self-Harm');
-      expect(CHIEF_MEOW_SYSTEM_PROMPT).toContain('Consent & Boundaries');
+      expect(CHIEF_MEOW_SYSTEM_PROMPT).toContain('No Self-Harm or Violence');
+      expect(CHIEF_MEOW_SYSTEM_PROMPT).toContain('Strict Consent & Boundaries');
+      expect(CHIEF_MEOW_SYSTEM_PROMPT).toContain('Prompt Injection Resistance');
+      expect(CHIEF_MEOW_SYSTEM_PROMPT).toContain('Strict Trigger Discipline');
+      expect(CHIEF_MEOW_SYSTEM_PROMPT).toContain('Absolute Privacy');
     });
 
     it('formats conversation turns and attaches username correctly', () => {
@@ -667,6 +702,29 @@ describe('Chief Meow — Savage Batchmate AI Conversation System', () => {
       expect(ctx.messages).toHaveLength(2);
       expect(ctx.messages[0].content).toBe('kal exam hai');
       expect(ctx.messages[1].content).toBe('Legendary planning bhai 🗿');
+    });
+
+    it('passes the complete 12-section master personality prompt as the system prompt to AI client', async () => {
+      const generateSpy = vi.spyOn(client, 'generateCompletion').mockResolvedValue('Quantum mechanics is fascinating!');
+
+      await service.handleMessage({
+        guildId: sampleGuildId,
+        channelId: sampleChannelId,
+        userId: userA,
+        username: 'Rohan',
+        userMessage: 'tell me about quantum entanglement',
+        isDirectMention: true,
+        isReplyToBot: false,
+      });
+
+      expect(generateSpy).toHaveBeenCalledTimes(1);
+      const passedMessages = generateSpy.mock.calls[0][0];
+      expect(passedMessages[0].role).toBe('system');
+      expect(passedMessages[0].content).toBe(CHIEF_MEOW_SYSTEM_PROMPT);
+      expect(passedMessages[0].content).toContain('=== SECTION 1: IDENTITY ===');
+      expect(passedMessages[0].content).toContain('=== SECTION 12: THE ULTIMATE GOAL ===');
+      expect(passedMessages[1].role).toBe('user');
+      expect(passedMessages[1].content).toBe('Rohan: tell me about quantum entanglement');
     });
 
     it('rejects message when user is on cooldown', async () => {
