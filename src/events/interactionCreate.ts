@@ -23,6 +23,7 @@ import {
   MembershipCampaignRepository,
   MembershipCampaignService,
 } from '../membership-campaign/index.js';
+import { GamesService, getActiveGamesService } from '../games/index.js';
 import { getPool } from '../database/pool.js';
 import { logger } from '../shared/logger.js';
 
@@ -423,6 +424,13 @@ export function registerInteractionCreateEvent(client: Client): void {
         if (interaction.customId === LEADERBOARD_REFRESH_BUTTON_ID) {
           const leaderboardService = new LeaderboardPanelService();
           await leaderboardService.handleRefreshButton(interaction);
+          return;
+        }
+
+        // Handle Games System interactive buttons (game:*)
+        if (interaction.customId.startsWith('game:')) {
+          const gamesService = getActiveGamesService() ?? new GamesService();
+          await gamesService.handleButtonInteraction(interaction);
           return;
         }
 

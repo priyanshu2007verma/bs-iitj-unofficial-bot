@@ -37,6 +37,12 @@ import {
   getActiveAiConversationService,
   setActiveAiConversationService,
 } from '../ai-conversation/index.js';
+import {
+  GamesRepository,
+  GamesService,
+  getActiveGamesService,
+  setActiveGamesService,
+} from '../games/index.js';
 
 let activeWorker: SchedulerWorker | null = null;
 let activeHealthServer: HealthServer | null = null;
@@ -127,6 +133,17 @@ export function setupGracefulShutdown(client: Client): void {
         if (activeAiService) {
           activeAiService.stop();
           setActiveAiConversationService(null);
+        }
+      } catch {
+        // Ignored during shutdown
+      }
+
+      // 2f. Stop Games System expiration sweeper
+      try {
+        const activeGamesService = getActiveGamesService();
+        if (activeGamesService) {
+          activeGamesService.stopExpirationSweeper();
+          setActiveGamesService(null);
         }
       } catch {
         // Ignored during shutdown
@@ -289,6 +306,18 @@ export async function startBot(config: Config): Promise<Client> {
       } catch (aiErr) {
         logger.warn('Failed to initialize AI Conversation Service on startup', {
           error: aiErr instanceof Error ? aiErr.message : String(aiErr),
+        });
+      }
+
+      // Start Games System expiration sweeper
+      try {
+        const gamesRepo = new GamesRepository(pool);
+        const gamesService = new GamesService(gamesRepo);
+        gamesService.startExpirationSweeper(client);
+        setActiveGamesService(gamesService);
+      } catch (gamesErr) {
+        logger.warn('Failed to start Games System expiration sweeper on startup', {
+          error: gamesErr instanceof Error ? gamesErr.message : String(gamesErr),
         });
       }
     } catch (err) {
