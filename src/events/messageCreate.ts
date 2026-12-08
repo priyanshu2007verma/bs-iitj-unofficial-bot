@@ -1,5 +1,8 @@
 import { Client, Message, Events, ChannelType } from 'discord.js';
 import { logger } from '../shared/logger.js';
+import { isPoolInitialized } from '../database/pool.js';
+import { isAuthorizedStaff } from '../shared/permissions.js';
+import { AutoModService } from '../moderation/index.js';
 import {
   getActiveAiConversationService,
   AiConversationService,
@@ -182,11 +185,41 @@ export function registerMessageCreateEvent(
   client: Client,
   aiServiceOverride?: AiConversationService,
 ): void {
+  const autoMod = new AutoModService();
+
   client.on(Events.MessageCreate, async (message: Message) => {
     try {
+      if (isPoolInitialized() && message.guild) {
+        const isStaff = isAuthorizedStaff({
+          guild: message.guild,
+          guildId: message.guildId,
+          user: message.author,
+          member: message.member,
+        } as unknown as import('discord.js').Interaction);
+        const deletedOrActioned = await autoMod.handleMessage(message, isStaff);
+        if (deletedOrActioned) {
+          return;
+        }
+      }
       await handleMessageCreate(message, client, aiServiceOverride);
     } catch (err) {
       logger.error('[MESSAGE_CREATE] Unhandled error processing message event', err);
+    }
+  });
+
+  client.on(Events.MessageUpdate, async (_oldMessage, newMessage) => {
+    try {
+      if (isPoolInitialized() && newMessage.guild && newMessage.author) {
+        const isStaff = isAuthorizedStaff({
+          guild: newMessage.guild,
+          guildId: newMessage.guildId,
+          user: newMessage.author,
+          member: newMessage.member,
+        } as unknown as import('discord.js').Interaction);
+        await autoMod.handleMessage(newMessage, isStaff);
+      }
+    } catch (err) {
+      logger.error('[MESSAGE_UPDATE] Unhandled error in AutoMod', err);
     }
   });
 }

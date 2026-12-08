@@ -16,6 +16,11 @@ import { EconomyRepository } from '../economy/repositories/economy.repository.js
 import { EconomyService } from '../economy/services/economy.service.js';
 import { GamesService, getActiveGamesService } from '../games/index.js';
 import {
+  AutoModConfigUpdateSchema,
+  ModerationRepository,
+  ModerationService,
+} from '../moderation/index.js';
+import {
   ControlPanelRepository,
   type CustomMessagePayload,
 } from './control-panel.repository.js';
@@ -784,6 +789,130 @@ export async function handleControlPanelRoutes(params: {
 
     sendJson(res, 200, { ok: true });
     return true;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Moderation Cases & Auto-Mod Config (/api/moderation/*)
+  // ---------------------------------------------------------------------------
+  if (pathname === '/api/moderation/cases' && method === 'GET') {
+    if (!auth.isStaff) {
+      sendJson(res, 403, { error: 'Forbidden: Staff role required.' });
+      return true;
+    }
+    const modRepo = new ModerationRepository(pool);
+    const cases = await modRepo.getRecentCases(guildId, 50);
+    sendJson(res, 200, { cases });
+    return true;
+  }
+
+  const pardonMatch = pathname.match(/^\/api\/moderation\/cases\/(\d+)\/pardon$/);
+  if (pardonMatch && method === 'POST') {
+    if (!auth.isStaff) {
+      sendJson(res, 403, { error: 'Forbidden: Staff role required.' });
+      return true;
+    }
+    const caseNumber = Number.parseInt(pardonMatch[1]!, 10);
+    const raw = (await readJsonBody(req)) as { reason?: string };
+    const reason = raw.reason?.trim() || 'Pardoned via Web Dashboard';
+    const guild = client.guilds.cache.get(guildId);
+    if (!guild) {
+      sendJson(res, 503, { error: 'Guild unavailable.' });
+      return true;
+    }
+
+    const modRepo = new ModerationRepository(pool);
+    const modService = new ModerationService(modRepo);
+    const updated = await modService.pardonCase({
+      guild,
+      caseNumber,
+      moderatorId: auth.session.userId,
+      reason,
+    });
+    if (!updated) {
+      sendJson(res, 404, { error: `Case #${caseNumber} not found.` });
+      return true;
+    }
+
+    await repo.recordAuditLog({
+      guildId,
+      actorId: auth.session.userId,
+      actorTag,
+      action: 'MOD_CASE_PARDONED',
+      target: `#${caseNumber}`,
+      details: { reason },
+    });
+
+    sendJson(res, 200, { case: updated });
+    return true;
+  }
+
+  if (pathname === '/api/moderation/automod') {
+    if (!isControlPanelAdmin(auth.tier)) {
+      sendJson(res, 403, { error: 'Forbidden: Founder or Ops Lead role required.' });
+      return true;
+    }
+
+    const modRepo = new ModerationRepository(pool);
+    const guild = client.guilds.cache.get(guildId);
+
+    if (method === 'GET') {
+      const config = await modRepo.getAutoModConfig(guildId, true);
+      const roles = guild
+        ? Array.from(guild.roles.cache.values())
+            .filter((r) => r.id !== guild.id)
+            .sort((a, b) => b.position - a.position)
+            .map((r) => ({ id: r.id, name: r.name, colorHex: r.hexColor }))
+        : [];
+      const channels = guild
+        ? Array.from(guild.channels.cache.values())
+            .filter(
+              (c) =>
+                c.type === ChannelType.GuildText ||
+                c.type === ChannelType.GuildAnnouncement,
+            )
+            .map((c) => ({ id: c.id, name: c.name }))
+        : [];
+
+      sendJson(res, 200, { config, roles, channels });
+      return true;
+    }
+
+    if (method === 'PUT') {
+      const raw = await readJsonBody(req);
+      const parsed = AutoModConfigUpdateSchema.safeParse(raw);
+      if (!parsed.success) {
+        sendJson(res, 400, {
+          error: parsed.error.errors[0]?.message ?? 'Invalid Auto-Mod config payload.',
+        });
+        return true;
+      }
+
+      const saved = await modRepo.upsertAutoModConfig(
+        {
+          guildId,
+          enabled: parsed.data.enabled,
+          modLogChannelId: parsed.data.modLogChannelId ?? null,
+          dmOnPunish: parsed.data.dmOnPunish,
+          reasonAliases: parsed.data.reasonAliases,
+          rules: parsed.data.rules,
+          joinGate: parsed.data.joinGate,
+          updatedBy: auth.session.userId,
+        },
+        guild?.name,
+      );
+
+      await repo.recordAuditLog({
+        guildId,
+        actorId: auth.session.userId,
+        actorTag,
+        action: 'AUTOMOD_CONFIG_UPDATED',
+        target: 'guild_automod_config',
+        details: { enabled: saved.enabled },
+      });
+
+      sendJson(res, 200, { config: saved });
+      return true;
+    }
   }
 
   return false;

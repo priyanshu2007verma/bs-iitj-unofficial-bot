@@ -58,6 +58,76 @@ export function isAuthorizedStaff(
   return false;
 }
 
+function getMemberRoleIds(
+  interaction:
+    | ChatInputCommandInteraction
+    | import('discord.js').ButtonInteraction
+    | import('discord.js').Interaction,
+): string[] {
+  const member = interaction.member;
+  if (!member || !('roles' in member) || !member.roles) return [];
+  if (Array.isArray(member.roles)) return member.roles;
+  if ('cache' in member.roles && member.roles.cache) {
+    return Array.from(member.roles.cache.keys());
+  }
+  return [];
+}
+
+export function isStaffOrNightMod(
+  interaction:
+    | ChatInputCommandInteraction
+    | import('discord.js').ButtonInteraction
+    | import('discord.js').Interaction,
+  roleConfig?: {
+    founderRoleId?: string | null;
+    managementRoleId?: string | null;
+    moderatorRoleId?: string | null;
+    nightModRoleId?: string | null;
+  } | null,
+): boolean {
+  if (isAuthorizedStaff(interaction)) return true;
+  if (!roleConfig) return false;
+  const roles = getMemberRoleIds(interaction);
+  return [
+    roleConfig.founderRoleId,
+    roleConfig.managementRoleId,
+    roleConfig.moderatorRoleId,
+    roleConfig.nightModRoleId,
+  ].some((id) => Boolean(id && roles.includes(id)));
+}
+
+export function isManagementOrAbove(
+  interaction:
+    | ChatInputCommandInteraction
+    | import('discord.js').ButtonInteraction
+    | import('discord.js').Interaction,
+  roleConfig?: {
+    founderRoleId?: string | null;
+    managementRoleId?: string | null;
+  } | null,
+): boolean {
+  if (isAuthorizedStaff(interaction)) return true;
+  if (!roleConfig) return false;
+  const roles = getMemberRoleIds(interaction);
+  return [roleConfig.founderRoleId, roleConfig.managementRoleId].some((id) =>
+    Boolean(id && roles.includes(id)),
+  );
+}
+
+export function isFounderOrOwner(
+  interaction:
+    | ChatInputCommandInteraction
+    | import('discord.js').ButtonInteraction
+    | import('discord.js').Interaction,
+  roleConfig?: { founderRoleId?: string | null } | null,
+): boolean {
+  if (!interaction.guild) return false;
+  if (interaction.guild.ownerId === interaction.user?.id) return true;
+  if (isAuthorizedStaff(interaction)) return true;
+  if (!roleConfig?.founderRoleId) return false;
+  return getMemberRoleIds(interaction).includes(roleConfig.founderRoleId);
+}
+
 /**
  * Throws an explicit error or logs an unauthorized attempt.
  */

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Activity,
   BookOpen,
+  Gavel,
   Layers,
   MessageSquarePlus,
   Shield,
@@ -21,6 +22,7 @@ import { LandingPage } from './pages/LandingPage';
 import { LeaderboardPage } from './pages/LeaderboardPage';
 import { MembersPage } from './pages/MembersPage';
 import { MessagesPage } from './pages/MessagesPage';
+import { ModerationPage } from './pages/ModerationPage';
 import { ModulesPage } from './pages/ModulesPage';
 import { OverviewPage } from './pages/OverviewPage';
 import { PersonalPage } from './pages/PersonalPage';
@@ -50,6 +52,11 @@ const PAGE_META: Record<TabId, { group: string; title: string; subtitle: string 
     group: 'Operations',
     title: 'Bot Console',
     subtitle: 'Execute administrative bot actions and announcements with live logs',
+  },
+  moderation: {
+    group: 'Operations',
+    title: 'Moderation & Auto-Mod',
+    subtitle: 'Configure Auto-Mod filters, Join Gate, reason aliases, and moderation cases',
   },
   messages: {
     group: 'Automation',
@@ -178,6 +185,13 @@ export default function App() {
       },
       { id: 'console', label: 'Bot Console', group: 'OPERATIONS', icon: Terminal, visible: isControlAdmin },
       {
+        id: 'moderation',
+        label: 'Moderation & Auto-Mod',
+        group: 'OPERATIONS',
+        icon: Gavel,
+        visible: Boolean(user?.isStaff),
+      },
+      {
         id: 'messages',
         label: 'Message Builder',
         group: 'AUTOMATION',
@@ -274,6 +288,9 @@ export default function App() {
             <CommandsPage onToast={pushToast} initialSearch={cmdSearchSeed} />
           )}
           {activeTab === 'console' && isControlAdmin && <ConsolePage onToast={pushToast} />}
+          {activeTab === 'moderation' && user.isStaff && (
+            <ModerationPage isControlAdmin={isControlAdmin} onToast={pushToast} />
+          )}
           {activeTab === 'messages' && isControlAdmin && <MessagesPage onToast={pushToast} />}
           {activeTab === 'modules' && isControlAdmin && <ModulesPage onToast={pushToast} />}
           {activeTab === 'roles' && user.isFounder && <RolesPage onToast={pushToast} />}

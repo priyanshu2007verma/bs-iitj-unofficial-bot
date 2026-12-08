@@ -4,6 +4,7 @@ export type TabId =
   | 'overview'
   | 'commands'
   | 'console'
+  | 'moderation'
   | 'messages'
   | 'modules'
   | 'roles'
