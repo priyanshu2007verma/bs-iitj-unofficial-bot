@@ -22,6 +22,58 @@ export interface AuthUser {
   isFounder: boolean;
 }
 
+export interface OverviewData {
+  botOnline: boolean;
+  uptimeSeconds: number;
+  gatewayPingMs: number;
+  dbHealthy: boolean;
+  memberCount: number;
+  totalBucksSupply: string;
+  activeGames: number;
+  pendingReviews: number;
+}
+
+export interface MySummaryData {
+  walletBalance: string;
+  bankBalance: string;
+  gameStats: {
+    gamesPlayed: number;
+    gamesWon: number;
+    currentStreak: number;
+    bestStreak: number;
+    totalBucksWon: string;
+  };
+  upcomingSchedule: Array<{
+    id: string;
+    title: string;
+    type: string;
+    subjectCode: string | null;
+    startTime: string;
+    endTime?: string | null;
+    location?: string | null;
+  }>;
+}
+
+export interface LeaderboardData {
+  leaderboard: Array<{
+    rank: number;
+    userId: string;
+    displayName: string;
+    walletBalance: string;
+    bankBalance?: string;
+  }>;
+  recentGames: Array<{
+    id: string;
+    gameType: string;
+    status: string;
+    hostName?: string;
+    opponentName?: string | null;
+    winnerName: string | null;
+    betAmount: string;
+    updatedAt?: string;
+  }>;
+}
+
 export interface CommandOptionDef {
   name: string;
   description?: string;
@@ -48,6 +100,23 @@ export interface GuildRoleBrief {
   name: string;
   colorHex: string;
 }
+
+export interface GuildRoleItem extends GuildRoleBrief {
+  position: number;
+  managed?: boolean;
+  aboveBot: boolean;
+}
+
+export type RoleConfigFields = {
+  founderRoleId: string | null;
+  managementRoleId: string | null;
+  moderatorRoleId: string | null;
+  nightModRoleId: string | null;
+  verifiedRoleId: string | null;
+  dualDegreeRoleId: string | null;
+  probationRoleId: string | null;
+  cipherRoleId: string | null;
+};
 
 export interface GuildChannelBrief {
   id: string;
@@ -102,10 +171,29 @@ export interface MemberItem {
   walletBalance: string;
 }
 
+export interface PendingResource {
+  id: string;
+  title: string;
+  subjectCode: string;
+  category: string;
+  resourceType?: string;
+  driveUrl?: string | null;
+  urlOrFileName?: string;
+  contributorId?: string;
+  createdAt?: string;
+}
+
 export interface AuditLogEntry {
   id: string;
   actorTag: string;
   action: string;
   target: string | null;
   createdAt: string;
+}
+
+export interface ToastItem {
+  id: string;
+  type: 'success' | 'error' | 'info';
+  title: string;
+  description?: string;
 }

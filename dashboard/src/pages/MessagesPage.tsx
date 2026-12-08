@@ -1,0 +1,432 @@
+import { useCallback, useEffect, useState } from 'react';
+import { Plus, Save, Send, Trash2 } from 'lucide-react';
+import type {
+  CustomMessageButton,
+  CustomMessageItem,
+  GuildChannelBrief,
+  GuildRoleBrief,
+  ToastItem,
+} from '../types';
+
+const COLOR_SWATCHES = ['#5865F2', '#10B981', '#F59E0B', '#F43F5E', '#8B5CF6', '#06B6D4'];
+
+const DISCORD_BTN_STYLES: Record<CustomMessageButton['style'], string> = {
+  Primary: 'bg-[#5865F2] hover:bg-[#4752C4] text-white',
+  Secondary: 'bg-[#4E5058] hover:bg-[#6D6F78] text-white',
+  Success: 'bg-[#248046] hover:bg-[#1A6334] text-white',
+  Danger: 'bg-[#DA373C] hover:bg-[#A12828] text-white',
+};
+
+export function MessagesPage({
+  onToast,
+}: {
+  onToast: (t: Omit<ToastItem, 'id'>) => void;
+}) {
+  const [messages, setMessages] = useState<CustomMessageItem[]>([]);
+  const [roles, setRoles] = useState<GuildRoleBrief[]>([]);
+  const [channels, setChannels] = useState<GuildChannelBrief[]>([]);
+  const [editingId, setEditingId] = useState<string | undefined>(undefined);
+  const [isPublished, setIsPublished] = useState(false);
+
+  const [name, setName] = useState('Role Selector Panel');
+  const [channelId, setChannelId] = useState('');
+  const [title, setTitle] = useState('Choose Your Community Roles');
+  const [description, setDescription] = useState(
+    'Click a button below to toggle your server roles or receive quick information.',
+  );
+  const [color, setColor] = useState('#5865F2');
+  const [footer, setFooter] = useState('Chancellor Shiba — IITJ BS Control Center');
+  const [buttons, setButtons] = useState<CustomMessageButton[]>([
+    { label: 'Get Role', style: 'Primary', actionType: 'toggle_role', roleId: null, replyText: null },
+  ]);
+  const [busy, setBusy] = useState(false);
+
+  const load = useCallback(async () => {
+    const res = await fetch('/api/messages', { credentials: 'include' });
+    if (res.ok) {
+      const data = (await res.json()) as {
+        messages: CustomMessageItem[];
+        roles: GuildRoleBrief[];
+        channels: GuildChannelBrief[];
+      };
+      setMessages(data.messages);
+      setRoles(data.roles);
+      setChannels(data.channels);
+      setChannelId((prev) => prev || data.channels[0]?.id || '');
+    }
+  }, []);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  const handleSave = async (): Promise<string | null> => {
+    setBusy(true);
+    try {
+      const res = await fetch('/api/messages', {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: editingId,
+          name,
+          channelId: channelId || null,
+          payload: { title, description, color, footer, buttons },
+        }),
+      });
+      const data = (await res.json()) as { message?: CustomMessageItem; error?: string };
+      if (!res.ok || !data.message) {
+        onToast({ type: 'error', title: 'Failed to save draft', description: data.error });
+        return null;
+      }
+      setEditingId(data.message.id);
+      setIsPublished(Boolean(data.message.discordMessageId));
+      onToast({ type: 'success', title: 'Draft saved', description: data.message.name });
+      await load();
+      return data.message.id;
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handlePublish = async () => {
+    const id = editingId ?? (await handleSave());
+    if (!id) return;
+    setBusy(true);
+    try {
+      const res = await fetch(`/api/messages/${encodeURIComponent(id)}/publish`, {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ channelId }),
+      });
+      const data = (await res.json()) as { discordMessageId?: string; error?: string };
+      if (res.ok) {
+        setIsPublished(true);
+        onToast({
+          type: 'success',
+          title: isPublished ? 'Live message updated' : 'Published to Discord',
+          description: `Message ID: ${data.discordMessageId}`,
+        });
+        await load();
+      } else {
+        onToast({ type: 'error', title: 'Publish failed', description: data.error });
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="grid grid-cols-1 xl:grid-cols-12 gap-6">
+      {/* Left: Studio Editor */}
+      <div className="xl:col-span-7 obsidian-card rounded-xl p-5 space-y-4">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div>
+            <label className="block text-xs font-medium text-[#A1A1AA] mb-1">Panel Name</label>
+            <input
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              className="obsidian-input w-full rounded-lg px-3 py-2 text-xs"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-medium text-[#A1A1AA] mb-1">Target Channel</label>
+            <select
+              value={channelId}
+              onChange={(e) => setChannelId(e.target.value)}
+              className="obsidian-input w-full rounded-lg px-3 py-2 text-xs"
+            >
+              {channels.map((ch) => (
+                <option key={ch.id} value={ch.id}>
+                  #{ch.name}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end">
+          <div className="sm:col-span-2">
+            <label className="block text-xs font-medium text-[#A1A1AA] mb-1">Embed Title</label>
+            <input
+              value={title}
+              onChange={(e) => setTitle(e.target.value)}
+              className="obsidian-input w-full rounded-lg px-3 py-2 text-xs"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-medium text-[#A1A1AA] mb-1">Accent Color</label>
+            <div className="flex items-center gap-1.5">
+              {COLOR_SWATCHES.map((swatch) => (
+                <button
+                  key={swatch}
+                  type="button"
+                  onClick={() => setColor(swatch)}
+                  className={`h-6 w-6 rounded-md border transition ${
+                    color.toUpperCase() === swatch ? 'border-white scale-110' : 'border-white/10'
+                  }`}
+                  style={{ backgroundColor: swatch }}
+                  aria-label={`Select color ${swatch}`}
+                />
+              ))}
+            </div>
+          </div>
+        </div>
+
+        <div>
+          <label className="block text-xs font-medium text-[#A1A1AA] mb-1">
+            Markdown Description
+          </label>
+          <textarea
+            rows={3}
+            value={description}
+            onChange={(e) => setDescription(e.target.value)}
+            className="obsidian-input w-full rounded-lg px-3 py-2 text-xs"
+          />
+        </div>
+
+        <div>
+          <label className="block text-xs font-medium text-[#A1A1AA] mb-1">Footer Text</label>
+          <input
+            value={footer}
+            onChange={(e) => setFooter(e.target.value)}
+            className="obsidian-input w-full rounded-lg px-3 py-2 text-xs"
+          />
+        </div>
+
+        {/* Interactive Buttons */}
+        <div className="pt-2 border-t border-white/[0.07] space-y-2.5">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-semibold text-[#E4E4E7]">
+              Interactive Buttons ({buttons.length}/5)
+            </span>
+            {buttons.length < 5 && (
+              <button
+                onClick={() =>
+                  setButtons((prev) => [
+                    ...prev,
+                    {
+                      label: 'New Button',
+                      style: 'Secondary',
+                      actionType: 'toggle_role',
+                      roleId: null,
+                    },
+                  ])
+                }
+                className="inline-flex items-center gap-1 text-xs font-medium text-indigo-400 hover:text-indigo-300"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                Add Button
+              </button>
+            )}
+          </div>
+
+          <div className="space-y-2">
+            {buttons.map((btn, idx) => (
+              <div
+                key={idx}
+                className="rounded-lg bg-[#09090B] border border-white/[0.07] p-3 space-y-2"
+              >
+                <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
+                  <input
+                    value={btn.label}
+                    onChange={(e) =>
+                      setButtons((prev) =>
+                        prev.map((b, i) => (i === idx ? { ...b, label: e.target.value } : b)),
+                      )
+                    }
+                    placeholder="Button label"
+                    className="obsidian-input sm:col-span-5 rounded px-2.5 py-1.5 text-xs"
+                  />
+                  <select
+                    value={btn.style}
+                    onChange={(e) =>
+                      setButtons((prev) =>
+                        prev.map((b, i) =>
+                          i === idx
+                            ? { ...b, style: e.target.value as CustomMessageButton['style'] }
+                            : b,
+                        ),
+                      )
+                    }
+                    className="obsidian-input sm:col-span-3 rounded px-2 py-1.5 text-xs"
+                  >
+                    <option value="Primary">Blurple</option>
+                    <option value="Secondary">Gray</option>
+                    <option value="Success">Green</option>
+                    <option value="Danger">Red</option>
+                  </select>
+                  <select
+                    value={btn.actionType}
+                    onChange={(e) =>
+                      setButtons((prev) =>
+                        prev.map((b, i) =>
+                          i === idx
+                            ? {
+                                ...b,
+                                actionType: e.target.value as CustomMessageButton['actionType'],
+                              }
+                            : b,
+                        ),
+                      )
+                    }
+                    className="obsidian-input sm:col-span-3 rounded px-2 py-1.5 text-xs"
+                  >
+                    <option value="toggle_role">Toggle Role</option>
+                    <option value="reply">Ephemeral Reply</option>
+                  </select>
+                  <button
+                    onClick={() => setButtons((prev) => prev.filter((_, i) => i !== idx))}
+                    className="sm:col-span-1 flex items-center justify-center text-[#71717A] hover:text-rose-400"
+                    aria-label="Remove button"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+
+                {btn.actionType === 'toggle_role' ? (
+                  <select
+                    value={btn.roleId ?? ''}
+                    onChange={(e) =>
+                      setButtons((prev) =>
+                        prev.map((b, i) =>
+                          i === idx ? { ...b, roleId: e.target.value || null } : b,
+                        ),
+                      )
+                    }
+                    className="obsidian-input w-full rounded px-2.5 py-1.5 text-xs"
+                  >
+                    <option value="">Select Discord Role...</option>
+                    {roles.map((r) => (
+                      <option key={r.id} value={r.id}>
+                        @{r.name}
+                      </option>
+                    ))}
+                  </select>
+                ) : (
+                  <input
+                    value={btn.replyText ?? ''}
+                    onChange={(e) =>
+                      setButtons((prev) =>
+                        prev.map((b, i) =>
+                          i === idx ? { ...b, replyText: e.target.value } : b,
+                        ),
+                      )
+                    }
+                    placeholder="Ephemeral reply text..."
+                    className="obsidian-input w-full rounded px-2.5 py-1.5 text-xs"
+                  />
+                )}
+              </div>
+            ))}
+          </div>
+        </div>
+
+        <div className="flex flex-wrap gap-2.5 pt-2">
+          <button
+            disabled={busy}
+            onClick={() => void handleSave()}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-[#18181C] border border-white/[0.1] hover:border-white/[0.2] px-4 py-2 text-xs font-semibold text-white transition"
+          >
+            <Save className="h-3.5 w-3.5" />
+            Save Draft
+          </button>
+          <button
+            disabled={busy}
+            onClick={() => void handlePublish()}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-[#5865F2] hover:bg-[#4752C4] px-4 py-2 text-xs font-semibold text-white transition"
+          >
+            <Send className="h-3.5 w-3.5" />
+            {isPublished ? 'Update Live Message' : 'Publish to Channel'}
+          </button>
+        </div>
+      </div>
+
+      {/* Right: Authentic Discord Preview & Saved Drafts */}
+      <div className="xl:col-span-5 space-y-5">
+        <div className="rounded-xl bg-[#313338] border border-white/[0.08] p-4 shadow-xl">
+          <div className="text-[10px] font-semibold uppercase tracking-wider text-[#949BA4] mb-3">
+            Discord Preview
+          </div>
+          <div className="flex items-start gap-3">
+            <div className="h-9 w-9 rounded-full bg-[#5865F2] flex items-center justify-center text-xs font-bold text-white shrink-0">
+              CS
+            </div>
+            <div className="flex-1 min-w-0">
+              <div className="flex items-center gap-1.5">
+                <span className="text-sm font-semibold text-white">Chancellor Shiba</span>
+                <span className="rounded bg-[#5865F2] px-1 py-0.5 text-[9px] font-bold text-white leading-none">
+                  APP
+                </span>
+                <span className="text-[10px] text-[#949BA4]">Today at 9:30 PM</span>
+              </div>
+
+              <div
+                className="mt-1.5 rounded bg-[#2B2D31] p-3.5 border-l-4"
+                style={{ borderLeftColor: color }}
+              >
+                <div className="text-sm font-semibold text-white">{title || 'Untitled Embed'}</div>
+                <div className="mt-1 text-xs text-[#DBDEE1] whitespace-pre-wrap leading-relaxed">
+                  {description}
+                </div>
+                {footer && <div className="mt-2.5 text-[11px] text-[#949BA4]">{footer}</div>}
+              </div>
+
+              {buttons.length > 0 && (
+                <div className="mt-2 flex flex-wrap gap-2">
+                  {buttons.map((b, i) => (
+                    <span
+                      key={i}
+                      className={`rounded px-3 py-1.5 text-xs font-medium ${DISCORD_BTN_STYLES[b.style]}`}
+                    >
+                      {b.label}
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+
+        <div className="obsidian-card rounded-xl p-4 space-y-2">
+          <div className="text-xs font-semibold text-[#A1A1AA]">Saved Message Panels</div>
+          {messages.length === 0 ? (
+            <p className="text-xs text-[#71717A]">No saved panels yet.</p>
+          ) : (
+            <div className="space-y-1.5 max-h-56 overflow-y-auto">
+              {messages.map((m) => (
+                <button
+                  key={m.id}
+                  onClick={() => {
+                    setEditingId(m.id);
+                    setIsPublished(Boolean(m.discordMessageId));
+                    setName(m.name);
+                    setChannelId(m.channelId ?? '');
+                    setTitle(m.payload.title);
+                    setDescription(m.payload.description);
+                    setColor(m.payload.color ?? '#5865F2');
+                    setFooter(m.payload.footer ?? '');
+                    setButtons(m.payload.buttons ?? []);
+                  }}
+                  className="w-full flex items-center justify-between rounded-lg bg-[#09090B] border border-white/[0.06] hover:border-white/[0.14] px-3 py-2 text-xs transition"
+                >
+                  <span className="font-medium text-[#F4F4F5] truncate">{m.name}</span>
+                  <span
+                    className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${
+                      m.discordMessageId
+                        ? 'bg-emerald-500/15 text-emerald-400'
+                        : 'bg-white/[0.06] text-[#71717A]'
+                    }`}
+                  >
+                    {m.discordMessageId ? 'Published' : 'Draft'}
+                  </span>
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
