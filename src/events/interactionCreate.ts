@@ -29,6 +29,10 @@ import {
   handleCipherButtonInteraction,
   handleCipherModalSubmit,
 } from '../commands/cipher.js';
+import {
+  enforceRuntimeCommandRule,
+  handleDashMsgButtonInteraction,
+} from '../dashboard-web/interaction-guards.js';
 import { getPool } from '../database/pool.js';
 import { logger } from '../shared/logger.js';
 
@@ -447,6 +451,12 @@ export function registerInteractionCreateEvent(client: Client): void {
         // Handle Role-Gated Secret Cipher buttons (cipher:*)
         if (interaction.customId.startsWith('cipher:')) {
           await handleCipherButtonInteraction(interaction);
+          return;
+        }
+
+        // Handle Dashboard Custom Message buttons (dashmsg:*)
+        if (interaction.customId.startsWith('dashmsg:')) {
+          await handleDashMsgButtonInteraction(interaction);
           return;
         }
 
@@ -1092,6 +1102,11 @@ export function registerInteractionCreateEvent(client: Client): void {
     }
 
     try {
+      const ruleAllowed = await enforceRuntimeCommandRule(interaction);
+      if (!ruleAllowed) {
+        return;
+      }
+
       logger.debug(`Executing command "/${interaction.commandName}"`, {
         commandName: interaction.commandName,
         userId: interaction.user.id,

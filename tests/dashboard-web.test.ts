@@ -2,16 +2,21 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { PermissionFlagsBits, type Client } from 'discord.js';
+import { MessageFlags, PermissionFlagsBits, type ButtonInteraction, type Client } from 'discord.js';
 import type pg from 'pg';
 import { startHealthServer } from '../src/app/health.js';
 import {
+  clearCommandCooldownCache,
+  ControlPanelRepository,
   createDashboardWebHandler,
+  evaluateCommandRule,
+  handleDashMsgButtonInteraction,
   resolveDashboardTier,
   SESSION_COOKIE_NAME,
   signPayload,
   verifyPayload,
   type DashboardSessionPayload,
+  type GuildCommandRule,
 } from '../src/dashboard-web/index.js';
 import { configSchema } from '../src/config/index.js';
 
@@ -212,12 +217,206 @@ describe('Web Dashboard Backend (src/dashboard-web)', () => {
       });
       expect(pendingRes.status).toBe(403);
 
-      // 4. SPA fallback serves index.html
+      // 4. Student cannot access /api/commands or /api/modules (403)
+      const commandsRes = await fetch(`${baseUrl}/api/commands`, {
+        headers: { Cookie: `${SESSION_COOKIE_NAME}=${encodeURIComponent(studentToken)}` },
+      });
+      expect(commandsRes.status).toBe(403);
+
+      const modulesRes = await fetch(`${baseUrl}/api/modules`, {
+        headers: { Cookie: `${SESSION_COOKIE_NAME}=${encodeURIComponent(studentToken)}` },
+      });
+      expect(modulesRes.status).toBe(403);
+
+      // 5. SPA fallback serves index.html
       const spaRes = await fetch(`${baseUrl}/overview`);
       expect(spaRes.status).toBe(200);
       expect(await spaRes.text()).toContain('Control Center');
 
       fs.rmSync(tmpDir, { recursive: true, force: true });
+    });
+  });
+
+  describe('3. Sapphire Control Panel Command Rules & Custom Button Roles', () => {
+    it('enforces command disable, channel allowlist, role allowlist, and per-user cooldown', () => {
+      clearCommandCooldownCache();
+      const baseRule: GuildCommandRule = {
+        guildId: GUILD_ID,
+        commandName: 'ping',
+        enabled: false,
+        allowedRoleIds: [],
+        allowedChannelIds: [],
+        cooldownSeconds: 0,
+        updatedBy: OWNER_ID,
+        updatedAt: new Date(),
+      };
+
+      expect(
+        evaluateCommandRule({
+          rule: baseRule,
+          guildId: GUILD_ID,
+          commandName: 'ping',
+          userId: STUDENT_ID,
+          channelId: '100',
+          memberRoleIds: [],
+          isStaff: false,
+          isFounder: false,
+        }).allowed,
+      ).toBe(false);
+
+      // Founder bypasses disabled flag
+      expect(
+        evaluateCommandRule({
+          rule: baseRule,
+          guildId: GUILD_ID,
+          commandName: 'ping',
+          userId: OWNER_ID,
+          channelId: '100',
+          memberRoleIds: [],
+          isStaff: true,
+          isFounder: true,
+        }).allowed,
+      ).toBe(true);
+
+      // Channel & Role allowlists + Cooldown
+      const restrictedRule: GuildCommandRule = {
+        ...baseRule,
+        enabled: true,
+        allowedChannelIds: ['111'],
+        allowedRoleIds: [MOD_ROLE_ID],
+        cooldownSeconds: 30,
+      };
+
+      expect(
+        evaluateCommandRule({
+          rule: restrictedRule,
+          guildId: GUILD_ID,
+          commandName: 'ping',
+          userId: STUDENT_ID,
+          channelId: '222',
+          memberRoleIds: [MOD_ROLE_ID],
+          isStaff: false,
+          isFounder: false,
+        }).allowed,
+      ).toBe(false);
+
+      expect(
+        evaluateCommandRule({
+          rule: restrictedRule,
+          guildId: GUILD_ID,
+          commandName: 'ping',
+          userId: STUDENT_ID,
+          channelId: '111',
+          memberRoleIds: [],
+          isStaff: false,
+          isFounder: false,
+        }).allowed,
+      ).toBe(false);
+
+      // First allowed call succeeds; immediate second call blocked by cooldown
+      expect(
+        evaluateCommandRule({
+          rule: restrictedRule,
+          guildId: GUILD_ID,
+          commandName: 'ping',
+          userId: STUDENT_ID,
+          channelId: '111',
+          memberRoleIds: [MOD_ROLE_ID],
+          isStaff: false,
+          isFounder: false,
+          nowMs: 1_000_000,
+        }).allowed,
+      ).toBe(true);
+
+      expect(
+        evaluateCommandRule({
+          rule: restrictedRule,
+          guildId: GUILD_ID,
+          commandName: 'ping',
+          userId: STUDENT_ID,
+          channelId: '111',
+          memberRoleIds: [MOD_ROLE_ID],
+          isStaff: false,
+          isFounder: false,
+          nowMs: 1_005_000,
+        }).allowed,
+      ).toBe(false);
+    });
+
+    it('toggles role and sends ephemeral reply for dashmsg: buttons', async () => {
+      const repo = new ControlPanelRepository({} as pg.Pool);
+      const msgUuid = '11111111-1111-4111-8111-111111111111';
+      vi.spyOn(repo, 'getCustomMessageById').mockResolvedValue({
+        id: msgUuid,
+        guildId: GUILD_ID,
+        name: 'Roles',
+        channelId: '100',
+        discordMessageId: '999',
+        createdBy: OWNER_ID,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+        payload: {
+          title: 'Pick Role',
+          description: 'Click below',
+          buttons: [
+            { label: 'VIP', style: 'Primary', actionType: 'toggle_role', roleId: MOD_ROLE_ID },
+            { label: 'Info', style: 'Secondary', actionType: 'reply', replyText: 'Hello student!' },
+          ],
+        },
+      });
+
+      const addMock = vi.fn().mockResolvedValue(undefined);
+      const replyMock = vi.fn().mockResolvedValue(undefined);
+
+      const roleBtn = {
+        customId: `dashmsg:${msgUuid}:0`,
+        guildId: GUILD_ID,
+        user: { id: STUDENT_ID },
+        guild: {
+          roles: {
+            cache: new Map([[MOD_ROLE_ID, { id: MOD_ROLE_ID, name: 'Moderator', position: 2 }]]),
+          },
+          members: {
+            me: { roles: { highest: { position: 10 } } },
+            cache: new Map([
+              [
+                STUDENT_ID,
+                {
+                  roles: {
+                    cache: new Map(),
+                    add: addMock,
+                  },
+                },
+              ],
+            ]),
+          },
+        },
+        reply: replyMock,
+      } as unknown as ButtonInteraction;
+
+      await handleDashMsgButtonInteraction(roleBtn, repo);
+      expect(addMock).toHaveBeenCalledWith(MOD_ROLE_ID, 'Dashboard custom button role toggle');
+      expect(replyMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          content: expect.stringContaining('Added role'),
+          flags: MessageFlags.Ephemeral,
+        }),
+      );
+
+      const infoReplyMock = vi.fn().mockResolvedValue(undefined);
+      const infoBtn = {
+        ...roleBtn,
+        customId: `dashmsg:${msgUuid}:1`,
+        reply: infoReplyMock,
+      } as unknown as ButtonInteraction;
+
+      await handleDashMsgButtonInteraction(infoBtn, repo);
+      expect(infoReplyMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          content: 'Hello student!',
+          flags: MessageFlags.Ephemeral,
+        }),
+      );
     });
   });
 });

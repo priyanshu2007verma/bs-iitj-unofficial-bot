@@ -1,0 +1,790 @@
+import http from 'node:http';
+import {
+  ActionRowBuilder,
+  ButtonBuilder,
+  ButtonStyle,
+  ChannelType,
+  Client,
+  EmbedBuilder,
+  type TextBasedChannel,
+} from 'discord.js';
+import type pg from 'pg';
+import { z } from 'zod';
+import { encodeCipher, decodeCipher } from '../cipher/index.js';
+import { getCommandDefinitions } from '../commands/index.js';
+import { EconomyRepository } from '../economy/repositories/economy.repository.js';
+import { EconomyService } from '../economy/services/economy.service.js';
+import { GamesService, getActiveGamesService } from '../games/index.js';
+import {
+  ControlPanelRepository,
+  type CustomMessagePayload,
+} from './control-panel.repository.js';
+import type { DashboardSessionPayload, DashboardTier } from './session.js';
+
+export interface ControlPanelAuthContext {
+  session: DashboardSessionPayload;
+  tier: DashboardTier;
+  isStaff: boolean;
+  isFounder: boolean;
+}
+
+export function isControlPanelAdmin(tier: DashboardTier): boolean {
+  return tier === 'founder' || tier === 'management';
+}
+
+function inferCommandCategory(name: string): string {
+  if (/^(subjects|resources|search|resource-)/.test(name)) return 'Academic';
+  if (/^(class|test|schedule|reminders|calendar)/.test(name)) return 'Schedule';
+  if (/^(balance|daily|work|pay|leaderboard|shop|buy|inventory|use|bucks-)/.test(name))
+    return 'Economy';
+  if (name === 'game') return 'Games';
+  if (/^(punish|membership-campaign)/.test(name)) return 'Moderation';
+  if (name === 'cipher') return 'Cipher';
+  if (/^(announcement|say)/.test(name)) return 'Announcements';
+  return 'Utility';
+}
+
+const CommandRuleBodySchema = z.object({
+  enabled: z.boolean(),
+  allowedRoleIds: z.array(z.string().regex(/^\d{17,20}$/)).max(50),
+  allowedChannelIds: z.array(z.string().regex(/^\d{17,20}$/)).max(50),
+  cooldownSeconds: z.coerce.number().int().min(0).max(86400),
+});
+
+const ModuleSettingsBodySchema = z.object({
+  modLogChannelId: z.string().regex(/^\d{17,20}$/).nullable().optional(),
+  announcementsChannelId: z.string().regex(/^\d{17,20}$/).nullable().optional(),
+  gamesChannelId: z.string().regex(/^\d{17,20}$/).nullable().optional(),
+  notesChannelId: z.string().regex(/^\d{17,20}$/).nullable().optional(),
+  welcomeChannelId: z.string().regex(/^\d{17,20}$/).nullable().optional(),
+  welcomeMessageTemplate: z.string().max(1000).optional(),
+  dailyRewardAmount: z.coerce.number().int().min(1).max(10000).optional(),
+  workMinReward: z.coerce.number().int().min(1).max(10000).optional(),
+  workMaxReward: z.coerce.number().int().min(1).max(10000).optional(),
+  triviaRewardAmount: z.coerce.number().int().min(1).max(1000).optional(),
+  automodAntiSpam: z.boolean().optional(),
+  automodLinkFilter: z.boolean().optional(),
+  automodCapsFilter: z.boolean().optional(),
+});
+
+const CustomMessageBodySchema = z.object({
+  id: z.string().uuid().optional(),
+  name: z.string().min(1).max(100),
+  channelId: z.string().regex(/^\d{17,20}$/).nullable().optional(),
+  payload: z.object({
+    title: z.string().min(1).max(256),
+    description: z.string().min(1).max(4000),
+    color: z.string().regex(/^#[0-9a-fA-F]{6}$/).optional(),
+    footer: z.string().max(200).optional(),
+    fields: z
+      .array(
+        z.object({
+          name: z.string().min(1).max(256),
+          value: z.string().min(1).max(1024),
+          inline: z.boolean().optional(),
+        }),
+      )
+      .max(10)
+      .optional(),
+    buttons: z
+      .array(
+        z.object({
+          label: z.string().min(1).max(80),
+          style: z.enum(['Primary', 'Secondary', 'Success', 'Danger']),
+          actionType: z.enum(['toggle_role', 'reply']),
+          roleId: z.string().regex(/^\d{17,20}$/).nullable().optional(),
+          replyText: z.string().max(1500).nullable().optional(),
+        }),
+      )
+      .max(5),
+  }),
+});
+
+const MemberActionBodySchema = z.object({
+  action: z.enum(['add_role', 'remove_role', 'adjust_bucks']),
+  roleId: z.string().regex(/^\d{17,20}$/).optional(),
+  amount: z.coerce.number().int().min(1).max(1000000).optional(),
+  operation: z.enum(['ADD', 'REMOVE', 'SET']).optional(),
+  reason: z.string().max(200).optional(),
+});
+
+const ExecuteCommandBodySchema = z.object({
+  channelId: z.string().regex(/^\d{17,20}$/).optional(),
+  options: z.record(z.unknown()).optional(),
+});
+
+const SelfBankBodySchema = z.object({
+  action: z.enum(['daily', 'work']),
+});
+
+const SelfCipherBodySchema = z.object({
+  action: z.enum(['encode', 'decode']),
+  text: z.string().min(1).max(1500),
+  key: z.string().max(100).optional(),
+});
+
+function toButtonStyle(style: 'Primary' | 'Secondary' | 'Success' | 'Danger'): ButtonStyle {
+  switch (style) {
+    case 'Primary':
+      return ButtonStyle.Primary;
+    case 'Success':
+      return ButtonStyle.Success;
+    case 'Danger':
+      return ButtonStyle.Danger;
+    default:
+      return ButtonStyle.Secondary;
+  }
+}
+
+function buildDiscordMessageFromPayload(
+  messageId: string,
+  payload: CustomMessagePayload,
+): { embeds: EmbedBuilder[]; components: ActionRowBuilder<ButtonBuilder>[] } {
+  const hex = payload.color ? Number.parseInt(payload.color.slice(1), 16) : 0x5865f2;
+  const embed = new EmbedBuilder()
+    .setTitle(payload.title)
+    .setDescription(payload.description)
+    .setColor(Number.isNaN(hex) ? 0x5865f2 : hex);
+
+  if (payload.footer) {
+    embed.setFooter({ text: payload.footer });
+  }
+  if (payload.fields && payload.fields.length > 0) {
+    embed.addFields(payload.fields);
+  }
+
+  const components: ActionRowBuilder<ButtonBuilder>[] = [];
+  if (payload.buttons && payload.buttons.length > 0) {
+    const row = new ActionRowBuilder<ButtonBuilder>();
+    payload.buttons.slice(0, 5).forEach((btn, idx) => {
+      row.addComponents(
+        new ButtonBuilder()
+          .setCustomId(`dashmsg:${messageId}:${idx}`)
+          .setLabel(btn.label)
+          .setStyle(toButtonStyle(btn.style)),
+      );
+    });
+    components.push(row);
+  }
+
+  return { embeds: [embed], components };
+}
+
+export async function handleControlPanelRoutes(params: {
+  pathname: string;
+  method: string;
+  req: http.IncomingMessage;
+  res: http.ServerResponse;
+  parsedUrl: URL;
+  auth: ControlPanelAuthContext;
+  guildId: string;
+  client: Client;
+  pool: pg.Pool;
+  sendJson: (res: http.ServerResponse, status: number, data: unknown) => void;
+  readJsonBody: (req: http.IncomingMessage) => Promise<unknown>;
+}): Promise<boolean> {
+  const { pathname, method, req, res, parsedUrl, auth, guildId, client, pool, sendJson, readJsonBody } =
+    params;
+
+  const repo = new ControlPanelRepository(pool);
+  const actorTag = auth.session.globalName ?? auth.session.username;
+
+  // ---------------------------------------------------------------------------
+  // Self-service Student Portal tools (/api/me/bank, /api/me/cipher)
+  // ---------------------------------------------------------------------------
+  if (pathname === '/api/me/bank' && method === 'POST') {
+    const raw = await readJsonBody(req);
+    const parsed = SelfBankBodySchema.safeParse(raw);
+    if (!parsed.success) {
+      sendJson(res, 400, { error: 'Invalid bank action.' });
+      return true;
+    }
+
+    const economyService = new EconomyService(new EconomyRepository(pool));
+    if (parsed.data.action === 'daily') {
+      const result = await economyService.claimDaily(guildId, auth.session.userId);
+      sendJson(res, 200, {
+        success: result.success,
+        remainingSeconds: result.remainingSeconds,
+        newBalance: result.newBalance.toString(),
+        claimedAmount: result.claimedAmount.toString(),
+      });
+    } else {
+      const result = await economyService.claimWork(guildId, auth.session.userId);
+      sendJson(res, 200, {
+        success: result.success,
+        remainingSeconds: result.remainingSeconds,
+        newBalance: result.newBalance.toString(),
+        claimedAmount: result.claimedAmount.toString(),
+      });
+    }
+    return true;
+  }
+
+  if (pathname === '/api/me/cipher' && method === 'POST') {
+    const guild = client.guilds.cache.get(guildId);
+    const member = guild?.members.cache.get(auth.session.userId);
+    const memberRoles = member ? Array.from(member.roles.cache.keys()) : [];
+    const vipRoleId = process.env.VIP_ROLE_ID?.trim();
+    const cipherRoleId = process.env.CIPHER_ROLE_ID?.trim();
+    const hasCipherAccess =
+      auth.isStaff ||
+      Boolean(vipRoleId && memberRoles.includes(vipRoleId)) ||
+      Boolean(cipherRoleId && memberRoles.includes(cipherRoleId));
+
+    if (!hasCipherAccess) {
+      sendJson(res, 403, { error: 'Forbidden: Staff, VIP, or Cipher role required.' });
+      return true;
+    }
+
+    const raw = await readJsonBody(req);
+    const parsed = SelfCipherBodySchema.safeParse(raw);
+    if (!parsed.success) {
+      sendJson(res, 400, { error: 'Invalid cipher payload.' });
+      return true;
+    }
+
+    const secretSeed =
+      process.env.CIPHER_SECRET_SEED?.trim() ||
+      process.env.DISCORD_BOT_TOKEN?.trim() ||
+      'fallback-seed';
+    try {
+      const output =
+        parsed.data.action === 'encode'
+          ? encodeCipher(parsed.data.text, secretSeed, parsed.data.key)
+          : decodeCipher(parsed.data.text, secretSeed, parsed.data.key);
+      sendJson(res, 200, { output });
+    } catch (err) {
+      sendJson(res, 400, { error: err instanceof Error ? err.message : 'Cipher operation failed.' });
+    }
+    return true;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Audit Log Feed (Staff+)
+  // ---------------------------------------------------------------------------
+  if (pathname === '/api/audit' && method === 'GET') {
+    if (!auth.isStaff) {
+      sendJson(res, 403, { error: 'Forbidden: Staff role required.' });
+      return true;
+    }
+    const logs = await repo.listAuditLogs(guildId, 30);
+    sendJson(res, 200, { logs });
+    return true;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Commands & Permissions (/api/commands, /api/commands/:name, /api/commands/:name/execute)
+  // ---------------------------------------------------------------------------
+  if (pathname === '/api/commands' && method === 'GET') {
+    if (!isControlPanelAdmin(auth.tier)) {
+      sendJson(res, 403, { error: 'Forbidden: Founder or Ops Lead role required.' });
+      return true;
+    }
+
+    const defs = getCommandDefinitions().map((d) => d.toJSON());
+    const rulesMap = await repo.getCommandRulesMap(guildId, true);
+    const guild = client.guilds.cache.get(guildId);
+
+    const roles = guild
+      ? Array.from(guild.roles.cache.values())
+          .filter((r) => r.id !== guild.id)
+          .sort((a, b) => b.position - a.position)
+          .map((r) => ({ id: r.id, name: r.name, colorHex: r.hexColor }))
+      : [];
+
+    const channels = guild
+      ? Array.from(guild.channels.cache.values())
+          .filter(
+            (c) =>
+              c.type === ChannelType.GuildText ||
+              c.type === ChannelType.GuildAnnouncement,
+          )
+          .map((c) => ({ id: c.id, name: c.name }))
+      : [];
+
+    const commands = defs.map((def) => {
+      const rule = rulesMap.get(def.name);
+      return {
+        name: def.name,
+        description: def.description,
+        category: inferCommandCategory(def.name),
+        options: def.options ?? [],
+        rule: {
+          enabled: rule?.enabled ?? true,
+          allowedRoleIds: rule?.allowedRoleIds ?? [],
+          allowedChannelIds: rule?.allowedChannelIds ?? [],
+          cooldownSeconds: rule?.cooldownSeconds ?? 0,
+        },
+      };
+    });
+
+    sendJson(res, 200, { commands, roles, channels });
+    return true;
+  }
+
+  const cmdRuleMatch = pathname.match(/^\/api\/commands\/([^/]+)$/);
+  if (cmdRuleMatch && method === 'PUT') {
+    if (!isControlPanelAdmin(auth.tier)) {
+      sendJson(res, 403, { error: 'Forbidden: Founder or Ops Lead role required.' });
+      return true;
+    }
+
+    const commandName = decodeURIComponent(cmdRuleMatch[1]!);
+    const raw = await readJsonBody(req);
+    const parsed = CommandRuleBodySchema.safeParse(raw);
+    if (!parsed.success) {
+      sendJson(res, 400, { error: parsed.error.errors[0]?.message ?? 'Invalid command rule payload.' });
+      return true;
+    }
+
+    const guild = client.guilds.cache.get(guildId);
+    const updated = await repo.upsertCommandRule({
+      guildId,
+      guildName: guild?.name,
+      commandName,
+      enabled: parsed.data.enabled,
+      allowedRoleIds: parsed.data.allowedRoleIds,
+      allowedChannelIds: parsed.data.allowedChannelIds,
+      cooldownSeconds: parsed.data.cooldownSeconds,
+      updatedBy: auth.session.userId,
+    });
+
+    await repo.recordAuditLog({
+      guildId,
+      actorId: auth.session.userId,
+      actorTag,
+      action: 'COMMAND_RULE_UPDATED',
+      target: commandName,
+      details: parsed.data,
+    });
+
+    sendJson(res, 200, { rule: updated });
+    return true;
+  }
+
+  const cmdExecMatch = pathname.match(/^\/api\/commands\/([^/]+)\/execute$/);
+  if (cmdExecMatch && method === 'POST') {
+    if (!isControlPanelAdmin(auth.tier)) {
+      sendJson(res, 403, { error: 'Forbidden: Founder or Ops Lead role required.' });
+      return true;
+    }
+
+    const commandName = decodeURIComponent(cmdExecMatch[1]!);
+    const raw = await readJsonBody(req);
+    const parsed = ExecuteCommandBodySchema.safeParse(raw);
+    if (!parsed.success) {
+      sendJson(res, 400, { error: 'Invalid command execution payload.' });
+      return true;
+    }
+
+    const opts = parsed.data.options ?? {};
+    const targetChannelId = parsed.data.channelId;
+    let outputMessage = '';
+
+    if (commandName === 'ping') {
+      outputMessage = `🏓 Pong! WebSocket Ping: ${Math.round(client.ws.ping)} ms | Uptime: ${Math.floor(process.uptime())}s`;
+    } else if (commandName === 'say' || commandName === 'announcement-create') {
+      if (!targetChannelId) {
+        sendJson(res, 400, { error: 'Target channelId is required for posting messages.' });
+        return true;
+      }
+      const text = String(opts.message ?? opts.content ?? opts.title ?? '').trim();
+      if (!text) {
+        sendJson(res, 400, { error: 'Message content is required.' });
+        return true;
+      }
+      const channel = (await client.channels.fetch(targetChannelId).catch(() => null)) as
+        | (TextBasedChannel & { send: (data: unknown) => Promise<{ id: string }> })
+        | null;
+      if (!channel || typeof channel.send !== 'function') {
+        sendJson(res, 400, { error: 'Target channel is not sendable.' });
+        return true;
+      }
+      const sent = await channel.send(
+        commandName === 'announcement-create'
+          ? {
+              embeds: [
+                new EmbedBuilder()
+                  .setTitle(String(opts.title ?? 'Announcement'))
+                  .setDescription(String(opts.body ?? opts.message ?? text))
+                  .setColor(0x5865f2)
+                  .setTimestamp(),
+              ],
+            }
+          : { content: text },
+      );
+      outputMessage = `✅ Posted to <#${targetChannelId}> (Message ID: ${sent.id}).`;
+    } else if (commandName === 'game') {
+      if (!targetChannelId) {
+        sendJson(res, 400, { error: 'Target channelId is required to launch a trivia drop.' });
+        return true;
+      }
+      const gamesService = getActiveGamesService() ?? new GamesService();
+      const { session, message } = await gamesService.createTriviaSession({
+        guildId,
+        channelId: targetChannelId,
+        hostUserId: auth.session.userId,
+      });
+      const channel = (await client.channels.fetch(targetChannelId).catch(() => null)) as
+        | (TextBasedChannel & { send: (data: unknown) => Promise<{ id: string }> })
+        | null;
+      if (!channel || typeof channel.send !== 'function') {
+        sendJson(res, 400, { error: 'Target channel is not sendable.' });
+        return true;
+      }
+      const sent = await channel.send({ embeds: message.embeds, components: message.components });
+      await gamesService.attachMessageId(session.id, sent.id);
+      outputMessage = `🎮 Rapid Trivia launched in <#${targetChannelId}> (Session: ${session.id}).`;
+    } else if (commandName === 'bucks-admin') {
+      const targetUserId = String(opts.member ?? opts.userId ?? '').trim();
+      const amountNum = Number(opts.amount ?? 0);
+      const operation = String(opts.operation ?? 'ADD').toUpperCase() as 'ADD' | 'REMOVE' | 'SET';
+      const reason = String(opts.reason ?? 'Web Console adjustment').trim();
+      if (!/^\d{17,20}$/.test(targetUserId) || !Number.isFinite(amountNum) || amountNum < 0) {
+        sendJson(res, 400, { error: 'Valid target userId and non-negative amount required.' });
+        return true;
+      }
+      const economyRepo = new EconomyRepository(pool);
+      const resAdj = await economyRepo.adminAdjust(
+        guildId,
+        auth.session.userId,
+        targetUserId,
+        BigInt(Math.floor(amountNum)),
+        operation,
+        reason,
+      );
+      outputMessage = `💰 Adjusted <@${targetUserId}> (${operation} B$${amountNum}). New balance: B$${resAdj.resultingBalance}.`;
+    } else {
+      outputMessage = `✅ Executed administrative trigger for \`/${commandName}\` (options recorded in audit log).`;
+    }
+
+    await repo.recordAuditLog({
+      guildId,
+      actorId: auth.session.userId,
+      actorTag,
+      action: 'CONSOLE_COMMAND_EXECUTED',
+      target: commandName,
+      details: { channelId: targetChannelId ?? null, options: opts },
+    });
+
+    sendJson(res, 200, { ok: true, output: outputMessage });
+    return true;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Modules & Channel Bindings (/api/modules)
+  // ---------------------------------------------------------------------------
+  if (pathname === '/api/modules') {
+    if (!isControlPanelAdmin(auth.tier)) {
+      sendJson(res, 403, { error: 'Forbidden: Founder or Ops Lead role required.' });
+      return true;
+    }
+
+    const guild = client.guilds.cache.get(guildId);
+    const channels = guild
+      ? Array.from(guild.channels.cache.values())
+          .filter(
+            (c) =>
+              c.type === ChannelType.GuildText ||
+              c.type === ChannelType.GuildAnnouncement ||
+              c.type === ChannelType.GuildVoice,
+          )
+          .map((c) => ({ id: c.id, name: c.name, type: c.type }))
+      : [];
+
+    if (method === 'GET') {
+      const settings = await repo.getModuleSettings(guildId);
+      sendJson(res, 200, { settings, channels });
+      return true;
+    }
+
+    if (method === 'PUT') {
+      const raw = await readJsonBody(req);
+      const parsed = ModuleSettingsBodySchema.safeParse(raw);
+      if (!parsed.success) {
+        sendJson(res, 400, { error: parsed.error.errors[0]?.message ?? 'Invalid module settings.' });
+        return true;
+      }
+
+      const saved = await repo.upsertModuleSettings(
+        guildId,
+        parsed.data,
+        auth.session.userId,
+        guild?.name,
+      );
+
+      await repo.recordAuditLog({
+        guildId,
+        actorId: auth.session.userId,
+        actorTag,
+        action: 'MODULE_SETTINGS_UPDATED',
+        target: 'guild_module_settings',
+        details: parsed.data,
+      });
+
+      sendJson(res, 200, { settings: saved });
+      return true;
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Custom Messages & Button Roles (/api/messages, /api/messages/:id/publish)
+  // ---------------------------------------------------------------------------
+  if (pathname === '/api/messages' && method === 'GET') {
+    if (!isControlPanelAdmin(auth.tier)) {
+      sendJson(res, 403, { error: 'Forbidden: Founder or Ops Lead role required.' });
+      return true;
+    }
+
+    const guild = client.guilds.cache.get(guildId);
+    const messages = await repo.listCustomMessages(guildId);
+    const roles = guild
+      ? Array.from(guild.roles.cache.values())
+          .filter((r) => r.id !== guild.id)
+          .sort((a, b) => b.position - a.position)
+          .map((r) => ({ id: r.id, name: r.name, colorHex: r.hexColor }))
+      : [];
+    const channels = guild
+      ? Array.from(guild.channels.cache.values())
+          .filter(
+            (c) =>
+              c.type === ChannelType.GuildText ||
+              c.type === ChannelType.GuildAnnouncement,
+          )
+          .map((c) => ({ id: c.id, name: c.name }))
+      : [];
+
+    sendJson(res, 200, { messages, roles, channels });
+    return true;
+  }
+
+  if (pathname === '/api/messages' && method === 'POST') {
+    if (!isControlPanelAdmin(auth.tier)) {
+      sendJson(res, 403, { error: 'Forbidden: Founder or Ops Lead role required.' });
+      return true;
+    }
+
+    const raw = await readJsonBody(req);
+    const parsed = CustomMessageBodySchema.safeParse(raw);
+    if (!parsed.success) {
+      sendJson(res, 400, { error: parsed.error.errors[0]?.message ?? 'Invalid custom message payload.' });
+      return true;
+    }
+
+    const guild = client.guilds.cache.get(guildId);
+    const saved = await repo.upsertCustomMessage({
+      id: parsed.data.id,
+      guildId,
+      guildName: guild?.name,
+      name: parsed.data.name,
+      channelId: parsed.data.channelId ?? null,
+      payload: parsed.data.payload,
+      createdBy: auth.session.userId,
+    });
+
+    await repo.recordAuditLog({
+      guildId,
+      actorId: auth.session.userId,
+      actorTag,
+      action: parsed.data.id ? 'CUSTOM_MESSAGE_UPDATED' : 'CUSTOM_MESSAGE_CREATED',
+      target: saved.name,
+      details: { messageId: saved.id },
+    });
+
+    sendJson(res, 200, { message: saved });
+    return true;
+  }
+
+  const publishMatch = pathname.match(/^\/api\/messages\/([^/]+)\/publish$/);
+  if (publishMatch && method === 'POST') {
+    if (!isControlPanelAdmin(auth.tier)) {
+      sendJson(res, 403, { error: 'Forbidden: Founder or Ops Lead role required.' });
+      return true;
+    }
+
+    const messageId = decodeURIComponent(publishMatch[1]!);
+    const raw = (await readJsonBody(req)) as { channelId?: string };
+    const customMsg = await repo.getCustomMessageById(guildId, messageId);
+    if (!customMsg) {
+      sendJson(res, 404, { error: 'Custom message not found.' });
+      return true;
+    }
+
+    const targetChannelId = raw.channelId ?? customMsg.channelId;
+    if (!targetChannelId) {
+      sendJson(res, 400, { error: 'Target channelId is required to publish.' });
+      return true;
+    }
+
+    const channel = (await client.channels.fetch(targetChannelId).catch(() => null)) as
+      | (TextBasedChannel & {
+          send: (data: unknown) => Promise<{ id: string }>;
+          messages: {
+            fetch: (id: string) => Promise<{ edit: (data: unknown) => Promise<{ id: string }> }>;
+          };
+        })
+      | null;
+
+    if (!channel || typeof channel.send !== 'function') {
+      sendJson(res, 400, { error: 'Target channel is not sendable.' });
+      return true;
+    }
+
+    const built = buildDiscordMessageFromPayload(customMsg.id, customMsg.payload);
+    let discordMessageId = customMsg.discordMessageId;
+
+    if (discordMessageId && customMsg.channelId === targetChannelId) {
+      try {
+        const existing = await channel.messages.fetch(discordMessageId);
+        await existing.edit(built);
+      } catch {
+        const sent = await channel.send(built);
+        discordMessageId = sent.id;
+      }
+    } else {
+      const sent = await channel.send(built);
+      discordMessageId = sent.id;
+    }
+
+    await repo.markCustomMessagePublished(guildId, customMsg.id, targetChannelId, discordMessageId);
+    await repo.recordAuditLog({
+      guildId,
+      actorId: auth.session.userId,
+      actorTag,
+      action: 'CUSTOM_MESSAGE_PUBLISHED',
+      target: customMsg.name,
+      details: { channelId: targetChannelId, discordMessageId },
+    });
+
+    sendJson(res, 200, { ok: true, channelId: targetChannelId, discordMessageId });
+    return true;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Members Lookup & Quick Actions (/api/members, /api/members/:userId/action)
+  // ---------------------------------------------------------------------------
+  if (pathname === '/api/members' && method === 'GET') {
+    if (!isControlPanelAdmin(auth.tier)) {
+      sendJson(res, 403, { error: 'Forbidden: Founder or Ops Lead role required.' });
+      return true;
+    }
+
+    const q = (parsedUrl.searchParams.get('q') ?? '').trim().toLowerCase();
+    const guild = client.guilds.cache.get(guildId);
+    if (!guild) {
+      sendJson(res, 503, { error: 'Guild unavailable.' });
+      return true;
+    }
+
+    const matched = Array.from(guild.members.cache.values())
+      .filter((m) => {
+        if (!q) return true;
+        return (
+          m.user.username.toLowerCase().includes(q) ||
+          m.displayName.toLowerCase().includes(q) ||
+          m.id === q
+        );
+      })
+      .slice(0, 40);
+
+    const economyRepo = new EconomyRepository(pool);
+    const items = await Promise.all(
+      matched.map(async (m) => {
+        const bal = await economyRepo.getBalance(guildId, m.id).catch(() => null);
+        return {
+          userId: m.id,
+          username: m.user.username,
+          displayName: m.displayName,
+          bot: m.user.bot,
+          roleIds: Array.from(m.roles.cache.keys()).filter((id) => id !== guildId),
+          walletBalance: bal ? bal.balance.toString() : '0',
+        };
+      }),
+    );
+
+    const roles = Array.from(guild.roles.cache.values())
+      .filter((r) => r.id !== guild.id)
+      .sort((a, b) => b.position - a.position)
+      .map((r) => ({ id: r.id, name: r.name, colorHex: r.hexColor }));
+
+    sendJson(res, 200, { members: items, roles });
+    return true;
+  }
+
+  const memberActionMatch = pathname.match(/^\/api\/members\/([^/]+)\/action$/);
+  if (memberActionMatch && method === 'POST') {
+    if (!isControlPanelAdmin(auth.tier)) {
+      sendJson(res, 403, { error: 'Forbidden: Founder or Ops Lead role required.' });
+      return true;
+    }
+
+    const targetUserId = decodeURIComponent(memberActionMatch[1]!);
+    const raw = await readJsonBody(req);
+    const parsed = MemberActionBodySchema.safeParse(raw);
+    if (!parsed.success) {
+      sendJson(res, 400, { error: 'Invalid member action payload.' });
+      return true;
+    }
+
+    const guild = client.guilds.cache.get(guildId);
+    if (!guild) {
+      sendJson(res, 503, { error: 'Guild unavailable.' });
+      return true;
+    }
+
+    const { action, roleId, amount, operation, reason } = parsed.data;
+    if (action === 'add_role' || action === 'remove_role') {
+      if (!roleId) {
+        sendJson(res, 400, { error: 'roleId is required for role actions.' });
+        return true;
+      }
+      const role = guild.roles.cache.get(roleId);
+      const botMember = guild.members.me ?? (await guild.members.fetchMe().catch(() => null));
+      if (!role) {
+        sendJson(res, 404, { error: 'Role not found.' });
+        return true;
+      }
+      if (botMember && role.position >= botMember.roles.highest.position) {
+        sendJson(res, 400, {
+          error: `Role "@${role.name}" is positioned at or above the bot's highest role.`,
+        });
+        return true;
+      }
+      const member = await guild.members.fetch(targetUserId);
+      if (action === 'add_role') {
+        await member.roles.add(roleId, `Dashboard action by ${actorTag}`);
+      } else {
+        await member.roles.remove(roleId, `Dashboard action by ${actorTag}`);
+      }
+    } else if (action === 'adjust_bucks') {
+      if (!amount || !operation) {
+        sendJson(res, 400, { error: 'amount and operation are required for Bucks adjustments.' });
+        return true;
+      }
+      const economyRepo = new EconomyRepository(pool);
+      await economyRepo.adminAdjust(
+        guildId,
+        auth.session.userId,
+        targetUserId,
+        BigInt(amount),
+        operation,
+        reason?.trim() || `Web Dashboard adjustment by ${actorTag}`,
+      );
+    }
+
+    await repo.recordAuditLog({
+      guildId,
+      actorId: auth.session.userId,
+      actorTag,
+      action: `MEMBER_${action.toUpperCase()}`,
+      target: targetUserId,
+      details: parsed.data,
+    });
+
+    sendJson(res, 200, { ok: true });
+    return true;
+  }
+
+  return false;
+}

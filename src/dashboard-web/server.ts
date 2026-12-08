@@ -15,6 +15,7 @@ import { EconomyRepository } from '../economy/repositories/economy.repository.js
 import { GamesRepository } from '../games/repositories/games.repository.js';
 import { ScheduleRepository } from '../scheduling/repositories/schedule.repository.js';
 import { logger } from '../shared/logger.js';
+import { handleControlPanelRoutes } from './control-panel.routes.js';
 import {
   buildCookieString,
   type DashboardSessionPayload,
@@ -685,6 +686,23 @@ export function createDashboardWebHandler(deps: DashboardWebDeps) {
             sendJson(res, 200, { resource: updated });
             return;
           }
+        }
+
+        const handledControlPanel = await handleControlPanelRoutes({
+          pathname,
+          method,
+          req,
+          res,
+          parsedUrl,
+          auth,
+          guildId,
+          client: deps.client,
+          pool,
+          sendJson,
+          readJsonBody,
+        });
+        if (handledControlPanel) {
+          return;
         }
 
         sendJson(res, 404, { error: 'API route not found.' });
