@@ -54,7 +54,7 @@ export function sanitize(value: unknown): unknown {
   if (value !== null && typeof value === 'object') {
     const sanitizedObj: Record<string, unknown> = {};
     for (const [key, val] of Object.entries(value)) {
-      if (/token|secret|password|auth|database_url/i.test(key)) {
+      if (/token|secret|password|auth|database_url|cookie|session/i.test(key)) {
         sanitizedObj[key] = '[REDACTED]';
       } else {
         sanitizedObj[key] = sanitize(val);
@@ -80,9 +80,13 @@ export const pinoLogger = pino({
       'databaseUrl',
       'bot_token',
       'api_secret',
+      'DISCORD_CLIENT_SECRET',
+      'DASHBOARD_SESSION_SECRET',
+      'cookie',
       '*.token',
       '*.password',
       '*.secret',
+      '*.cookie',
     ],
     censor: '[REDACTED]',
   },

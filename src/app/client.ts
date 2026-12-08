@@ -3,6 +3,7 @@ import type { Config } from '../config/index.js';
 import { registerEvents } from '../events/index.js';
 import { runStartupGuildDiagnostics } from '../events/ready.js';
 import { startHealthServer, type HealthServer } from './health.js';
+import { createDashboardWebHandler } from '../dashboard-web/index.js';
 import { logger } from '../shared/logger.js';
 import { getPool, isPoolInitialized, closeDatabasePool } from '../database/pool.js';
 import { ReminderRepository } from '../scheduling/repositories/reminder.repository.js';
@@ -177,7 +178,13 @@ export async function startBot(config: Config): Promise<Client> {
 
   setupGracefulShutdown(client);
 
-  // 1. Start HTTP health check server for Render Web Service with deep health checks
+  // 1. Start HTTP health check & Web Dashboard server for Render Web Service
+  const dashboardWebHandler = createDashboardWebHandler({
+    config,
+    client,
+    getPool,
+  });
+
   try {
     activeHealthServer = await startHealthServer(config.PORT, {
       checkDiscord: () => client.isReady(),
@@ -191,6 +198,7 @@ export async function startBot(config: Config): Promise<Client> {
         }
       },
       dbTimeoutMs: 2500,
+      onRequest: dashboardWebHandler,
     });
   } catch (healthErr) {
     logger.error('Failed to start HTTP health server on startup', {

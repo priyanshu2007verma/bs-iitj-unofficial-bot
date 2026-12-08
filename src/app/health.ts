@@ -5,6 +5,7 @@ export interface HealthCheckOptions {
   checkDb?: () => Promise<boolean>;
   checkDiscord?: () => boolean;
   dbTimeoutMs?: number;
+  onRequest?: (req: http.IncomingMessage, res: http.ServerResponse) => Promise<void> | void;
 }
 
 export interface HealthServer {
@@ -105,7 +106,18 @@ export function startHealthServer(
         return;
       }
 
-      // Any other path
+      // Any other path: delegate to dashboard web handler if configured
+      if (options?.onRequest) {
+        void Promise.resolve(options.onRequest(req, res)).catch((err: unknown) => {
+          logger.error('Unhandled error in HTTP request handler', err);
+          if (!res.headersSent) {
+            res.writeHead(500, { 'Content-Type': 'text/plain; charset=utf-8' });
+            res.end('Internal Server Error');
+          }
+        });
+        return;
+      }
+
       res.writeHead(404, {
         'Content-Type': 'text/plain; charset=utf-8',
       });

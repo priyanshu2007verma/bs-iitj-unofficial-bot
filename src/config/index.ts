@@ -132,6 +132,22 @@ export const configSchema = z
     AI_MAX_CONTEXT_EXCHANGES: z.coerce.number().int().positive().max(50).default(15),
     AI_MAX_RESPONSE_TOKENS: z.coerce.number().int().positive().max(2000).default(1024),
     AI_DAILY_USER_LIMIT: z.coerce.number().int().positive().default(20),
+    DISCORD_CLIENT_ID: z.preprocess(
+      (val) => (val === '' || val === undefined ? undefined : val),
+      z.string().min(1).optional(),
+    ),
+    DISCORD_CLIENT_SECRET: z.preprocess(
+      (val) => (val === '' || val === undefined ? undefined : val),
+      z.string().min(1).optional(),
+    ),
+    DISCORD_REDIRECT_URI: z.preprocess(
+      (val) => (val === '' || val === undefined ? undefined : val),
+      z.string().url().optional(),
+    ),
+    DASHBOARD_SESSION_SECRET: z.preprocess(
+      (val) => (val === '' || val === undefined ? undefined : val),
+      z.string().min(32, 'DASHBOARD_SESSION_SECRET must be at least 32 characters').optional(),
+    ),
   })
   .superRefine((data, ctx) => {
     const creds = [

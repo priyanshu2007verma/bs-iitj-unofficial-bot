@@ -5,7 +5,8 @@
   "type": "module",
   "main": "dist/src/index.js",
   "scripts": {
-    "build": "tsc",
+    "postinstall": "npm --prefix dashboard install --no-audit --no-fund",
+    "build": "npm --prefix dashboard run build && tsc",
     "start": "node dist/src/index.js",
     "dev": "tsx watch src/index.ts",
     "register:commands": "tsx scripts/register-commands.ts",
