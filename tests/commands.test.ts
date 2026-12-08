@@ -64,7 +64,8 @@ describe('Slash Commands', () => {
       expect(commandMap.has('membership-campaign')).toBe(true);
       expect(commandMap.has('say')).toBe(true);
       expect(commandMap.has('game')).toBe(true);
-      expect(commandDefinitions).toHaveLength(45);
+      expect(commandMap.has('cipher')).toBe(true);
+      expect(commandDefinitions).toHaveLength(46);
       expect(commandDefinitions.map((c) => c.name)).toEqual([
         'ping',
         'help',
@@ -111,6 +112,7 @@ describe('Slash Commands', () => {
         'membership-campaign',
         'say',
         'game',
+        'cipher',
       ]);
     });
   });

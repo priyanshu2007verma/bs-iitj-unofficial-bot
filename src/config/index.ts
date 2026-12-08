@@ -78,6 +78,13 @@ export const configSchema = z
         .regex(/^\d{17,20}$/, 'VIP_ROLE_ID must be a valid Discord snowflake ID (17-20 digits)')
         .optional(),
     ),
+    CIPHER_ROLE_ID: z.preprocess(
+      (val) => (val === '' || val === undefined ? undefined : val),
+      z
+        .string()
+        .regex(/^\d{17,20}$/, 'CIPHER_ROLE_ID must be a valid Discord snowflake ID (17-20 digits)')
+        .optional(),
+    ),
     HALL_OF_FAME_CHANNEL_ID: z.preprocess(
       (val) => (val === '' || val === undefined ? undefined : val),
       z

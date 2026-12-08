@@ -24,6 +24,11 @@ import {
   MembershipCampaignService,
 } from '../membership-campaign/index.js';
 import { GamesService, getActiveGamesService } from '../games/index.js';
+import {
+  CIPHER_MODAL_ID,
+  handleCipherButtonInteraction,
+  handleCipherModalSubmit,
+} from '../commands/cipher.js';
 import { getPool } from '../database/pool.js';
 import { logger } from '../shared/logger.js';
 
@@ -294,6 +299,11 @@ export function registerInteractionCreateEvent(client: Client): void {
           return;
         }
 
+        if (interaction.customId === CIPHER_MODAL_ID) {
+          await handleCipherModalSubmit(interaction);
+          return;
+        }
+
         if (interaction.customId.startsWith('rhub_modal_search:')) {
           const query = interaction.fields.getTextInputValue('search_query').trim();
           const parts = interaction.customId.split(':');
@@ -431,6 +441,12 @@ export function registerInteractionCreateEvent(client: Client): void {
         if (interaction.customId.startsWith('game:')) {
           const gamesService = getActiveGamesService() ?? new GamesService();
           await gamesService.handleButtonInteraction(interaction);
+          return;
+        }
+
+        // Handle Role-Gated Secret Cipher buttons (cipher:*)
+        if (interaction.customId.startsWith('cipher:')) {
+          await handleCipherButtonInteraction(interaction);
           return;
         }
 
