@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { Collection } from 'discord.js';
 import {
   allocateWorkerFromPool,
+  buildLavalinkNodeOptions,
   buildMusicPlayerCardPayload,
   MusicRepository,
   MusicService,
@@ -20,6 +21,7 @@ function makeFakeWorker(opts: {
     isPrimary: opts.isPrimary,
     ready: opts.ready ?? true,
     lavalinkConnected: true,
+    connectedNodes: new Set(['lavalink-primary']),
     kazagumo: null,
     activeGuildId: null,
     activeVoiceChannelId: null,
@@ -165,5 +167,21 @@ describe('Diva-Style Single-Channel Music System', () => {
     expect(card.embeds).toHaveLength(1);
     expect(card.components).toHaveLength(2);
     expect(card.embeds[0]?.data.fields?.[0]?.value).toContain('<#700000000000000001>');
+  });
+
+  it('parses primary and fallback Lavalink nodes from environment config', () => {
+    const nodes = buildLavalinkNodeOptions({
+      LAVALINK_HOST: 'lavalink.example.com',
+      LAVALINK_PORT: 443,
+      LAVALINK_PASSWORD: 'secret',
+      LAVALINK_SECURE: true,
+      LAVALINK_FALLBACK_NODES: 'backup1.net:2333:pass1:false, backup2.net:443:pass2:true, badentry',
+    });
+
+    expect(nodes).toEqual([
+      { name: 'lavalink-primary', url: 'lavalink.example.com:443', auth: 'secret', secure: true },
+      { name: 'lavalink-fallback-1', url: 'backup1.net:2333', auth: 'pass1', secure: false },
+      { name: 'lavalink-fallback-2', url: 'backup2.net:443', auth: 'pass2', secure: true },
+    ]);
   });
 });

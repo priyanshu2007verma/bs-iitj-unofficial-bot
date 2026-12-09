@@ -160,6 +160,10 @@ export const configSchema = z
     LAVALINK_SECURE: z
       .preprocess((val) => String(val).toLowerCase() === 'true', z.boolean())
       .default(false),
+    LAVALINK_FALLBACK_NODES: z.preprocess(
+      (val) => (val === '' || val === undefined ? undefined : val),
+      z.string().optional(),
+    ),
     MUSIC_WORKER_TOKENS: z.preprocess(
       (val) => (val === '' || val === undefined ? undefined : val),
       z.string().optional(),

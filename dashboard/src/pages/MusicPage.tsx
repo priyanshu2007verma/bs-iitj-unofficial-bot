@@ -61,6 +61,7 @@ export function MusicPage({
   const [saving, setSaving] = useState(false);
   const [config, setConfig] = useState<GuildMusicConfig | null>(null);
   const [lavalinkConfigured, setLavalinkConfigured] = useState(false);
+  const [connectedNodes, setConnectedNodes] = useState<string[]>([]);
   const [workers, setWorkers] = useState<WorkerSlotStatus[]>([]);
   const [activePlayers, setActivePlayers] = useState<ActivePlayerSummary[]>([]);
   const [channels, setChannels] = useState<GuildChannelBrief[]>([]);
@@ -74,6 +75,7 @@ export function MusicPage({
       if (!res.ok) throw new Error(data.error ?? 'Failed to load Music System');
       setConfig(data.config);
       setLavalinkConfigured(Boolean(data.lavalinkConfigured));
+      setConnectedNodes(data.connectedNodes ?? []);
       setWorkers(data.workers ?? []);
       setActivePlayers(data.activePlayers ?? []);
       setChannels(data.channels ?? []);
@@ -148,7 +150,15 @@ export function MusicPage({
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            {connectedNodes.map((nodeName) => (
+              <span
+                key={nodeName}
+                className="inline-flex items-center gap-1 rounded-md border border-indigo-500/30 bg-indigo-500/10 px-2 py-1 text-[11px] font-mono text-indigo-300"
+              >
+                Node: {nodeName}
+              </span>
+            ))}
             <span
               className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-[11px] font-medium ${
                 lavalinkConfigured

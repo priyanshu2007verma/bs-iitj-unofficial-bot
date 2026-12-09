@@ -26,12 +26,62 @@ import {
   type WorkerSlotStatus,
 } from './types.js';
 
+export interface LavalinkNodeConfig {
+  name: string;
+  url: string;
+  auth: string;
+  secure: boolean;
+}
+
+export function buildLavalinkNodeOptions(config: {
+  LAVALINK_HOST?: string;
+  LAVALINK_PORT?: number;
+  LAVALINK_PASSWORD?: string;
+  LAVALINK_SECURE?: boolean;
+  LAVALINK_FALLBACK_NODES?: string;
+}): LavalinkNodeConfig[] {
+  const nodes: LavalinkNodeConfig[] = [];
+
+  if (config.LAVALINK_HOST && config.LAVALINK_PASSWORD) {
+    nodes.push({
+      name: 'lavalink-primary',
+      url: `${config.LAVALINK_HOST}:${config.LAVALINK_PORT ?? 2333}`,
+      auth: config.LAVALINK_PASSWORD,
+      secure: Boolean(config.LAVALINK_SECURE),
+    });
+  }
+
+  if (config.LAVALINK_FALLBACK_NODES) {
+    const entries = config.LAVALINK_FALLBACK_NODES.split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    entries.forEach((entry, idx) => {
+      const parts = entry.split(':');
+      if (parts.length < 3) return;
+      const host = parts[0]?.trim();
+      const port = Number.parseInt(parts[1]?.trim() ?? '', 10);
+      const auth = parts[2]?.trim();
+      const secure = (parts[3]?.trim() ?? '').toLowerCase() === 'true';
+      if (!host || Number.isNaN(port) || port <= 0 || !auth) return;
+      nodes.push({
+        name: `lavalink-fallback-${idx + 1}`,
+        url: `${host}:${port}`,
+        auth,
+        secure,
+      });
+    });
+  }
+
+  return nodes;
+}
+
 export interface MusicWorkerSlot {
   id: string;
   client: Client;
   isPrimary: boolean;
   ready: boolean;
   lavalinkConnected: boolean;
+  connectedNodes: Set<string>;
   kazagumo: Kazagumo | null;
   activeGuildId: string | null;
   activeVoiceChannelId: string | null;
@@ -214,21 +264,14 @@ export class MusicService {
   async initialize(primaryClient: Client, config: Config): Promise<void> {
     this.primaryClient = primaryClient;
 
-    if (!config.LAVALINK_HOST || !config.LAVALINK_PASSWORD) {
+    const nodeOpts = buildLavalinkNodeOptions(config);
+    if (nodeOpts.length === 0) {
       this.lavalinkConfigured = false;
       logger.info('[MUSIC] Lavalink not configured (LAVALINK_HOST/PASSWORD missing); music playback inactive.');
       return;
     }
 
     this.lavalinkConfigured = true;
-    const nodeOpts = [
-      {
-        name: 'lavalink-main',
-        url: `${config.LAVALINK_HOST}:${config.LAVALINK_PORT}`,
-        auth: config.LAVALINK_PASSWORD,
-        secure: config.LAVALINK_SECURE,
-      },
-    ];
 
     const primarySlot = this.createWorkerSlot('primary', primaryClient, true, nodeOpts);
     primarySlot.ready = primaryClient.isReady();
@@ -275,6 +318,7 @@ export class MusicService {
       isPrimary,
       ready: client.isReady(),
       lavalinkConnected: false,
+      connectedNodes: new Set<string>(),
       kazagumo: null,
       activeGuildId: null,
       activeVoiceChannelId: null,
@@ -291,15 +335,22 @@ export class MusicService {
       },
       new Connectors.DiscordJS(client),
       nodes,
+      {
+        moveOnDisconnect: true,
+        reconnectTries: 3,
+        reconnectInterval: 4000,
+      },
     );
 
     kazagumo.shoukaku.on('ready', (name) => {
-      slot.lavalinkConnected = true;
+      slot.connectedNodes.add(name);
+      slot.lavalinkConnected = slot.connectedNodes.size > 0;
       logger.info(`[MUSIC] Lavalink node connected for ${id}`, { node: name });
     });
 
     kazagumo.shoukaku.on('close', (name, code, reason) => {
-      slot.lavalinkConnected = false;
+      slot.connectedNodes.delete(name);
+      slot.lavalinkConnected = slot.connectedNodes.size > 0;
       logger.warn(`[MUSIC] Lavalink node closed for ${id}`, { node: name, code, reason });
     });
 
@@ -696,21 +747,27 @@ export class MusicService {
 
   getPoolStatus(guildId: string): {
     lavalinkConfigured: boolean;
+    connectedNodes: string[];
     workers: WorkerSlotStatus[];
     activePlayers: ActivePlayerSummary[];
   } {
     const guild = this.primaryClient?.guilds.cache.get(guildId);
+    const connectedNodeSet = new Set<string>();
 
-    const workers: WorkerSlotStatus[] = this.workers.map((w) => ({
-      id: w.id,
-      botUserId: w.client.user?.id ?? null,
-      tag: w.client.user?.tag ?? (w.isPrimary ? 'Primary Bot' : w.id),
-      isPrimary: w.isPrimary,
-      ready: w.ready,
-      lavalinkConnected: w.lavalinkConnected,
-      activeGuildId: w.activeGuildId,
-      activeVoiceChannelId: w.activeVoiceChannelId,
-    }));
+    const workers: WorkerSlotStatus[] = this.workers.map((w) => {
+      for (const n of w.connectedNodes) connectedNodeSet.add(n);
+      return {
+        id: w.id,
+        botUserId: w.client.user?.id ?? null,
+        tag: w.client.user?.tag ?? (w.isPrimary ? 'Primary Bot' : w.id),
+        isPrimary: w.isPrimary,
+        ready: w.ready,
+        lavalinkConnected: w.lavalinkConnected,
+        connectedNodes: Array.from(w.connectedNodes),
+        activeGuildId: w.activeGuildId,
+        activeVoiceChannelId: w.activeVoiceChannelId,
+      };
+    });
 
     const activePlayers: ActivePlayerSummary[] = [];
     for (const w of this.workers) {
@@ -735,6 +792,7 @@ export class MusicService {
 
     return {
       lavalinkConfigured: this.lavalinkConfigured,
+      connectedNodes: Array.from(connectedNodeSet),
       workers,
       activePlayers,
     };
