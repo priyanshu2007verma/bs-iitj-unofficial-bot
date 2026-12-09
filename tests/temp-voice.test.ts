@@ -234,11 +234,45 @@ describe('Temp Voice System', () => {
     expect(deleteMissingDb).toHaveBeenCalledTimes(2);
   });
 
-  it('builds control panel with 3 button rows and dynamic lock/hide telemetry', () => {
-    const masterPanel = buildTempVoiceControlPanel(null);
+  it('builds control panel with 3 button rows, minimalist symbols, and dynamic lock/hide telemetry', () => {
+    const masterPanel = buildTempVoiceControlPanel(
+      null,
+      null,
+      'https://cdn.discordapp.com/icons/1/server.png',
+    );
     expect(masterPanel.embeds).toHaveLength(1);
     expect(masterPanel.components).toHaveLength(3);
-    expect(masterPanel.embeds[0]?.data.title).toContain('Master Voice Control Interface');
+    expect(masterPanel.embeds[0]?.data.title).toBe('◈ Master Voice Control Interface');
+    expect(masterPanel.embeds[0]?.data.thumbnail?.url).toBe(
+      'https://cdn.discordapp.com/icons/1/server.png',
+    );
+    expect(masterPanel.embeds[0]?.data.description).toContain('▸ **Room**');
+    expect(masterPanel.embeds[0]?.data.footer?.text).toBe(
+      'Controls apply automatically to your active temporary voice channel',
+    );
+
+    const masterRow1 = masterPanel.components[0]!.toJSON();
+    const masterRow2 = masterPanel.components[1]!.toJSON();
+    const masterRow3 = masterPanel.components[2]!.toJSON();
+    expect(masterRow1.components.map((c) => c.label)).toEqual([
+      '▸ Rename',
+      '◉ Limit',
+      '◈ Lock',
+      '⊘ Hide',
+      '∿ Bitrate',
+    ]);
+    expect(masterRow2.components.map((c) => c.label)).toEqual([
+      '+ Permit',
+      '− Block',
+      '✕ Kick',
+      '↻ Reset Perms',
+    ]);
+    expect(masterRow3.components.map((c) => c.label)).toEqual([
+      '⇄ Transfer',
+      '★ Claim',
+      'ⓘ Room Info',
+      '■ Delete VC',
+    ]);
 
     const lockedRoom: ActiveTempVoiceChannel = {
       channelId: '900000000000000099',
@@ -255,8 +289,8 @@ describe('Temp Voice System', () => {
     expect(activePanel.embeds[0]?.data.color).toBe(0xef4444);
     expect(activePanel.components).toHaveLength(3);
     const row1Json = activePanel.components[0]!.toJSON();
-    expect(row1Json.components[2]?.label).toBe('🔓 Unlock');
-    expect(row1Json.components[3]?.label).toBe('👁️ Unhide');
+    expect(row1Json.components[2]?.label).toBe('◈ Unlock');
+    expect(row1Json.components[3]?.label).toBe('⊘ Unhide');
   });
 
   it('clamps requested bitrate to guild maximumBitrate', () => {

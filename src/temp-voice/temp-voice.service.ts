@@ -94,6 +94,7 @@ export function extractPermittedAndBlockedUsers(
 export function buildTempVoicePanelEmbed(
   room: ActiveTempVoiceChannel | null,
   vc?: VoiceChannel | null,
+  serverIconUrl?: string | null,
 ): EmbedBuilder {
   const isMaster = room === null;
   const color =
@@ -101,29 +102,41 @@ export function buildTempVoicePanelEmbed(
       ? 0xef4444
       : room?.isLocked
         ? 0xf59e0b
-        : 0x5865f2;
+        : 0x10b981;
 
   const embed = new EmbedBuilder()
-    .setTitle(isMaster ? '🎛️ Master Voice Control Interface' : '🎛️ Voice Room Control Deck')
+    .setTitle(isMaster ? '◈ Master Voice Control Interface' : '◈ Voice Room Control Deck')
     .setColor(color)
+    .setFooter({ text: 'Controls apply automatically to your active temporary voice channel' })
     .setTimestamp();
+
+  const iconUrl = serverIconUrl ?? vc?.guild?.iconURL?.({ size: 256 }) ?? null;
+  if (iconUrl && /^https?:\/\//i.test(iconUrl)) {
+    embed.setThumbnail(iconUrl);
+  }
 
   if (isMaster) {
     embed.setDescription(
-      'Join any **Join-to-Create** voice channel to spawn your private room, then use the control deck below from anywhere.',
+      [
+        'Join any **Join-to-Create** voice channel to spawn your private room, then manage it anytime from the deck below.',
+        '',
+        '▸ **Room** — Rename • Limit • Lock • Hide • Bitrate',
+        '▸ **Access** — Permit • Block • Kick • Reset Perms',
+        '▸ **Ownership** — Transfer • Claim • Room Info • Delete VC',
+      ].join('\n'),
     );
   } else {
     const ownerPresent = vc?.members ? vc.members.has(room.ownerId) : true;
     const ownerValue = ownerPresent
       ? `<@${room.ownerId}>`
-      : `<@${room.ownerId}> *(Unclaimed — Click 🙋 Claim)*`;
-    const privacyValue = `${room.isLocked ? '🔒 Locked' : '🔓 Open'} • ${
-      room.isHidden ? '🙈 Hidden' : '👁️ Visible'
+      : `<@${room.ownerId}> *(Unclaimed — Click ★ Claim)*`;
+    const privacyValue = `${room.isLocked ? '◈ Locked' : '◈ Open'} • ${
+      room.isHidden ? '⊘ Hidden' : '◉ Visible'
     }`;
 
     const nonBotCount = vc?.members ? vc.members.filter((m) => !m.user.bot).size : 1;
     const userLimit = vc?.userLimit ?? 0;
-    const capacityValue = `${nonBotCount} / ${userLimit > 0 ? `${userLimit} Users` : '♾️ Unlimited'}`;
+    const capacityValue = `${nonBotCount} / ${userLimit > 0 ? `${userLimit} Users` : '∞ Unlimited'}`;
     const bitrateKbps = Math.round((vc?.bitrate ?? 64_000) / 1000);
     const botId = vc?.guild?.members?.me?.id;
     const { permittedIds } = extractPermittedAndBlockedUsers(vc, room.ownerId, botId);
@@ -136,26 +149,13 @@ export function buildTempVoicePanelEmbed(
     embed
       .setDescription(`Live telemetry & controls for **${vc?.name ?? 'Temporary Voice Room'}**`)
       .addFields(
-        { name: '👑 Owner', value: ownerValue, inline: true },
-        { name: '🔐 Privacy', value: privacyValue, inline: true },
-        { name: '👥 Capacity', value: capacityValue, inline: true },
-        { name: '🎙️ Audio', value: `${bitrateKbps} kbps`, inline: true },
-        { name: '✅ Permitted', value: permittedValue, inline: true },
+        { name: '★ Owner', value: ownerValue, inline: true },
+        { name: '◈ Privacy', value: privacyValue, inline: true },
+        { name: '◉ Capacity', value: capacityValue, inline: true },
+        { name: '∿ Audio', value: `${bitrateKbps} kbps`, inline: true },
+        { name: '+ Permitted', value: permittedValue, inline: true },
       );
   }
-
-  embed.addFields(
-    {
-      name: '🎛️ Room Controls',
-      value: '✏️ Rename • 👥 Limit • 🔒 Lock • 🙈 Hide • 🎙️ Bitrate',
-      inline: true,
-    },
-    {
-      name: '🛡️ Access & Ownership',
-      value: '✅ Permit • 🚫 Block • 👢 Kick • 👑 Transfer • 🙋 Claim • 🗑️ Close',
-      inline: true,
-    },
-  );
 
   return embed;
 }
@@ -163,70 +163,71 @@ export function buildTempVoicePanelEmbed(
 export function buildTempVoiceControlPanel(
   room: ActiveTempVoiceChannel | null,
   vc?: VoiceChannel | null,
+  serverIconUrl?: string | null,
 ): {
   embeds: EmbedBuilder[];
   components: ActionRowBuilder<ButtonBuilder>[];
 } {
-  const embed = buildTempVoicePanelEmbed(room, vc);
+  const embed = buildTempVoicePanelEmbed(room, vc, serverIconUrl);
 
   const row1 = new ActionRowBuilder<ButtonBuilder>().addComponents(
     new ButtonBuilder()
       .setCustomId('tempvc:rename')
-      .setLabel('✏️ Rename')
+      .setLabel('▸ Rename')
       .setStyle(ButtonStyle.Secondary),
     new ButtonBuilder()
       .setCustomId('tempvc:limit')
-      .setLabel('👥 Limit')
+      .setLabel('◉ Limit')
       .setStyle(ButtonStyle.Secondary),
     new ButtonBuilder()
       .setCustomId('tempvc:lock')
-      .setLabel(room?.isLocked ? '🔓 Unlock' : '🔒 Lock')
+      .setLabel(room?.isLocked ? '◈ Unlock' : '◈ Lock')
       .setStyle(room?.isLocked ? ButtonStyle.Danger : ButtonStyle.Secondary),
     new ButtonBuilder()
       .setCustomId('tempvc:hide')
-      .setLabel(room?.isHidden ? '👁️ Unhide' : '🙈 Hide')
+      .setLabel(room?.isHidden ? '⊘ Unhide' : '⊘ Hide')
       .setStyle(room?.isHidden ? ButtonStyle.Primary : ButtonStyle.Secondary),
     new ButtonBuilder()
       .setCustomId('tempvc:bitrate')
-      .setLabel('🎙️ Bitrate')
+      .setLabel('∿ Bitrate')
       .setStyle(ButtonStyle.Secondary),
   );
 
   const row2 = new ActionRowBuilder<ButtonBuilder>().addComponents(
     new ButtonBuilder()
       .setCustomId('tempvc:permit')
-      .setLabel('✅ Permit')
+      .setLabel('+ Permit')
       .setStyle(ButtonStyle.Success),
     new ButtonBuilder()
       .setCustomId('tempvc:block')
-      .setLabel('🚫 Block')
+      .setLabel('− Block')
       .setStyle(ButtonStyle.Danger),
     new ButtonBuilder()
       .setCustomId('tempvc:kick')
-      .setLabel('👢 Kick')
+      .setLabel('✕ Kick')
       .setStyle(ButtonStyle.Secondary),
     new ButtonBuilder()
       .setCustomId('tempvc:clear_perms')
-      .setLabel('🧹 Reset Perms')
+      .setLabel('↻ Reset Perms')
       .setStyle(ButtonStyle.Secondary),
   );
 
   const row3 = new ActionRowBuilder<ButtonBuilder>().addComponents(
     new ButtonBuilder()
       .setCustomId('tempvc:transfer')
-      .setLabel('👑 Transfer')
+      .setLabel('⇄ Transfer')
       .setStyle(ButtonStyle.Primary),
     new ButtonBuilder()
       .setCustomId('tempvc:claim')
-      .setLabel('🙋 Claim')
+      .setLabel('★ Claim')
       .setStyle(ButtonStyle.Primary),
     new ButtonBuilder()
       .setCustomId('tempvc:info')
-      .setLabel('ℹ️ Room Info')
+      .setLabel('ⓘ Room Info')
       .setStyle(ButtonStyle.Secondary),
     new ButtonBuilder()
       .setCustomId('tempvc:delete')
-      .setLabel('🗑️ Delete VC')
+      .setLabel('■ Delete VC')
       .setStyle(ButtonStyle.Danger),
   );
 
@@ -523,23 +524,23 @@ export class TempVoiceService {
         botId,
       );
       const infoEmbed = new EmbedBuilder()
-        .setTitle(`ℹ️ Room Info — ${vc.name}`)
-        .setColor(0x5865f2)
+        .setTitle(`ⓘ Room Info — ${vc.name}`)
+        .setColor(0x10b981)
         .addFields(
           { name: 'Channel ID', value: `\`${vc.id}\``, inline: true },
-          { name: 'Owner', value: `<@${room.ownerId}>`, inline: true },
+          { name: '★ Owner', value: `<@${room.ownerId}>`, inline: true },
           {
             name: 'Created',
             value: `<t:${Math.floor(room.createdAt.getTime() / 1000)}:R>`,
             inline: true,
           },
           {
-            name: '✅ Permitted Users',
+            name: '+ Permitted Users',
             value:
               permittedIds.length > 0 ? permittedIds.map((id) => `<@${id}>`).join(', ') : 'None',
           },
           {
-            name: '🚫 Blocked Users',
+            name: '− Blocked Users',
             value: blockedIds.length > 0 ? blockedIds.map((id) => `<@${id}>`).join(', ') : 'None',
           },
         );
@@ -637,7 +638,7 @@ export class TempVoiceService {
       });
       if (updated) await this.refreshRoomControlPanel(vc, updated);
       await interaction.reply({
-        content: nextLocked ? '🔒 Room locked for `@everyone`.' : '🔓 Room unlocked for `@everyone`.',
+        content: nextLocked ? '◈ Room locked for `@everyone`.' : '◈ Room unlocked for `@everyone`.',
         flags: MessageFlags.Ephemeral,
       });
       return;
@@ -653,7 +654,7 @@ export class TempVoiceService {
       });
       if (updated) await this.refreshRoomControlPanel(vc, updated);
       await interaction.reply({
-        content: nextHidden ? '🙈 Room hidden from `@everyone`.' : '👁️ Room visible to `@everyone`.',
+        content: nextHidden ? '⊘ Room hidden from `@everyone`.' : '◉ Room visible to `@everyone`.',
         flags: MessageFlags.Ephemeral,
       });
       return;
@@ -699,7 +700,7 @@ export class TempVoiceService {
       }
       await this.refreshRoomControlPanel(vc, room);
       await interaction.reply({
-        content: `🧹 Reset ${removed} custom member permission overwrite(s).`,
+        content: `↻ Reset ${removed} custom member permission overwrite(s).`,
         flags: MessageFlags.Ephemeral,
       });
       return;
@@ -709,7 +710,7 @@ export class TempVoiceService {
       const confirmRow = new ActionRowBuilder<ButtonBuilder>().addComponents(
         new ButtonBuilder()
           .setCustomId(`tempvc:delete_confirm:${room.channelId}`)
-          .setLabel('🗑️ Confirm Delete VC')
+          .setLabel('■ Confirm Delete VC')
           .setStyle(ButtonStyle.Danger),
       );
       await interaction.reply({
@@ -721,7 +722,7 @@ export class TempVoiceService {
     }
 
     if (action === 'delete_confirm') {
-      await interaction.update({ content: '🗑️ Closing voice room...', components: [] });
+      await interaction.update({ content: '■ Closing voice room...', components: [] });
       await vc.delete(`Closed by room owner ${interaction.user.tag}`).catch(() => {});
       await this.repo.deleteActiveChannel(room.channelId);
       return;
@@ -786,7 +787,7 @@ export class TempVoiceService {
     await this.refreshRoomControlPanel(vc, room);
 
     await interaction.update({
-      content: `🎙️ Audio bitrate set to **${Math.round(clampedBps / 1000)} kbps**.`,
+      content: `∿ Audio bitrate set to **${Math.round(clampedBps / 1000)} kbps**.`,
       components: [],
     });
   }
@@ -826,7 +827,7 @@ export class TempVoiceService {
       await vc.setName(newName);
       await this.refreshRoomControlPanel(vc, room);
       await interaction.reply({
-        content: `✏️ Renamed voice room to **${newName}**.`,
+        content: `▸ Renamed voice room to **${newName}**.`,
         flags: MessageFlags.Ephemeral,
       });
       return;
@@ -847,8 +848,8 @@ export class TempVoiceService {
       await interaction.reply({
         content:
           limit === 0
-            ? '👥 User limit set to **♾️ Unlimited**.'
-            : `👥 User limit set to **${limit}**.`,
+            ? '◉ User limit set to **∞ Unlimited**.'
+            : `◉ User limit set to **${limit}**.`,
         flags: MessageFlags.Ephemeral,
       });
     }
@@ -899,7 +900,7 @@ export class TempVoiceService {
       });
       if (updated) await this.refreshRoomControlPanel(vc, updated);
       await interaction.update({
-        content: `👑 Ownership transferred to <@${targetId}>.`,
+        content: `⇄ Ownership transferred to <@${targetId}>.`,
         components: [],
       });
       return;
@@ -917,7 +918,7 @@ export class TempVoiceService {
       await interaction.update({
         content:
           targets.length > 0
-            ? `✅ Permitted ${targets.map((id) => `<@${id}>`).join(', ')} to join **${vc.name}**.`
+            ? `+ Permitted ${targets.map((id) => `<@${id}>`).join(', ')} to join **${vc.name}**.`
             : 'No eligible members selected.',
         components: [],
       });
@@ -939,7 +940,7 @@ export class TempVoiceService {
       await interaction.update({
         content:
           targets.length > 0
-            ? `🚫 Blocked ${targets.map((id) => `<@${id}>`).join(', ')} from **${vc.name}**.`
+            ? `− Blocked ${targets.map((id) => `<@${id}>`).join(', ')} from **${vc.name}**.`
             : 'No eligible members selected.',
         components: [],
       });
@@ -957,7 +958,7 @@ export class TempVoiceService {
       await interaction.update({
         content:
           targets.length > 0
-            ? `👢 Kicked ${targets.map((id) => `<@${id}>`).join(', ')} from **${vc.name}**.`
+            ? `✕ Kicked ${targets.map((id) => `<@${id}>`).join(', ')} from **${vc.name}**.`
             : 'No eligible members selected.',
         components: [],
       });
@@ -966,9 +967,11 @@ export class TempVoiceService {
 
   async publishMasterInterface(channel: TextBasedChannel): Promise<string> {
     const sendable = channel as TextBasedChannel & {
+      guild?: { iconURL?: (opts?: { size?: number }) => string | null };
       send: (data: unknown) => Promise<{ id: string }>;
     };
-    const sent = await sendable.send(buildTempVoiceControlPanel(null));
+    const serverIconUrl = sendable.guild?.iconURL?.({ size: 256 }) ?? null;
+    const sent = await sendable.send(buildTempVoiceControlPanel(null, null, serverIconUrl));
     return sent.id;
   }
 }
