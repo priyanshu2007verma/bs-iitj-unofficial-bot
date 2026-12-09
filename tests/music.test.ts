@@ -12,6 +12,7 @@ import {
   MusicRepository,
   MusicService,
   nextLoopMode,
+  resolveWorkerBanner,
   rotateNodesForWorker,
   type MusicWorkerSlot,
 } from '../src/music/index.js';
@@ -277,6 +278,64 @@ describe('Diva-Style Single-Channel Music System', () => {
     expect(kairoEdit).toHaveBeenCalledTimes(2);
 
     await fs.unlink(tmpFile).catch(() => {});
+  });
+
+  it('attaches Kairo and Vesper standby banners when idle and clears files when Now Playing', () => {
+    const kairoBanner = resolveWorkerBanner('worker-1');
+    const vesperBanner = resolveWorkerBanner('worker-2');
+    expect(kairoBanner.imageUrl).toBe('attachment://kairo-banner.png');
+    expect(vesperBanner.imageUrl).toBe('attachment://vesper-banner.png');
+    expect(kairoBanner.attachment).not.toBeNull();
+    expect(vesperBanner.attachment).not.toBeNull();
+
+    const idleKairo = buildMusicPlayerCardPayload({
+      workerId: 'worker-1',
+      voiceChannelId: null,
+      workerBotUserId: 'kairo-id',
+      currentTrack: null,
+      upNext: [],
+      queueLength: 0,
+      paused: false,
+      loop: 'none',
+      volume: 80,
+      banner: kairoBanner,
+    });
+
+    expect(idleKairo.embeds[0]?.data.image?.url).toBe('attachment://kairo-banner.png');
+    expect(idleKairo.embeds[0]?.data.thumbnail).toBeUndefined();
+    expect(idleKairo.files).toHaveLength(1);
+
+    const activeKairo = buildMusicPlayerCardPayload({
+      workerId: 'worker-1',
+      voiceChannelId: '700000000000000001',
+      voiceChannelName: 'Study VC',
+      workerBotUserId: 'kairo-id',
+      currentTrack: {
+        title: 'Track 1',
+        author: 'Artist',
+        uri: 'https://youtube.com/watch?v=1',
+        lengthMs: 180_000,
+        requesterId: '200000000000000001',
+        thumbnail: 'https://i.ytimg.com/vi/1/hqdefault.jpg',
+      },
+      upNext: [],
+      queueLength: 0,
+      paused: false,
+      loop: 'none',
+      volume: 80,
+      banner: kairoBanner,
+    });
+
+    expect(activeKairo.embeds[0]?.data.image).toBeUndefined();
+    expect(activeKairo.embeds[0]?.data.thumbnail?.url).toBe('https://i.ytimg.com/vi/1/hqdefault.jpg');
+    expect(activeKairo.files).toEqual([]);
+
+    const customOverride = resolveWorkerBanner(
+      'worker-2',
+      'https://cdn.example.com/k.png,https://cdn.example.com/v.png',
+    );
+    expect(customOverride.imageUrl).toBe('https://cdn.example.com/v.png');
+    expect(customOverride.attachment).toBeNull();
   });
 
   it('parses primary and fallback Lavalink nodes from environment config', () => {

@@ -1,7 +1,9 @@
+import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import {
   ActionRowBuilder,
+  AttachmentBuilder,
   ButtonBuilder,
   ButtonInteraction,
   ButtonStyle,
@@ -47,6 +49,50 @@ export function getWorkerDeckPersona(workerId: string): WorkerDeckPersona {
     return { name: 'VESPER', color: 0xff2e93 };
   }
   return { name: workerId.toUpperCase(), color: 0x10b981 };
+}
+
+export interface ResolvedWorkerBanner {
+  imageUrl: string | null;
+  attachment: AttachmentBuilder | null;
+}
+
+export function resolveWorkerBanner(
+  workerId: string,
+  customBannersRaw?: string | string[],
+): ResolvedWorkerBanner {
+  const customList = Array.isArray(customBannersRaw)
+    ? customBannersRaw
+    : (customBannersRaw ?? '')
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean);
+
+  const match = /^worker-(\d+)$/.exec(workerId);
+  const workerIdx = match ? Number.parseInt(match[1]!, 10) - 1 : -1;
+  const overrideUrl = workerIdx >= 0 ? customList[workerIdx] : undefined;
+
+  if (overrideUrl && /^https?:\/\//i.test(overrideUrl)) {
+    return { imageUrl: overrideUrl, attachment: null };
+  }
+
+  const fileName =
+    workerId === 'worker-1'
+      ? 'kairo-banner.png'
+      : workerId === 'worker-2'
+        ? 'vesper-banner.png'
+        : null;
+
+  if (fileName) {
+    const filePath = path.join(process.cwd(), 'assets', 'banners', fileName);
+    if (fsSync.existsSync(filePath)) {
+      return {
+        imageUrl: `attachment://${fileName}`,
+        attachment: new AttachmentBuilder(filePath, { name: fileName }),
+      };
+    }
+  }
+
+  return { imageUrl: null, attachment: null };
 }
 
 export interface MusicPanelStoreEntry {
@@ -304,7 +350,12 @@ export function buildMusicPlayerCardPayload(params: {
   paused: boolean;
   loop: LoopMode;
   volume: number;
-}): { embeds: EmbedBuilder[]; components: ActionRowBuilder<ButtonBuilder>[] } {
+  banner?: ResolvedWorkerBanner | null;
+}): {
+  embeds: EmbedBuilder[];
+  components: ActionRowBuilder<ButtonBuilder>[];
+  files: AttachmentBuilder[];
+} {
   const {
     workerId = 'worker-1',
     voiceChannelId,
@@ -316,6 +367,7 @@ export function buildMusicPlayerCardPayload(params: {
     paused,
     loop,
     volume,
+    banner,
   } = params;
 
   const persona = getWorkerDeckPersona(workerId);
@@ -355,6 +407,8 @@ export function buildMusicPlayerCardPayload(params: {
     .setFooter({ text: 'Type a song name or paste a YouTube / Spotify / SoundCloud link to queue' })
     .setTimestamp();
 
+  let files: AttachmentBuilder[] = [];
+
   if (currentTrack) {
     embed.setTitle(`▸ ${currentTrack.title.slice(0, 250)}`);
     if (/^https?:\/\//i.test(currentTrack.uri)) {
@@ -365,6 +419,12 @@ export function buildMusicPlayerCardPayload(params: {
     }
   } else {
     embed.setTitle('▸ Ready for Playback');
+    if (banner?.imageUrl) {
+      embed.setImage(banner.imageUrl);
+      if (banner.attachment) {
+        files = [banner.attachment];
+      }
+    }
   }
 
   const controlTarget = workerId || voiceChannelId || 'primary';
@@ -407,7 +467,7 @@ export function buildMusicPlayerCardPayload(params: {
       .setStyle(ButtonStyle.Secondary),
   );
 
-  return { embeds: [embed], components: [row1, row2] };
+  return { embeds: [embed], components: [row1, row2], files };
 }
 
 function trackToSummary(track: KazagumoTrack): TrackSummary {
@@ -442,6 +502,7 @@ export class MusicService {
   private lastConfig: Config | null = null;
   private lavalinkConfigured = false;
   private usePrimaryBot = true;
+  private workerBanners: string[] = [];
   private panelsFilePath = DEFAULT_PANELS_FILE;
 
   constructor(repo: MusicRepository = new MusicRepository()) {
@@ -460,6 +521,10 @@ export class MusicService {
     this.primaryClient = primaryClient;
     this.lastConfig = config;
     this.usePrimaryBot = config.MUSIC_USE_PRIMARY_BOT !== false;
+    this.workerBanners = (config.MUSIC_WORKER_BANNERS ?? '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
 
     const nodeOpts = await discoverHealthyLavalinkNodes(config);
     if (nodeOpts.length === 0) {
@@ -782,6 +847,7 @@ export class MusicService {
         paused: false,
         loop: 'none',
         volume: cfg.defaultVolume,
+        banner: resolveWorkerBanner(slot.id, this.workerBanners),
       });
 
       const savedId = entry.panels[slot.id];
@@ -1009,6 +1075,7 @@ export class MusicService {
       paused: player?.paused ?? false,
       loop: (player?.loop as LoopMode) ?? 'none',
       volume: player?.volume ?? cfg.defaultVolume,
+      banner: resolveWorkerBanner(slot.id, this.workerBanners),
     });
 
     const panelKey = `${guildId}:${slot.id}`;

@@ -178,6 +178,10 @@ export const configSchema = z
         z.boolean(),
       )
       .default(true),
+    MUSIC_WORKER_BANNERS: z.preprocess(
+      (val) => (val === '' || val === undefined ? undefined : val),
+      z.string().optional(),
+    ),
   })
   .superRefine((data, ctx) => {
     const creds = [
