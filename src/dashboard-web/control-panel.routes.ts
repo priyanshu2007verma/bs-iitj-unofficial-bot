@@ -35,6 +35,12 @@ import {
   TempVoiceService,
 } from '../temp-voice/index.js';
 import {
+  TicketPanelUpsertSchema,
+  TicketRepository,
+  TicketService,
+  type TicketStatus,
+} from '../tickets/index.js';
+import {
   ControlPanelRepository,
   type CustomMessagePayload,
 } from './control-panel.repository.js';
@@ -1407,6 +1413,318 @@ export async function handleControlPanelRoutes(params: {
     });
 
     sendJson(res, 200, { ok: true });
+    return true;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Support Ticket System (/api/tickets/*)
+  // ---------------------------------------------------------------------------
+  if (pathname === '/api/tickets/panels') {
+    if (!isControlPanelAdmin(auth.tier)) {
+      sendJson(res, 403, { error: 'Forbidden: Founder or Ops Lead role required.' });
+      return true;
+    }
+
+    const ticketRepo = new TicketRepository(pool);
+    const guild = client.guilds.cache.get(guildId);
+
+    if (method === 'GET') {
+      const panels = await ticketRepo.listPanels(guildId);
+      const categories = guild
+        ? Array.from(guild.channels.cache.values())
+            .filter((c) => c.type === ChannelType.GuildCategory)
+            .map((c) => ({ id: c.id, name: c.name }))
+        : [];
+      const textChannels = guild
+        ? Array.from(guild.channels.cache.values())
+            .filter(
+              (c) =>
+                c.type === ChannelType.GuildText || c.type === ChannelType.GuildAnnouncement,
+            )
+            .map((c) => ({ id: c.id, name: c.name }))
+        : [];
+      const roles = guild
+        ? Array.from(guild.roles.cache.values())
+            .filter((r) => r.id !== guild.id)
+            .sort((a, b) => b.position - a.position)
+            .map((r) => ({ id: r.id, name: r.name, colorHex: r.hexColor }))
+        : [];
+
+      sendJson(res, 200, { panels, categories, textChannels, roles });
+      return true;
+    }
+
+    if (method === 'POST') {
+      const raw = await readJsonBody(req);
+      const parsed = TicketPanelUpsertSchema.safeParse(raw);
+      if (!parsed.success) {
+        sendJson(res, 400, {
+          error: parsed.error.errors[0]?.message ?? 'Invalid ticket panel payload.',
+        });
+        return true;
+      }
+
+      if (guild?.name) {
+        await ticketRepo.ensureGuildRow(guildId, guild.name);
+      }
+
+      const panel = await ticketRepo.createPanel({
+        guildId,
+        name: parsed.data.name,
+        displayMode: parsed.data.displayMode,
+        title: parsed.data.title,
+        description: parsed.data.description,
+        embedColor: parsed.data.embedColor,
+        transcriptChannelId: parsed.data.transcriptChannelId ?? null,
+        maxOpenPerUser: parsed.data.maxOpenPerUser,
+        categories: parsed.data.categories,
+        enabled: parsed.data.enabled,
+        createdBy: auth.session.userId,
+      });
+
+      await repo.recordAuditLog({
+        guildId,
+        actorId: auth.session.userId,
+        actorTag,
+        action: 'TICKET_PANEL_CREATED',
+        target: panel.name,
+        details: { panelId: panel.id },
+      });
+
+      sendJson(res, 201, { panel });
+      return true;
+    }
+  }
+
+  if (pathname.startsWith('/api/tickets/panels/') && pathname.endsWith('/publish') && method === 'POST') {
+    if (!isControlPanelAdmin(auth.tier)) {
+      sendJson(res, 403, { error: 'Forbidden: Founder or Ops Lead role required.' });
+      return true;
+    }
+
+    const panelId = decodeURIComponent(
+      pathname.slice('/api/tickets/panels/'.length, -'/publish'.length),
+    );
+    const raw = (await readJsonBody(req)) as { channelId?: unknown };
+    const channelId = typeof raw?.channelId === 'string' ? raw.channelId.trim() : '';
+    if (!/^\d{17,20}$/.test(channelId)) {
+      sendJson(res, 400, { error: 'Valid target channelId is required.' });
+      return true;
+    }
+
+    const ticketRepo = new TicketRepository(pool);
+    const panel = await ticketRepo.getPanelById(guildId, panelId);
+    if (!panel) {
+      sendJson(res, 404, { error: 'Ticket panel not found.' });
+      return true;
+    }
+
+    const guild = client.guilds.cache.get(guildId);
+    const channel = guild?.channels.cache.get(channelId);
+    if (!channel || !channel.isTextBased()) {
+      sendJson(res, 404, { error: 'Target text channel not found in guild.' });
+      return true;
+    }
+
+    const ticketService = new TicketService(ticketRepo);
+    const published = await ticketService.publishPanel(panel, channel as TextBasedChannel & { id: string });
+
+    await repo.recordAuditLog({
+      guildId,
+      actorId: auth.session.userId,
+      actorTag,
+      action: 'TICKET_PANEL_PUBLISHED',
+      target: panel.name,
+      details: { panelId: panel.id, channelId },
+    });
+
+    sendJson(res, 200, { panel: published });
+    return true;
+  }
+
+  if (pathname.startsWith('/api/tickets/panels/')) {
+    if (!isControlPanelAdmin(auth.tier)) {
+      sendJson(res, 403, { error: 'Forbidden: Founder or Ops Lead role required.' });
+      return true;
+    }
+
+    const panelId = decodeURIComponent(pathname.slice('/api/tickets/panels/'.length));
+    const ticketRepo = new TicketRepository(pool);
+
+    if (method === 'PUT') {
+      const raw = await readJsonBody(req);
+      const parsed = TicketPanelUpsertSchema.safeParse(raw);
+      if (!parsed.success) {
+        sendJson(res, 400, {
+          error: parsed.error.errors[0]?.message ?? 'Invalid ticket panel payload.',
+        });
+        return true;
+      }
+
+      const updated = await ticketRepo.updatePanel(guildId, panelId, {
+        name: parsed.data.name,
+        displayMode: parsed.data.displayMode,
+        title: parsed.data.title,
+        description: parsed.data.description,
+        embedColor: parsed.data.embedColor,
+        transcriptChannelId: parsed.data.transcriptChannelId ?? null,
+        maxOpenPerUser: parsed.data.maxOpenPerUser,
+        categories: parsed.data.categories,
+        enabled: parsed.data.enabled,
+      });
+
+      if (!updated) {
+        sendJson(res, 404, { error: 'Ticket panel not found.' });
+        return true;
+      }
+
+      await repo.recordAuditLog({
+        guildId,
+        actorId: auth.session.userId,
+        actorTag,
+        action: 'TICKET_PANEL_UPDATED',
+        target: updated.name,
+        details: { panelId: updated.id },
+      });
+
+      sendJson(res, 200, { panel: updated });
+      return true;
+    }
+
+    if (method === 'DELETE') {
+      const deleted = await ticketRepo.deletePanel(guildId, panelId);
+      await repo.recordAuditLog({
+        guildId,
+        actorId: auth.session.userId,
+        actorTag,
+        action: 'TICKET_PANEL_DELETED',
+        target: panelId,
+      });
+      sendJson(res, 200, { ok: deleted });
+      return true;
+    }
+  }
+
+  if (pathname === '/api/tickets' && method === 'GET') {
+    if (!auth.isStaff) {
+      sendJson(res, 403, { error: 'Forbidden: Staff role required.' });
+      return true;
+    }
+
+    const reqUrl = new URL(req.url ?? '/', 'http://localhost');
+    const rawStatus = reqUrl.searchParams.get('status');
+    const statusFilter: TicketStatus | undefined =
+      rawStatus === 'OPEN' || rawStatus === 'CLAIMED' || rawStatus === 'CLOSED'
+        ? rawStatus
+        : undefined;
+
+    const ticketRepo = new TicketRepository(pool);
+    const tickets = await ticketRepo.listTickets(guildId, statusFilter);
+    const guild = client.guilds.cache.get(guildId);
+
+    const enriched = tickets.map((t) => {
+      const opener = guild?.members.cache.get(t.openerId);
+      const claimer = t.claimedBy ? guild?.members.cache.get(t.claimedBy) : null;
+      return {
+        id: t.id,
+        ticketNumber: t.ticketNumber,
+        panelId: t.panelId,
+        categoryKey: t.categoryKey,
+        categoryLabel: t.categoryLabel,
+        channelId: t.channelId,
+        openerId: t.openerId,
+        openerTag: opener?.user.tag ?? opener?.displayName ?? t.openerId,
+        claimedBy: t.claimedBy,
+        claimedByTag: claimer?.user.tag ?? claimer?.displayName ?? t.claimedBy,
+        status: t.status,
+        subject: t.subject,
+        hasTranscript: Boolean(t.transcriptMarkdown),
+        closedBy: t.closedBy,
+        closeReason: t.closeReason,
+        createdAt: t.createdAt.toISOString(),
+        closedAt: t.closedAt ? t.closedAt.toISOString() : null,
+      };
+    });
+
+    sendJson(res, 200, { tickets: enriched });
+    return true;
+  }
+
+  if (pathname.startsWith('/api/tickets/') && pathname.endsWith('/transcript') && method === 'GET') {
+    if (!auth.isStaff) {
+      sendJson(res, 403, { error: 'Forbidden: Staff role required.' });
+      return true;
+    }
+
+    const ticketId = decodeURIComponent(
+      pathname.slice('/api/tickets/'.length, -'/transcript'.length),
+    );
+    const ticketRepo = new TicketRepository(pool);
+    const ticket = await ticketRepo.getTicketById(guildId, ticketId);
+    if (!ticket) {
+      sendJson(res, 404, { error: 'Ticket not found.' });
+      return true;
+    }
+
+    sendJson(res, 200, {
+      ticket: {
+        id: ticket.id,
+        ticketNumber: ticket.ticketNumber,
+        categoryLabel: ticket.categoryLabel,
+        status: ticket.status,
+        openerId: ticket.openerId,
+        subject: ticket.subject,
+        closeReason: ticket.closeReason,
+        createdAt: ticket.createdAt.toISOString(),
+        closedAt: ticket.closedAt ? ticket.closedAt.toISOString() : null,
+      },
+      transcriptMarkdown: ticket.transcriptMarkdown ?? '_No transcript recorded for this ticket yet._',
+    });
+    return true;
+  }
+
+  if (pathname.startsWith('/api/tickets/') && pathname.endsWith('/close') && method === 'POST') {
+    if (!auth.isStaff) {
+      sendJson(res, 403, { error: 'Forbidden: Staff role required.' });
+      return true;
+    }
+
+    const ticketId = decodeURIComponent(pathname.slice('/api/tickets/'.length, -'/close'.length));
+    const raw = (await readJsonBody(req)) as { reason?: unknown };
+    const closeReason =
+      typeof raw?.reason === 'string' && raw.reason.trim() ? raw.reason.trim().slice(0, 500) : null;
+
+    const ticketRepo = new TicketRepository(pool);
+    const ticket = await ticketRepo.getTicketById(guildId, ticketId);
+    if (!ticket) {
+      sendJson(res, 404, { error: 'Ticket not found.' });
+      return true;
+    }
+    if (ticket.status === 'CLOSED') {
+      sendJson(res, 400, { error: 'Ticket is already closed.' });
+      return true;
+    }
+
+    const guild = client.guilds.cache.get(guildId) ?? null;
+    const ticketService = new TicketService(ticketRepo);
+    const closed = await ticketService.closeTicketAndGenerateTranscript({
+      guild,
+      ticket,
+      closedById: auth.session.userId,
+      closeReason,
+      immediateDelete: true,
+    });
+
+    await repo.recordAuditLog({
+      guildId,
+      actorId: auth.session.userId,
+      actorTag,
+      action: 'TICKET_CLOSED_REMOTE',
+      target: `#${String(closed.ticketNumber).padStart(4, '0')}`,
+      details: { ticketId: closed.id, reason: closeReason },
+    });
+
+    sendJson(res, 200, { ok: true, ticket: closed });
     return true;
   }
 

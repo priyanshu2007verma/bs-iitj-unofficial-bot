@@ -35,6 +35,7 @@ import {
   handleDashSelMenuInteraction,
 } from '../dashboard-web/interaction-guards.js';
 import { TempVoiceService } from '../temp-voice/index.js';
+import { TicketService } from '../tickets/index.js';
 import { getPool } from '../database/pool.js';
 import { logger } from '../shared/logger.js';
 
@@ -123,6 +124,10 @@ export function registerInteractionCreateEvent(client: Client): void {
           await new TempVoiceService().handleUserSelectMenu(interaction);
           return;
         }
+        if (interaction.customId.startsWith('ticket:select:')) {
+          await new TicketService().handleUserSelectMenu(interaction);
+          return;
+        }
       } catch (selectError) {
         if (isDiscordInteractionTimeoutError(selectError)) {
           logger.warn('User select menu interaction expired or unknown token', {
@@ -152,6 +157,12 @@ export function registerInteractionCreateEvent(client: Client): void {
         // Handle Dashboard Custom Message Select Menus (dashsel:*)
         if (interaction.customId.startsWith('dashsel:')) {
           await handleDashSelMenuInteraction(interaction);
+          return;
+        }
+
+        // Handle Ticket Panel Select Menus (ticket:open_select:*)
+        if (interaction.customId.startsWith('ticket:open_select:')) {
+          await new TicketService().handleStringSelectMenu(interaction);
           return;
         }
 
@@ -350,6 +361,11 @@ export function registerInteractionCreateEvent(client: Client): void {
           return;
         }
 
+        if (interaction.customId.startsWith('ticket:modal:')) {
+          await new TicketService().handleModalSubmit(interaction);
+          return;
+        }
+
         if (interaction.customId.startsWith('rhub_modal_search:')) {
           const query = interaction.fields.getTextInputValue('search_query').trim();
           const parts = interaction.customId.split(':');
@@ -505,6 +521,12 @@ export function registerInteractionCreateEvent(client: Client): void {
         // Handle Temp Voice Panel buttons (tempvc:*)
         if (interaction.customId.startsWith('tempvc:')) {
           await new TempVoiceService().handleButtonInteraction(interaction);
+          return;
+        }
+
+        // Handle Ticket Panel & In-Ticket buttons (ticket:*)
+        if (interaction.customId.startsWith('ticket:')) {
+          await new TicketService().handleButtonInteraction(interaction);
           return;
         }
 

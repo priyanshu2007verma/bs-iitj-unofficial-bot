@@ -5,6 +5,7 @@ import {
   FileText,
   Gavel,
   Layers,
+  LifeBuoy,
   MessageSquarePlus,
   Mic,
   Pin,
@@ -35,6 +36,7 @@ import { RolesPage } from './pages/RolesPage';
 import { ServerLogsPage } from './pages/ServerLogsPage';
 import { StickyPage } from './pages/StickyPage';
 import { TempVoicePage } from './pages/TempVoicePage';
+import { TicketsPage } from './pages/TicketsPage';
 import { WelcomePage } from './pages/WelcomePage';
 import type {
   AuditLogEntry,
@@ -85,6 +87,11 @@ const PAGE_META: Record<TabId, { group: string; title: string; subtitle: string 
     group: 'Automation',
     title: 'Temp Voice Channels',
     subtitle: 'Configure Join-to-Create voice hubs, master panels, and live rooms',
+  },
+  tickets: {
+    group: 'Automation',
+    title: 'Support Tickets',
+    subtitle: 'Build ticket panels, manage live support threads, and inspect transcripts',
   },
   messages: {
     group: 'Automation',
@@ -248,6 +255,13 @@ export default function App() {
         visible: isControlAdmin,
       },
       {
+        id: 'tickets',
+        label: 'Support Tickets',
+        group: 'AUTOMATION',
+        icon: LifeBuoy,
+        visible: Boolean(user?.isStaff),
+      },
+      {
         id: 'messages',
         label: 'Message Builder',
         group: 'AUTOMATION',
@@ -351,6 +365,9 @@ export default function App() {
           {activeTab === 'welcome' && isControlAdmin && <WelcomePage onToast={pushToast} />}
           {activeTab === 'sticky' && isControlAdmin && <StickyPage onToast={pushToast} />}
           {activeTab === 'temp-voice' && isControlAdmin && <TempVoicePage onToast={pushToast} />}
+          {activeTab === 'tickets' && user.isStaff && (
+            <TicketsPage isControlAdmin={isControlAdmin} onToast={pushToast} />
+          )}
           {activeTab === 'messages' && isControlAdmin && <MessagesPage onToast={pushToast} />}
           {activeTab === 'modules' && isControlAdmin && <ModulesPage onToast={pushToast} />}
           {activeTab === 'roles' && user.isFounder && <RolesPage onToast={pushToast} />}

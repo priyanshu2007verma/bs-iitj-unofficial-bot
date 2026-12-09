@@ -9,6 +9,7 @@ export type TabId =
   | 'welcome'
   | 'sticky'
   | 'temp-voice'
+  | 'tickets'
   | 'messages'
   | 'modules'
   | 'roles'
