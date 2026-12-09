@@ -6,6 +6,7 @@ import {
   Gavel,
   Layers,
   MessageSquarePlus,
+  Mic,
   Pin,
   Shield,
   Sliders,
@@ -33,6 +34,7 @@ import { ResourcesPage } from './pages/ResourcesPage';
 import { RolesPage } from './pages/RolesPage';
 import { ServerLogsPage } from './pages/ServerLogsPage';
 import { StickyPage } from './pages/StickyPage';
+import { TempVoicePage } from './pages/TempVoicePage';
 import { WelcomePage } from './pages/WelcomePage';
 import type {
   AuditLogEntry,
@@ -78,6 +80,11 @@ const PAGE_META: Record<TabId, { group: string; title: string; subtitle: string 
     group: 'Automation',
     title: 'Sticky Messages',
     subtitle: 'Pin automated reminders to the bottom of active channels',
+  },
+  'temp-voice': {
+    group: 'Automation',
+    title: 'Temp Voice Channels',
+    subtitle: 'Configure Join-to-Create voice hubs, master panels, and live rooms',
   },
   messages: {
     group: 'Automation',
@@ -234,6 +241,13 @@ export default function App() {
         visible: isControlAdmin,
       },
       {
+        id: 'temp-voice',
+        label: 'Temp Voice',
+        group: 'AUTOMATION',
+        icon: Mic,
+        visible: isControlAdmin,
+      },
+      {
         id: 'messages',
         label: 'Message Builder',
         group: 'AUTOMATION',
@@ -336,6 +350,7 @@ export default function App() {
           {activeTab === 'logging' && isControlAdmin && <ServerLogsPage onToast={pushToast} />}
           {activeTab === 'welcome' && isControlAdmin && <WelcomePage onToast={pushToast} />}
           {activeTab === 'sticky' && isControlAdmin && <StickyPage onToast={pushToast} />}
+          {activeTab === 'temp-voice' && isControlAdmin && <TempVoicePage onToast={pushToast} />}
           {activeTab === 'messages' && isControlAdmin && <MessagesPage onToast={pushToast} />}
           {activeTab === 'modules' && isControlAdmin && <ModulesPage onToast={pushToast} />}
           {activeTab === 'roles' && user.isFounder && <RolesPage onToast={pushToast} />}

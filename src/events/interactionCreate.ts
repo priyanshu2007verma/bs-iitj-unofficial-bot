@@ -34,6 +34,7 @@ import {
   handleDashMsgButtonInteraction,
   handleDashSelMenuInteraction,
 } from '../dashboard-web/interaction-guards.js';
+import { TempVoiceService } from '../temp-voice/index.js';
 import { getPool } from '../database/pool.js';
 import { logger } from '../shared/logger.js';
 
@@ -108,6 +109,35 @@ export async function sendSafeInteractionError(
 
 export function registerInteractionCreateEvent(client: Client): void {
   client.on(Events.InteractionCreate, async (interaction: Interaction) => {
+    // 0. Handle UserSelectMenu interactions (e.g. Temp Voice permit/kick)
+    if (interaction.isUserSelectMenu()) {
+      try {
+        if (!interaction.guildId) {
+          await interaction.reply({
+            content: 'User select interactions are only available inside a server.',
+            flags: MessageFlags.Ephemeral,
+          });
+          return;
+        }
+        if (interaction.customId.startsWith('tempvc:select:')) {
+          await new TempVoiceService().handleUserSelectMenu(interaction);
+          return;
+        }
+      } catch (selectError) {
+        if (isDiscordInteractionTimeoutError(selectError)) {
+          logger.warn('User select menu interaction expired or unknown token', {
+            interactionId: interaction.id,
+            customId: interaction.customId,
+            userId: interaction.user.id,
+          });
+          return;
+        }
+        logger.error('Error handling user select menu interaction', selectError);
+        await sendSafeInteractionError(interaction, selectError);
+      }
+      return;
+    }
+
     // 1. Handle StringSelectMenu interactions (e.g. subject selection in /subjects or dashboard)
     if (interaction.isStringSelectMenu()) {
       try {
@@ -315,6 +345,11 @@ export function registerInteractionCreateEvent(client: Client): void {
           return;
         }
 
+        if (interaction.customId.startsWith('tempvc:modal:')) {
+          await new TempVoiceService().handleModalSubmit(interaction);
+          return;
+        }
+
         if (interaction.customId.startsWith('rhub_modal_search:')) {
           const query = interaction.fields.getTextInputValue('search_query').trim();
           const parts = interaction.customId.split(':');
@@ -464,6 +499,12 @@ export function registerInteractionCreateEvent(client: Client): void {
         // Handle Dashboard Custom Message buttons (dashmsg:*)
         if (interaction.customId.startsWith('dashmsg:')) {
           await handleDashMsgButtonInteraction(interaction);
+          return;
+        }
+
+        // Handle Temp Voice Panel buttons (tempvc:*)
+        if (interaction.customId.startsWith('tempvc:')) {
+          await new TempVoiceService().handleButtonInteraction(interaction);
           return;
         }
 

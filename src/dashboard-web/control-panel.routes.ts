@@ -29,6 +29,12 @@ import {
   WelcomeConfigUpdateSchema,
 } from '../server-ops/index.js';
 import {
+  TempVoiceHubCreateSchema,
+  TempVoiceHubUpdateSchema,
+  TempVoiceRepository,
+  TempVoiceService,
+} from '../temp-voice/index.js';
+import {
   ControlPanelRepository,
   type CustomMessagePayload,
 } from './control-panel.repository.js';
@@ -1175,6 +1181,233 @@ export async function handleControlPanelRoutes(params: {
       sendJson(res, 200, { ok: deleted });
       return true;
     }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Temp Voice System (/api/temp-voice/*)
+  // ---------------------------------------------------------------------------
+  if (pathname === '/api/temp-voice' && method === 'GET') {
+    if (!isControlPanelAdmin(auth.tier)) {
+      sendJson(res, 403, { error: 'Forbidden: Founder or Ops Lead role required.' });
+      return true;
+    }
+
+    const guild = client.guilds.cache.get(guildId);
+    const tvRepo = new TempVoiceRepository(pool);
+    const [hubs, activeRows] = await Promise.all([
+      tvRepo.listHubs(guildId, true),
+      tvRepo.listActiveChannels(guildId),
+    ]);
+
+    const activeRooms = activeRows.map((room) => {
+      const vc = guild?.channels.cache.get(room.channelId);
+      const voiceMembers = vc && vc.isVoiceBased() ? vc.members.filter((m) => !m.user.bot).size : 0;
+      const ownerMember = guild?.members.cache.get(room.ownerId);
+      return {
+        channelId: room.channelId,
+        channelName: vc?.name ?? `Deleted Room (${room.channelId.slice(-4)})`,
+        hubId: room.hubId,
+        ownerId: room.ownerId,
+        ownerTag: ownerMember?.user.tag ?? ownerMember?.displayName ?? room.ownerId,
+        memberCount: voiceMembers,
+        isLocked: room.isLocked,
+        isHidden: room.isHidden,
+        createdAt: room.createdAt.toISOString(),
+      };
+    });
+
+    const voiceChannels = guild
+      ? Array.from(guild.channels.cache.values())
+          .filter((c) => c.type === ChannelType.GuildVoice)
+          .map((c) => ({ id: c.id, name: c.name, parentId: c.parentId ?? null }))
+      : [];
+
+    const categories = guild
+      ? Array.from(guild.channels.cache.values())
+          .filter((c) => c.type === ChannelType.GuildCategory)
+          .map((c) => ({ id: c.id, name: c.name }))
+      : [];
+
+    const textChannels = guild
+      ? Array.from(guild.channels.cache.values())
+          .filter(
+            (c) =>
+              c.type === ChannelType.GuildText || c.type === ChannelType.GuildAnnouncement,
+          )
+          .map((c) => ({ id: c.id, name: c.name }))
+      : [];
+
+    sendJson(res, 200, {
+      hubs,
+      activeRooms,
+      voiceChannels,
+      categories,
+      textChannels,
+    });
+    return true;
+  }
+
+  if (pathname === '/api/temp-voice/hubs' && method === 'POST') {
+    if (!isControlPanelAdmin(auth.tier)) {
+      sendJson(res, 403, { error: 'Forbidden: Founder or Ops Lead role required.' });
+      return true;
+    }
+
+    const raw = await readJsonBody(req);
+    const parsed = TempVoiceHubCreateSchema.safeParse(raw);
+    if (!parsed.success) {
+      sendJson(res, 400, {
+        error: parsed.error.errors[0]?.message ?? 'Invalid Temp Voice hub payload.',
+      });
+      return true;
+    }
+
+    const guild = client.guilds.cache.get(guildId);
+    const tvRepo = new TempVoiceRepository(pool);
+    if (guild?.name) {
+      await tvRepo.ensureGuildRow(guildId, guild.name);
+    }
+    const hub = await tvRepo.createHub({
+      guildId,
+      triggerChannelId: parsed.data.triggerChannelId,
+      categoryId: parsed.data.categoryId,
+      nameTemplate: parsed.data.nameTemplate,
+      defaultUserLimit: parsed.data.defaultUserLimit,
+      defaultBitrate: parsed.data.defaultBitrate,
+      defaultLocked: parsed.data.defaultLocked,
+      enabled: parsed.data.enabled,
+      createdBy: auth.session.userId,
+    });
+
+    await repo.recordAuditLog({
+      guildId,
+      actorId: auth.session.userId,
+      actorTag,
+      action: 'TEMP_VOICE_HUB_CREATED',
+      target: hub.triggerChannelId,
+      details: { hubId: hub.id, categoryId: hub.categoryId },
+    });
+
+    sendJson(res, 201, { hub });
+    return true;
+  }
+
+  if (pathname.startsWith('/api/temp-voice/hubs/')) {
+    if (!isControlPanelAdmin(auth.tier)) {
+      sendJson(res, 403, { error: 'Forbidden: Founder or Ops Lead role required.' });
+      return true;
+    }
+
+    const hubId = decodeURIComponent(pathname.slice('/api/temp-voice/hubs/'.length));
+    const tvRepo = new TempVoiceRepository(pool);
+
+    if (method === 'PUT') {
+      const raw = await readJsonBody(req);
+      const parsed = TempVoiceHubUpdateSchema.safeParse(raw);
+      if (!parsed.success) {
+        sendJson(res, 400, {
+          error: parsed.error.errors[0]?.message ?? 'Invalid Temp Voice hub update.',
+        });
+        return true;
+      }
+
+      const updated = await tvRepo.updateHub(guildId, hubId, parsed.data);
+      if (!updated) {
+        sendJson(res, 404, { error: 'Temp Voice hub not found.' });
+        return true;
+      }
+
+      await repo.recordAuditLog({
+        guildId,
+        actorId: auth.session.userId,
+        actorTag,
+        action: 'TEMP_VOICE_HUB_UPDATED',
+        target: hubId,
+        details: { enabled: updated.enabled },
+      });
+
+      sendJson(res, 200, { hub: updated });
+      return true;
+    }
+
+    if (method === 'DELETE') {
+      const deleted = await tvRepo.deleteHub(guildId, hubId);
+      await repo.recordAuditLog({
+        guildId,
+        actorId: auth.session.userId,
+        actorTag,
+        action: 'TEMP_VOICE_HUB_DELETED',
+        target: hubId,
+      });
+      sendJson(res, 200, { ok: deleted });
+      return true;
+    }
+  }
+
+  if (pathname === '/api/temp-voice/interface/publish' && method === 'POST') {
+    if (!isControlPanelAdmin(auth.tier)) {
+      sendJson(res, 403, { error: 'Forbidden: Founder or Ops Lead role required.' });
+      return true;
+    }
+
+    const raw = (await readJsonBody(req)) as { channelId?: unknown };
+    const channelId = typeof raw?.channelId === 'string' ? raw.channelId.trim() : '';
+    if (!/^\d{17,20}$/.test(channelId)) {
+      sendJson(res, 400, { error: 'Valid target text channelId is required.' });
+      return true;
+    }
+
+    const guild = client.guilds.cache.get(guildId);
+    const channel = guild?.channels.cache.get(channelId);
+    if (!channel || !channel.isTextBased()) {
+      sendJson(res, 404, { error: 'Target text channel not found in guild.' });
+      return true;
+    }
+
+    const tvService = new TempVoiceService(new TempVoiceRepository(pool));
+    const messageId = await tvService.publishMasterInterface(channel as TextBasedChannel);
+    await repo.recordAuditLog({
+      guildId,
+      actorId: auth.session.userId,
+      actorTag,
+      action: 'TEMP_VOICE_INTERFACE_PUBLISHED',
+      target: channelId,
+      details: { messageId },
+    });
+
+    sendJson(res, 200, { ok: true, messageId });
+    return true;
+  }
+
+  if (pathname.startsWith('/api/temp-voice/active/') && method === 'DELETE') {
+    if (!isControlPanelAdmin(auth.tier)) {
+      sendJson(res, 403, { error: 'Forbidden: Founder or Ops Lead role required.' });
+      return true;
+    }
+
+    const channelId = decodeURIComponent(pathname.slice('/api/temp-voice/active/'.length));
+    const guild = client.guilds.cache.get(guildId);
+    const channel = guild?.channels.cache.get(channelId);
+    if (channel && channel.isVoiceBased()) {
+      try {
+        await channel.delete(`Force-closed from Dashboard by ${actorTag}`);
+      } catch {
+        // Ignore if already deleted
+      }
+    }
+
+    const tvRepo = new TempVoiceRepository(pool);
+    await tvRepo.deleteActiveChannel(channelId);
+    await repo.recordAuditLog({
+      guildId,
+      actorId: auth.session.userId,
+      actorTag,
+      action: 'TEMP_VOICE_ROOM_CLOSED',
+      target: channelId,
+    });
+
+    sendJson(res, 200, { ok: true });
+    return true;
   }
 
   return false;

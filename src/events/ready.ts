@@ -1,5 +1,7 @@
 import { Client, Events } from 'discord.js';
 import { GuildConfigRepository } from '../database/repositories/guild-config.repository.js';
+import { isPoolInitialized } from '../database/pool.js';
+import { TempVoiceService } from '../temp-voice/index.js';
 import { logger } from '../shared/logger.js';
 
 export async function runStartupGuildDiagnostics(
@@ -69,6 +71,10 @@ export function registerReadyEvent(
 
     if (guildConfigRepo && devGuildId) {
       await runStartupGuildDiagnostics(guildConfigRepo, devGuildId);
+    }
+
+    if (isPoolInitialized()) {
+      await new TempVoiceService().cleanupOrphanTempChannels(readyClient);
     }
   });
 }

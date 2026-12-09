@@ -8,6 +8,7 @@ export type TabId =
   | 'logging'
   | 'welcome'
   | 'sticky'
+  | 'temp-voice'
   | 'messages'
   | 'modules'
   | 'roles'
