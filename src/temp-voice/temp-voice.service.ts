@@ -11,6 +11,8 @@ import {
   ModalSubmitInteraction,
   OverwriteType,
   PermissionFlagsBits,
+  StringSelectMenuBuilder,
+  StringSelectMenuInteraction,
   TextInputBuilder,
   TextInputStyle,
   UserSelectMenuBuilder,
@@ -60,56 +62,175 @@ export function formatTempVoiceName(
   return (rendered || `${ctx.displayName}'s Room`).slice(0, 100);
 }
 
-export function buildTempVoiceControlPanel(room: ActiveTempVoiceChannel | null): {
+export function clampBitrateToGuildMax(requestedBps: number, guildMaxBps = 96_000): number {
+  const safeMax = Math.max(8_000, guildMaxBps || 96_000);
+  return Math.max(8_000, Math.min(requestedBps, safeMax));
+}
+
+export function extractPermittedAndBlockedUsers(
+  vc: Pick<VoiceChannel, 'guild' | 'permissionOverwrites'> | null | undefined,
+  ownerId: string,
+  botId?: string,
+): { permittedIds: string[]; blockedIds: string[] } {
+  const permittedIds: string[] = [];
+  const blockedIds: string[] = [];
+  const cache = vc?.permissionOverwrites?.cache;
+  if (!cache) return { permittedIds, blockedIds };
+
+  const guildId = vc?.guild?.id;
+  for (const ow of cache.values()) {
+    if (ow.type !== OverwriteType.Member) continue;
+    if (ow.id === ownerId || ow.id === botId || ow.id === guildId) continue;
+
+    if (ow.deny.has(PermissionFlagsBits.Connect)) {
+      blockedIds.push(ow.id);
+    } else if (ow.allow.has(PermissionFlagsBits.Connect)) {
+      permittedIds.push(ow.id);
+    }
+  }
+  return { permittedIds, blockedIds };
+}
+
+export function buildTempVoicePanelEmbed(
+  room: ActiveTempVoiceChannel | null,
+  vc?: VoiceChannel | null,
+): EmbedBuilder {
+  const isMaster = room === null;
+  const color =
+    room?.isLocked && room?.isHidden
+      ? 0xef4444
+      : room?.isLocked
+        ? 0xf59e0b
+        : 0x5865f2;
+
+  const embed = new EmbedBuilder()
+    .setTitle(isMaster ? '🎛️ Master Voice Control Interface' : '🎛️ Voice Room Control Deck')
+    .setColor(color)
+    .setTimestamp();
+
+  if (isMaster) {
+    embed.setDescription(
+      'Join any **Join-to-Create** voice channel to spawn your private room, then use the control deck below from anywhere.',
+    );
+  } else {
+    const ownerPresent = vc?.members ? vc.members.has(room.ownerId) : true;
+    const ownerValue = ownerPresent
+      ? `<@${room.ownerId}>`
+      : `<@${room.ownerId}> *(Unclaimed — Click 🙋 Claim)*`;
+    const privacyValue = `${room.isLocked ? '🔒 Locked' : '🔓 Open'} • ${
+      room.isHidden ? '🙈 Hidden' : '👁️ Visible'
+    }`;
+
+    const nonBotCount = vc?.members ? vc.members.filter((m) => !m.user.bot).size : 1;
+    const userLimit = vc?.userLimit ?? 0;
+    const capacityValue = `${nonBotCount} / ${userLimit > 0 ? `${userLimit} Users` : '♾️ Unlimited'}`;
+    const bitrateKbps = Math.round((vc?.bitrate ?? 64_000) / 1000);
+    const botId = vc?.guild?.members?.me?.id;
+    const { permittedIds } = extractPermittedAndBlockedUsers(vc, room.ownerId, botId);
+    const permittedValue =
+      permittedIds.length > 0
+        ? permittedIds.slice(0, 8).map((id) => `<@${id}>`).join(', ') +
+          (permittedIds.length > 8 ? ` +${permittedIds.length - 8} more` : '')
+        : 'Default rules';
+
+    embed
+      .setDescription(`Live telemetry & controls for **${vc?.name ?? 'Temporary Voice Room'}**`)
+      .addFields(
+        { name: '👑 Owner', value: ownerValue, inline: true },
+        { name: '🔐 Privacy', value: privacyValue, inline: true },
+        { name: '👥 Capacity', value: capacityValue, inline: true },
+        { name: '🎙️ Audio', value: `${bitrateKbps} kbps`, inline: true },
+        { name: '✅ Permitted', value: permittedValue, inline: true },
+      );
+  }
+
+  embed.addFields(
+    {
+      name: '🎛️ Room Controls',
+      value: '✏️ Rename • 👥 Limit • 🔒 Lock • 🙈 Hide • 🎙️ Bitrate',
+      inline: true,
+    },
+    {
+      name: '🛡️ Access & Ownership',
+      value: '✅ Permit • 🚫 Block • 👢 Kick • 👑 Transfer • 🙋 Claim • 🗑️ Close',
+      inline: true,
+    },
+  );
+
+  return embed;
+}
+
+export function buildTempVoiceControlPanel(
+  room: ActiveTempVoiceChannel | null,
+  vc?: VoiceChannel | null,
+): {
   embeds: EmbedBuilder[];
   components: ActionRowBuilder<ButtonBuilder>[];
 } {
-  const isMaster = room === null;
-  const embed = new EmbedBuilder()
-    .setTitle(isMaster ? 'Voice Room Control Interface' : 'Temporary Voice Controls')
-    .setColor(0x5865f2)
-    .setDescription(
-      isMaster
-        ? 'Join any **Join-to-Create** voice channel, then use the buttons below to manage your active room.'
-        : `**Owner:** <@${room.ownerId}>\n**Access:** ${room.isLocked ? 'Locked' : 'Open'} • **Visibility:** ${room.isHidden ? 'Hidden' : 'Visible'}\n\nUse the buttons below to configure your room.`,
-    )
-    .setTimestamp();
+  const embed = buildTempVoicePanelEmbed(room, vc);
 
   const row1 = new ActionRowBuilder<ButtonBuilder>().addComponents(
     new ButtonBuilder()
       .setCustomId('tempvc:rename')
-      .setLabel('Rename')
+      .setLabel('✏️ Rename')
       .setStyle(ButtonStyle.Secondary),
     new ButtonBuilder()
       .setCustomId('tempvc:limit')
-      .setLabel('Limit')
+      .setLabel('👥 Limit')
       .setStyle(ButtonStyle.Secondary),
     new ButtonBuilder()
       .setCustomId('tempvc:lock')
-      .setLabel(room?.isLocked ? 'Unlock' : 'Lock')
+      .setLabel(room?.isLocked ? '🔓 Unlock' : '🔒 Lock')
       .setStyle(room?.isLocked ? ButtonStyle.Danger : ButtonStyle.Secondary),
     new ButtonBuilder()
       .setCustomId('tempvc:hide')
-      .setLabel(room?.isHidden ? 'Unhide' : 'Hide')
-      .setStyle(room?.isHidden ? ButtonStyle.Danger : ButtonStyle.Secondary),
+      .setLabel(room?.isHidden ? '👁️ Unhide' : '🙈 Hide')
+      .setStyle(room?.isHidden ? ButtonStyle.Primary : ButtonStyle.Secondary),
+    new ButtonBuilder()
+      .setCustomId('tempvc:bitrate')
+      .setLabel('🎙️ Bitrate')
+      .setStyle(ButtonStyle.Secondary),
   );
 
   const row2 = new ActionRowBuilder<ButtonBuilder>().addComponents(
     new ButtonBuilder()
       .setCustomId('tempvc:permit')
-      .setLabel('Permit User')
+      .setLabel('✅ Permit')
       .setStyle(ButtonStyle.Success),
     new ButtonBuilder()
-      .setCustomId('tempvc:kick')
-      .setLabel('Kick User')
+      .setCustomId('tempvc:block')
+      .setLabel('🚫 Block')
       .setStyle(ButtonStyle.Danger),
     new ButtonBuilder()
-      .setCustomId('tempvc:claim')
-      .setLabel('Claim')
-      .setStyle(ButtonStyle.Primary),
+      .setCustomId('tempvc:kick')
+      .setLabel('👢 Kick')
+      .setStyle(ButtonStyle.Secondary),
+    new ButtonBuilder()
+      .setCustomId('tempvc:clear_perms')
+      .setLabel('🧹 Reset Perms')
+      .setStyle(ButtonStyle.Secondary),
   );
 
-  return { embeds: [embed], components: [row1, row2] };
+  const row3 = new ActionRowBuilder<ButtonBuilder>().addComponents(
+    new ButtonBuilder()
+      .setCustomId('tempvc:transfer')
+      .setLabel('👑 Transfer')
+      .setStyle(ButtonStyle.Primary),
+    new ButtonBuilder()
+      .setCustomId('tempvc:claim')
+      .setLabel('🙋 Claim')
+      .setStyle(ButtonStyle.Primary),
+    new ButtonBuilder()
+      .setCustomId('tempvc:info')
+      .setLabel('ℹ️ Room Info')
+      .setStyle(ButtonStyle.Secondary),
+    new ButtonBuilder()
+      .setCustomId('tempvc:delete')
+      .setLabel('🗑️ Delete VC')
+      .setStyle(ButtonStyle.Danger),
+  );
+
+  return { embeds: [embed], components: [row1, row2, row3] };
 }
 
 export class TempVoiceService {
@@ -135,6 +256,11 @@ export class TempVoiceService {
         if (nonBotMembers === 0) {
           await oldState.channel.delete('Temporary voice room is empty').catch(() => {});
           await this.repo.deleteActiveChannel(oldState.channelId);
+        } else if (
+          oldState.member?.id === activeRoom.ownerId &&
+          oldState.channel.type === ChannelType.GuildVoice
+        ) {
+          await this.refreshRoomControlPanel(oldState.channel, activeRoom);
         }
       }
     }
@@ -221,7 +347,7 @@ export class TempVoiceService {
         type: ChannelType.GuildVoice,
         parent: hub.categoryId,
         userLimit: hub.defaultUserLimit,
-        bitrate: hub.defaultBitrate,
+        bitrate: clampBitrateToGuildMax(hub.defaultBitrate, guild.maximumBitrate),
         permissionOverwrites,
         reason: `Temp Voice room created for ${newState.member.user.tag}`,
       });
@@ -241,7 +367,7 @@ export class TempVoiceService {
 
       let controlMessageId: string | null = null;
       try {
-        const panel = buildTempVoiceControlPanel(tempRoom);
+        const panel = buildTempVoiceControlPanel(tempRoom, vc);
         const sent = await vc.send(panel);
         controlMessageId = sent.id;
       } catch {
@@ -280,7 +406,7 @@ export class TempVoiceService {
           }
         }
       } catch (err) {
-        logger.debug('[TEMP_VOICE] Error sweeping orphan channel', {
+        logger.warn('[TEMP_VOICE] Orphan cleanup error', {
           channelId: room.channelId,
           error: err instanceof Error ? err.message : String(err),
         });
@@ -294,11 +420,15 @@ export class TempVoiceService {
   }
 
   // ---------------------------------------------------------------------------
-  // Interactive Panel Routing (Buttons, Modals, UserSelectMenus)
+  // Interactive Panel Routing (Buttons, Modals, Select Menus)
   // ---------------------------------------------------------------------------
 
   async resolveTargetTempChannel(
-    interaction: ButtonInteraction | ModalSubmitInteraction | UserSelectMenuInteraction,
+    interaction:
+      | ButtonInteraction
+      | ModalSubmitInteraction
+      | UserSelectMenuInteraction
+      | StringSelectMenuInteraction,
     explicitChannelId?: string,
   ): Promise<ActiveTempVoiceChannel | null> {
     if (explicitChannelId) {
@@ -323,7 +453,11 @@ export class TempVoiceService {
   }
 
   private async isAuthorizedForRoom(
-    interaction: ButtonInteraction | ModalSubmitInteraction | UserSelectMenuInteraction,
+    interaction:
+      | ButtonInteraction
+      | ModalSubmitInteraction
+      | UserSelectMenuInteraction
+      | StringSelectMenuInteraction,
     room: ActiveTempVoiceChannel,
   ): Promise<boolean> {
     if (room.ownerId === interaction.user.id) return true;
@@ -341,7 +475,7 @@ export class TempVoiceService {
     if (!room.controlMessageId) return;
     try {
       const msg = await vc.messages.fetch(room.controlMessageId);
-      await msg.edit(buildTempVoiceControlPanel(room));
+      await msg.edit(buildTempVoiceControlPanel(room, vc));
     } catch {
       // Ignore if control message was deleted
     }
@@ -356,8 +490,11 @@ export class TempVoiceService {
       return;
     }
 
-    const action = interaction.customId.split(':')[1];
-    const room = await this.resolveTargetTempChannel(interaction);
+    const parts = interaction.customId.split(':');
+    const action = parts[1];
+    const explicitChannelId = parts[2];
+
+    const room = await this.resolveTargetTempChannel(interaction, explicitChannelId);
     if (!room) {
       await interaction.reply({
         content: 'You must be inside (or use the chat of) an active temporary voice channel.',
@@ -375,6 +512,38 @@ export class TempVoiceService {
         content: 'This temporary voice room no longer exists.',
         flags: MessageFlags.Ephemeral,
       });
+      return;
+    }
+
+    if (action === 'info') {
+      const botId = interaction.guild.members.me?.id;
+      const { permittedIds, blockedIds } = extractPermittedAndBlockedUsers(
+        vc,
+        room.ownerId,
+        botId,
+      );
+      const infoEmbed = new EmbedBuilder()
+        .setTitle(`ℹ️ Room Info — ${vc.name}`)
+        .setColor(0x5865f2)
+        .addFields(
+          { name: 'Channel ID', value: `\`${vc.id}\``, inline: true },
+          { name: 'Owner', value: `<@${room.ownerId}>`, inline: true },
+          {
+            name: 'Created',
+            value: `<t:${Math.floor(room.createdAt.getTime() / 1000)}:R>`,
+            inline: true,
+          },
+          {
+            name: '✅ Permitted Users',
+            value:
+              permittedIds.length > 0 ? permittedIds.map((id) => `<@${id}>`).join(', ') : 'None',
+          },
+          {
+            name: '🚫 Blocked Users',
+            value: blockedIds.length > 0 ? blockedIds.map((id) => `<@${id}>`).join(', ') : 'None',
+          },
+        );
+      await interaction.reply({ embeds: [infoEmbed], flags: MessageFlags.Ephemeral });
       return;
     }
 
@@ -468,7 +637,7 @@ export class TempVoiceService {
       });
       if (updated) await this.refreshRoomControlPanel(vc, updated);
       await interaction.reply({
-        content: nextLocked ? 'Room locked for `@everyone`.' : 'Room unlocked for `@everyone`.',
+        content: nextLocked ? '🔒 Room locked for `@everyone`.' : '🔓 Room unlocked for `@everyone`.',
         flags: MessageFlags.Ephemeral,
       });
       return;
@@ -484,30 +653,142 @@ export class TempVoiceService {
       });
       if (updated) await this.refreshRoomControlPanel(vc, updated);
       await interaction.reply({
-        content: nextHidden ? 'Room hidden from `@everyone`.' : 'Room visible to `@everyone`.',
+        content: nextHidden ? '🙈 Room hidden from `@everyone`.' : '👁️ Room visible to `@everyone`.',
         flags: MessageFlags.Ephemeral,
       });
       return;
     }
 
-    if (action === 'permit' || action === 'kick') {
-      const menu = new UserSelectMenuBuilder()
-        .setCustomId(`tempvc:select:${action}:${room.channelId}`)
-        .setPlaceholder(
-          action === 'permit' ? 'Select user(s) to permit...' : 'Select user(s) to kick...',
-        )
-        .setMinValues(1)
-        .setMaxValues(5);
+    if (action === 'bitrate') {
+      const maxBps = interaction.guild.maximumBitrate ?? 96_000;
+      const options = [
+        { label: '64 kbps Standard', value: '64000', description: 'Balanced voice quality' },
+        { label: '96 kbps High', value: '96000', description: 'Crisp audio (default server cap)' },
+        { label: '128 kbps Studio', value: '128000', description: 'Boosted server clarity' },
+        { label: '256 kbps Max', value: '256000', description: 'Maximum fidelity (if boosted)' },
+      ].map((o) => ({
+        ...o,
+        description:
+          Number(o.value) > maxBps
+            ? `Capped to ${Math.round(maxBps / 1000)} kbps on this server`
+            : o.description,
+      }));
+
+      const menu = new StringSelectMenuBuilder()
+        .setCustomId(`tempvc:select:bitrate:${room.channelId}`)
+        .setPlaceholder('Select audio bitrate...')
+        .addOptions(options);
 
       await interaction.reply({
-        content:
-          action === 'permit'
-            ? 'Choose who to grant access to your voice room:'
-            : 'Choose who to kick and block from your voice room:',
+        content: `Select audio bitrate for **${vc.name}** (server max: **${Math.round(maxBps / 1000)} kbps**):`,
+        components: [new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(menu)],
+        flags: MessageFlags.Ephemeral,
+      });
+      return;
+    }
+
+    if (action === 'clear_perms') {
+      const botId = interaction.guild.members.me?.id;
+      const cache = vc.permissionOverwrites.cache;
+      let removed = 0;
+      for (const ow of cache.values()) {
+        if (ow.type === OverwriteType.Member && ow.id !== room.ownerId && ow.id !== botId) {
+          await vc.permissionOverwrites.delete(ow.id).catch(() => {});
+          removed++;
+        }
+      }
+      await this.refreshRoomControlPanel(vc, room);
+      await interaction.reply({
+        content: `🧹 Reset ${removed} custom member permission overwrite(s).`,
+        flags: MessageFlags.Ephemeral,
+      });
+      return;
+    }
+
+    if (action === 'delete') {
+      const confirmRow = new ActionRowBuilder<ButtonBuilder>().addComponents(
+        new ButtonBuilder()
+          .setCustomId(`tempvc:delete_confirm:${room.channelId}`)
+          .setLabel('🗑️ Confirm Delete VC')
+          .setStyle(ButtonStyle.Danger),
+      );
+      await interaction.reply({
+        content: `Are you sure you want to permanently close **${vc.name}**?`,
+        components: [confirmRow],
+        flags: MessageFlags.Ephemeral,
+      });
+      return;
+    }
+
+    if (action === 'delete_confirm') {
+      await interaction.update({ content: '🗑️ Closing voice room...', components: [] });
+      await vc.delete(`Closed by room owner ${interaction.user.tag}`).catch(() => {});
+      await this.repo.deleteActiveChannel(room.channelId);
+      return;
+    }
+
+    if (action === 'permit' || action === 'block' || action === 'kick' || action === 'transfer') {
+      const placeholders: Record<string, string> = {
+        permit: 'Select user(s) to permit...',
+        block: 'Select user(s) to block & disconnect...',
+        kick: 'Select user(s) to kick from VC...',
+        transfer: 'Select new owner from VC...',
+      };
+      const prompts: Record<string, string> = {
+        permit: 'Choose who to grant access to your voice room:',
+        block: 'Choose who to permanently block from your voice room:',
+        kick: 'Choose who to disconnect from your voice room (no permanent block):',
+        transfer: 'Choose a member to transfer ownership to:',
+      };
+
+      const menu = new UserSelectMenuBuilder()
+        .setCustomId(`tempvc:select:${action}:${room.channelId}`)
+        .setPlaceholder(placeholders[action] ?? 'Select member(s)...')
+        .setMinValues(1)
+        .setMaxValues(action === 'transfer' ? 1 : 5);
+
+      await interaction.reply({
+        content: prompts[action] ?? 'Select member(s):',
         components: [new ActionRowBuilder<UserSelectMenuBuilder>().addComponents(menu)],
         flags: MessageFlags.Ephemeral,
       });
     }
+  }
+
+  async handleStringSelectMenu(interaction: StringSelectMenuInteraction): Promise<void> {
+    if (!interaction.guild) return;
+    const [, , mode, channelId] = interaction.customId.split(':');
+    if (mode !== 'bitrate') return;
+
+    const room = await this.resolveTargetTempChannel(interaction, channelId);
+    if (!room || !(await this.isAuthorizedForRoom(interaction, room))) {
+      await interaction.reply({
+        content: 'You are not authorized to modify this temporary voice channel.',
+        flags: MessageFlags.Ephemeral,
+      });
+      return;
+    }
+
+    const vc = (await interaction.guild.channels.fetch(room.channelId).catch(() => null)) as
+      | VoiceChannel
+      | null;
+    if (!vc) {
+      await interaction.reply({
+        content: 'Voice channel no longer exists.',
+        flags: MessageFlags.Ephemeral,
+      });
+      return;
+    }
+
+    const requestedBps = Number.parseInt(interaction.values[0] ?? '64000', 10) || 64_000;
+    const clampedBps = clampBitrateToGuildMax(requestedBps, interaction.guild.maximumBitrate);
+    await vc.setBitrate(clampedBps);
+    await this.refreshRoomControlPanel(vc, room);
+
+    await interaction.update({
+      content: `🎙️ Audio bitrate set to **${Math.round(clampedBps / 1000)} kbps**.`,
+      components: [],
+    });
   }
 
   async handleModalSubmit(interaction: ModalSubmitInteraction): Promise<void> {
@@ -543,8 +824,9 @@ export class TempVoiceService {
         return;
       }
       await vc.setName(newName);
+      await this.refreshRoomControlPanel(vc, room);
       await interaction.reply({
-        content: `Renamed voice room to **${newName}**.`,
+        content: `✏️ Renamed voice room to **${newName}**.`,
         flags: MessageFlags.Ephemeral,
       });
       return;
@@ -561,8 +843,12 @@ export class TempVoiceService {
         return;
       }
       await vc.setUserLimit(limit);
+      await this.refreshRoomControlPanel(vc, room);
       await interaction.reply({
-        content: limit === 0 ? 'User limit set to **Unlimited**.' : `User limit set to **${limit}**.`,
+        content:
+          limit === 0
+            ? '👥 User limit set to **♾️ Unlimited**.'
+            : `👥 User limit set to **${limit}**.`,
         flags: MessageFlags.Ephemeral,
       });
     }
@@ -591,6 +877,34 @@ export class TempVoiceService {
       return;
     }
 
+    if (mode === 'transfer') {
+      const targetId = interaction.values[0];
+      if (!targetId || targetId === room.ownerId) {
+        await interaction.reply({
+          content: 'Select another user to transfer ownership to.',
+          flags: MessageFlags.Ephemeral,
+        });
+        return;
+      }
+
+      await vc.permissionOverwrites.delete(room.ownerId).catch(() => {});
+      await vc.permissionOverwrites.edit(targetId, {
+        ManageChannels: true,
+        MoveMembers: true,
+        Connect: true,
+        ViewChannel: true,
+      });
+      const updated = await this.repo.updateActiveChannelState(room.channelId, {
+        ownerId: targetId,
+      });
+      if (updated) await this.refreshRoomControlPanel(vc, updated);
+      await interaction.update({
+        content: `👑 Ownership transferred to <@${targetId}>.`,
+        components: [],
+      });
+      return;
+    }
+
     const targets = interaction.values.filter((id) => id !== room.ownerId);
     if (mode === 'permit') {
       for (const uid of targets) {
@@ -599,27 +913,53 @@ export class TempVoiceService {
           ViewChannel: true,
         });
       }
-      await interaction.reply({
-        content: `Permitted ${targets.map((id) => `<@${id}>`).join(', ')} to join **${vc.name}**.`,
-        flags: MessageFlags.Ephemeral,
+      await this.refreshRoomControlPanel(vc, room);
+      await interaction.update({
+        content:
+          targets.length > 0
+            ? `✅ Permitted ${targets.map((id) => `<@${id}>`).join(', ')} to join **${vc.name}**.`
+            : 'No eligible members selected.',
+        components: [],
+      });
+      return;
+    }
+
+    if (mode === 'block') {
+      for (const uid of targets) {
+        await vc.permissionOverwrites.edit(uid, {
+          Connect: false,
+          ViewChannel: false,
+        });
+        const member = vc.members.get(uid);
+        if (member) {
+          await member.voice.disconnect('Blocked by temporary voice room owner').catch(() => {});
+        }
+      }
+      await this.refreshRoomControlPanel(vc, room);
+      await interaction.update({
+        content:
+          targets.length > 0
+            ? `🚫 Blocked ${targets.map((id) => `<@${id}>`).join(', ')} from **${vc.name}**.`
+            : 'No eligible members selected.',
+        components: [],
       });
       return;
     }
 
     if (mode === 'kick') {
       for (const uid of targets) {
-        await vc.permissionOverwrites.edit(uid, { Connect: false });
         const member = vc.members.get(uid);
         if (member) {
           await member.voice.disconnect('Kicked by temporary voice room owner').catch(() => {});
         }
       }
-      await interaction.reply({
+      await this.refreshRoomControlPanel(vc, room);
+      await interaction.update({
         content:
           targets.length > 0
-            ? `Kicked & blocked ${targets.map((id) => `<@${id}>`).join(', ')}.`
+            ? `👢 Kicked ${targets.map((id) => `<@${id}>`).join(', ')} from **${vc.name}**.`
             : 'No eligible members selected.',
-        flags: MessageFlags.Ephemeral,
+        components: [],
       });
     }
   }

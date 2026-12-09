@@ -166,6 +166,12 @@ export function registerInteractionCreateEvent(client: Client): void {
           return;
         }
 
+        // Handle Temp Voice String Select Menus (tempvc:select:bitrate:*)
+        if (interaction.customId.startsWith('tempvc:select:')) {
+          await new TempVoiceService().handleStringSelectMenu(interaction);
+          return;
+        }
+
         // Check for dashboard custom ID (rhub:*)
         const state = parseDashboardCustomId(interaction.customId);
         if (state) {

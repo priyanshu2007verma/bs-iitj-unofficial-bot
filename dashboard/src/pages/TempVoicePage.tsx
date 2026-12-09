@@ -436,6 +436,133 @@ export function TempVoicePage({ onToast }: TempVoicePageProps) {
         </div>
       </div>
 
+      {/* Live Discord Control Deck Preview */}
+      <div className="rounded-xl border border-white/[0.07] bg-[#111114] p-5 space-y-4">
+        <div className="flex items-center justify-between">
+          <div>
+            <h2 className="text-sm font-semibold text-[#F4F4F5]">Live Discord Control Deck Preview</h2>
+            <p className="text-xs text-[#71717A]">
+              Exact Discord embed and 3-row interactive button deck posted inside every new temporary voice channel
+            </p>
+          </div>
+          <span className="rounded-md border border-indigo-500/30 bg-indigo-500/10 px-2 py-0.5 text-[10px] font-medium text-indigo-300">
+            In-Room &amp; Master Panel
+          </span>
+        </div>
+
+        <div className="rounded-xl bg-[#313338] p-4 border border-black/30 space-y-3">
+          <div className="flex items-center gap-2">
+            <div className="w-7 h-7 rounded-full bg-[#5865F2] flex items-center justify-center text-[11px] font-bold text-white">
+              CS
+            </div>
+            <div className="flex items-center gap-1.5">
+              <span className="text-xs font-semibold text-white">Chancellor Shiba</span>
+              <span className="rounded bg-[#5865F2] px-1 py-0.2 text-[9px] font-semibold text-white">
+                APP
+              </span>
+              <span className="text-[10px] text-[#949BA4]">Today at 11:00 AM</span>
+            </div>
+          </div>
+
+          <div className="border-l-4 border-[#5865F2] rounded bg-[#2B2D31] p-3.5 max-w-xl space-y-3">
+            <div>
+              <div className="text-sm font-semibold text-white">🎛️ Voice Room Control Deck</div>
+              <div className="text-xs text-[#DBDEE1] mt-1">
+                Live telemetry &amp; controls for <strong>{nameTemplate || "🎧 Aarav's Room"}</strong>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 text-xs">
+              <div>
+                <div className="text-[11px] font-semibold text-white">👑 Owner</div>
+                <div className="text-[#00A8FC] text-[11px]">@Aarav</div>
+              </div>
+              <div>
+                <div className="text-[11px] font-semibold text-white">🔐 Privacy</div>
+                <div className="text-[#DBDEE1] text-[11px]">
+                  {defaultLocked ? '🔒 Locked' : '🔓 Open'} • 👁️ Visible
+                </div>
+              </div>
+              <div>
+                <div className="text-[11px] font-semibold text-white">👥 Capacity</div>
+                <div className="text-[#DBDEE1] text-[11px] tabular-nums">
+                  1 / {defaultUserLimit > 0 ? `${defaultUserLimit} Users` : '♾️ Unlimited'}
+                </div>
+              </div>
+              <div>
+                <div className="text-[11px] font-semibold text-white">🎙️ Audio</div>
+                <div className="text-[#DBDEE1] text-[11px] tabular-nums">64 kbps</div>
+              </div>
+              <div>
+                <div className="text-[11px] font-semibold text-white">✅ Permitted</div>
+                <div className="text-[#DBDEE1] text-[11px]">Default rules</div>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1 border-t border-white/[0.06] text-[11px]">
+              <div>
+                <div className="font-semibold text-white">🎛️ Room Controls</div>
+                <div className="text-[#B5BAC1]">
+                  ✏️ Rename • 👥 Limit • 🔒 Lock • 🙈 Hide • 🎙️ Bitrate
+                </div>
+              </div>
+              <div>
+                <div className="font-semibold text-white">🛡️ Access &amp; Ownership</div>
+                <div className="text-[#B5BAC1]">
+                  ✅ Permit • 🚫 Block • 👢 Kick • 👑 Transfer • 🙋 Claim • 🗑️ Close
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* 3-Row Discord Button Deck Preview */}
+          <div className="space-y-1.5 max-w-xl">
+            <div className="flex flex-wrap gap-1.5">
+              {['✏️ Rename', '👥 Limit', defaultLocked ? '🔓 Unlock' : '🔒 Lock', '🙈 Hide', '🎙️ Bitrate'].map(
+                (lbl) => (
+                  <span
+                    key={lbl}
+                    className={`rounded px-2.5 py-1 text-[11px] font-medium text-white ${
+                      lbl === '🔓 Unlock' ? 'bg-[#DA373C]' : 'bg-[#4E5058]'
+                    }`}
+                  >
+                    {lbl}
+                  </span>
+                ),
+              )}
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              <span className="rounded px-2.5 py-1 text-[11px] font-medium text-white bg-[#248046]">
+                ✅ Permit
+              </span>
+              <span className="rounded px-2.5 py-1 text-[11px] font-medium text-white bg-[#DA373C]">
+                🚫 Block
+              </span>
+              <span className="rounded px-2.5 py-1 text-[11px] font-medium text-white bg-[#4E5058]">
+                👢 Kick
+              </span>
+              <span className="rounded px-2.5 py-1 text-[11px] font-medium text-white bg-[#4E5058]">
+                🧹 Reset Perms
+              </span>
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              <span className="rounded px-2.5 py-1 text-[11px] font-medium text-white bg-[#5865F2]">
+                👑 Transfer
+              </span>
+              <span className="rounded px-2.5 py-1 text-[11px] font-medium text-white bg-[#5865F2]">
+                🙋 Claim
+              </span>
+              <span className="rounded px-2.5 py-1 text-[11px] font-medium text-white bg-[#4E5058]">
+                ℹ️ Room Info
+              </span>
+              <span className="rounded px-2.5 py-1 text-[11px] font-medium text-white bg-[#DA373C]">
+                🗑️ Delete VC
+              </span>
+            </div>
+          </div>
+        </div>
+      </div>
+
       {/* Live Active Rooms Monitor */}
       <div className="rounded-xl border border-white/[0.07] bg-[#111114] p-5 space-y-4">
         <div className="flex items-center justify-between">

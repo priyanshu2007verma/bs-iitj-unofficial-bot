@@ -1,8 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { ChannelType, Collection } from 'discord.js';
+import { ChannelType, Collection, OverwriteType } from 'discord.js';
 import {
   buildTempVoiceControlPanel,
   checkAndRecordCreationCooldown,
+  clampBitrateToGuildMax,
   clearTempVoiceCooldowns,
   formatTempVoiceName,
   TempVoiceRepository,
@@ -233,9 +234,204 @@ describe('Temp Voice System', () => {
     expect(deleteMissingDb).toHaveBeenCalledTimes(2);
   });
 
-  it('builds control panel with expected buttons for master and active rooms', () => {
+  it('builds control panel with 3 button rows and dynamic lock/hide telemetry', () => {
     const masterPanel = buildTempVoiceControlPanel(null);
     expect(masterPanel.embeds).toHaveLength(1);
-    expect(masterPanel.components).toHaveLength(2);
+    expect(masterPanel.components).toHaveLength(3);
+    expect(masterPanel.embeds[0]?.data.title).toContain('Master Voice Control Interface');
+
+    const lockedRoom: ActiveTempVoiceChannel = {
+      channelId: '900000000000000099',
+      guildId: '100000000000000001',
+      hubId: null,
+      ownerId: '300000000000000001',
+      controlMessageId: null,
+      isLocked: true,
+      isHidden: true,
+      createdAt: new Date(),
+    };
+
+    const activePanel = buildTempVoiceControlPanel(lockedRoom);
+    expect(activePanel.embeds[0]?.data.color).toBe(0xef4444);
+    expect(activePanel.components).toHaveLength(3);
+    const row1Json = activePanel.components[0]!.toJSON();
+    expect(row1Json.components[2]?.label).toBe('🔓 Unlock');
+    expect(row1Json.components[3]?.label).toBe('👁️ Unhide');
+  });
+
+  it('clamps requested bitrate to guild maximumBitrate', () => {
+    expect(clampBitrateToGuildMax(256_000, 96_000)).toBe(96_000);
+    expect(clampBitrateToGuildMax(128_000, 256_000)).toBe(128_000);
+    expect(clampBitrateToGuildMax(4_000, 96_000)).toBe(8_000);
+  });
+
+  it('distinguishes block (denies Connect+ViewChannel) from kick (disconnect only)', async () => {
+    const room: ActiveTempVoiceChannel = {
+      channelId: '900000000000000020',
+      guildId: '100000000000000001',
+      hubId: null,
+      ownerId: '300000000000000001',
+      controlMessageId: null,
+      isLocked: false,
+      isHidden: false,
+      createdAt: new Date(),
+    };
+
+    const editMock = vi.fn().mockResolvedValue(undefined);
+    const disconnectMock = vi.fn().mockResolvedValue(undefined);
+    const updateMock = vi.fn().mockResolvedValue(undefined);
+
+    const vcMembers = new Collection([
+      ['300000000000000055', { voice: { disconnect: disconnectMock } }],
+    ]);
+
+    const service = new TempVoiceService({
+      getActiveChannel: vi.fn().mockResolvedValue(room),
+    } as unknown as TempVoiceRepository);
+
+    const baseInteraction = {
+      guildId: '100000000000000001',
+      user: { id: '300000000000000001' },
+      values: ['300000000000000055'],
+      guild: {
+        channels: {
+          fetch: vi.fn().mockResolvedValue({
+            id: '900000000000000020',
+            name: 'Study Room',
+            type: ChannelType.GuildVoice,
+            members: vcMembers,
+            permissionOverwrites: { edit: editMock },
+          }),
+        },
+      },
+      update: updateMock,
+    };
+
+    // Kick: disconnects without editing overwrites
+    await service.handleUserSelectMenu({
+      ...baseInteraction,
+      customId: 'tempvc:select:kick:900000000000000020',
+    } as never);
+    expect(disconnectMock).toHaveBeenCalledTimes(1);
+    expect(editMock).not.toHaveBeenCalled();
+
+    // Block: denies Connect & ViewChannel and disconnects
+    await service.handleUserSelectMenu({
+      ...baseInteraction,
+      customId: 'tempvc:select:block:900000000000000020',
+    } as never);
+    expect(editMock).toHaveBeenCalledWith('300000000000000055', {
+      Connect: false,
+      ViewChannel: false,
+    });
+    expect(disconnectMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('resets custom member overwrites on clear_perms while preserving owner and bot', async () => {
+    const room: ActiveTempVoiceChannel = {
+      channelId: '900000000000000021',
+      guildId: '100000000000000001',
+      hubId: null,
+      ownerId: '300000000000000001',
+      controlMessageId: null,
+      isLocked: false,
+      isHidden: false,
+      createdAt: new Date(),
+    };
+
+    const deleteOverwriteMock = vi.fn().mockResolvedValue(undefined);
+    const replyMock = vi.fn().mockResolvedValue(undefined);
+    const overwriteCache = new Collection([
+      ['300000000000000001', { id: '300000000000000001', type: OverwriteType.Member }],
+      ['999999999999999999', { id: '999999999999999999', type: OverwriteType.Member }],
+      ['300000000000000077', { id: '300000000000000077', type: OverwriteType.Member }],
+    ]);
+
+    const service = new TempVoiceService({
+      getActiveChannel: vi.fn().mockResolvedValue(room),
+    } as unknown as TempVoiceRepository);
+
+    await service.handleButtonInteraction({
+      customId: 'tempvc:clear_perms',
+      channelId: '900000000000000021',
+      guildId: '100000000000000001',
+      user: { id: '300000000000000001' },
+      guild: {
+        members: { me: { id: '999999999999999999' } },
+        channels: {
+          fetch: vi.fn().mockResolvedValue({
+            id: '900000000000000021',
+            type: ChannelType.GuildVoice,
+            permissionOverwrites: { cache: overwriteCache, delete: deleteOverwriteMock },
+          }),
+        },
+      },
+      reply: replyMock,
+    } as never);
+
+    expect(deleteOverwriteMock).toHaveBeenCalledTimes(1);
+    expect(deleteOverwriteMock).toHaveBeenCalledWith('300000000000000077');
+  });
+
+  it('transfers ownership via tempvc:select:transfer and deletes VC via delete_confirm', async () => {
+    const room: ActiveTempVoiceChannel = {
+      channelId: '900000000000000022',
+      guildId: '100000000000000001',
+      hubId: null,
+      ownerId: '300000000000000001',
+      controlMessageId: null,
+      isLocked: false,
+      isHidden: false,
+      createdAt: new Date(),
+    };
+
+    const updateActiveChannelState = vi.fn().mockResolvedValue({
+      ...room,
+      ownerId: '300000000000000088',
+    });
+    const deleteActiveChannel = vi.fn().mockResolvedValue(true);
+    const editMock = vi.fn().mockResolvedValue(undefined);
+    const deleteOwMock = vi.fn().mockResolvedValue(undefined);
+    const deleteChannelMock = vi.fn().mockResolvedValue(undefined);
+    const updateMock = vi.fn().mockResolvedValue(undefined);
+
+    const service = new TempVoiceService({
+      getActiveChannel: vi.fn().mockResolvedValue(room),
+      updateActiveChannelState,
+      deleteActiveChannel,
+    } as unknown as TempVoiceRepository);
+
+    const vcObj = {
+      id: '900000000000000022',
+      name: 'Room',
+      type: ChannelType.GuildVoice,
+      permissionOverwrites: { edit: editMock, delete: deleteOwMock },
+      delete: deleteChannelMock,
+    };
+
+    await service.handleUserSelectMenu({
+      customId: 'tempvc:select:transfer:900000000000000022',
+      guildId: '100000000000000001',
+      user: { id: '300000000000000001' },
+      values: ['300000000000000088'],
+      guild: { channels: { fetch: vi.fn().mockResolvedValue(vcObj) } },
+      update: updateMock,
+    } as never);
+
+    expect(updateActiveChannelState).toHaveBeenCalledWith('900000000000000022', {
+      ownerId: '300000000000000088',
+    });
+
+    await service.handleButtonInteraction({
+      customId: 'tempvc:delete_confirm:900000000000000022',
+      channelId: '900000000000000022',
+      guildId: '100000000000000001',
+      user: { id: '300000000000000001', tag: 'owner#0001' },
+      guild: { channels: { fetch: vi.fn().mockResolvedValue(vcObj) } },
+      update: updateMock,
+    } as never);
+
+    expect(deleteChannelMock).toHaveBeenCalledTimes(1);
+    expect(deleteActiveChannel).toHaveBeenCalledWith('900000000000000022');
   });
 });
