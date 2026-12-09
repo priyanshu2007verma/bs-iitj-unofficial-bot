@@ -423,10 +423,15 @@ export function createDashboardWebHandler(deps: DashboardWebDeps) {
                 "SELECT COUNT(*)::text AS cnt FROM game_sessions WHERE guild_id = $1 AND status IN ('pending', 'active');",
                 [guildId],
               ),
-              pool.query<{ cnt: string }>(
-                "SELECT COUNT(*)::text AS cnt FROM academic_resources WHERE guild_id = $1 AND review_status = 'pending';",
-                [guildId],
-              ),
+              pool
+                .query<{ cnt: string }>(
+                  "SELECT COUNT(*)::text AS cnt FROM academic_resources WHERE guild_id = $1 AND review_status = 'pending';",
+                  [guildId],
+                )
+                .catch((err: { code?: string }) => {
+                  if (err?.code === '42P01') return { rows: [{ cnt: '0' }] };
+                  throw err;
+                }),
             ]);
 
             totalBucksSupply = supplyRes.rows[0]?.total ?? '0';
