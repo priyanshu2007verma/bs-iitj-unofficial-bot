@@ -23,6 +23,20 @@ type RuleKey =
   | 'badWords'
   | 'capsFilter';
 
+interface EscalationRule {
+  threshold: number;
+  action: 'TIMEOUT' | 'KICK' | 'BAN';
+  duration?: string;
+}
+
+interface UserNote {
+  id: string;
+  userId: string;
+  authorId: string;
+  note: string;
+  createdAt: string;
+}
+
 interface AutoModConfig {
   enabled: boolean;
   modLogChannelId: string | null;
@@ -36,6 +50,7 @@ interface AutoModConfig {
     autoRoleIds: string[];
     action: 'kick' | 'timeout';
   };
+  escalationRules?: EscalationRule[];
 }
 
 interface ModCase {
@@ -86,6 +101,8 @@ export function ModerationPage({
   const [cases, setCases] = useState<ModCase[]>([]);
   const [newAliasKey, setNewAliasKey] = useState('');
   const [newAliasVal, setNewAliasVal] = useState('');
+  const [noteUserId, setNoteUserId] = useState('');
+  const [notes, setNotes] = useState<UserNote[]>([]);
   const [saving, setSaving] = useState(false);
 
   const load = useCallback(async () => {
@@ -150,6 +167,23 @@ export function ModerationPage({
       void load();
     } else {
       onToast({ type: 'error', title: `Failed to pardon Case #${caseNumber}` });
+    }
+  };
+
+  const fetchNotes = async () => {
+    if (!/^\d{17,20}$/.test(noteUserId.trim())) {
+      onToast({ type: 'error', title: 'Enter a valid 17-20 digit Discord User ID' });
+      return;
+    }
+    const res = await fetch(
+      `/api/moderation/notes?userId=${encodeURIComponent(noteUserId.trim())}`,
+      { credentials: 'include' },
+    );
+    const data = (await res.json()) as { notes?: UserNote[]; error?: string };
+    if (res.ok) {
+      setNotes(data.notes ?? []);
+    } else {
+      onToast({ type: 'error', title: data.error ?? 'Failed to load notes' });
     }
   };
 
@@ -492,8 +526,138 @@ export function ModerationPage({
               </div>
             </div>
           </div>
+
+          {/* Warning Auto-Escalation Rules */}
+          <div className="obsidian-card rounded-xl p-5 space-y-3">
+            <div className="flex items-center justify-between border-b border-white/[0.07] pb-2.5">
+              <div className="text-xs font-semibold text-[#F4F4F5]">
+                Warning Auto-Escalation Thresholds
+              </div>
+              <button
+                type="button"
+                onClick={() =>
+                  setConfig({
+                    ...config,
+                    escalationRules: [
+                      ...(config.escalationRules ?? []),
+                      { threshold: 3, action: 'TIMEOUT', duration: '1h' },
+                    ],
+                  })
+                }
+                className="inline-flex items-center gap-1 rounded bg-[#18181C] border border-white/[0.08] px-2 py-1 text-[11px] text-[#E4E4E7] hover:bg-white/[0.06]"
+              >
+                <Plus className="h-3 w-3" /> Add Rule
+              </button>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              {(config.escalationRules ?? []).map((rule, idx) => (
+                <div
+                  key={idx}
+                  className="flex items-center gap-2 rounded-lg bg-[#18181C] border border-white/[0.06] px-3 py-2 text-xs"
+                >
+                  <input
+                    type="number"
+                    min={1}
+                    max={100}
+                    value={rule.threshold}
+                    onChange={(e) =>
+                      setConfig({
+                        ...config,
+                        escalationRules: (config.escalationRules ?? []).map((r, i) =>
+                          i === idx ? { ...r, threshold: Number(e.target.value) } : r,
+                        ),
+                      })
+                    }
+                    className="w-14 rounded bg-[#09090B] border border-white/[0.08] px-2 py-1 text-xs tabular-nums"
+                  />
+                  <span className="text-[11px] text-[#71717A]">warns →</span>
+                  <select
+                    value={rule.action}
+                    onChange={(e) =>
+                      setConfig({
+                        ...config,
+                        escalationRules: (config.escalationRules ?? []).map((r, i) =>
+                          i === idx
+                            ? { ...r, action: e.target.value as 'TIMEOUT' | 'KICK' | 'BAN' }
+                            : r,
+                        ),
+                      })
+                    }
+                    className="rounded bg-[#09090B] border border-white/[0.08] px-2 py-1 text-xs"
+                  >
+                    <option value="TIMEOUT">TIMEOUT</option>
+                    <option value="KICK">KICK</option>
+                    <option value="BAN">BAN</option>
+                  </select>
+                  {rule.action === 'TIMEOUT' && (
+                    <input
+                      type="text"
+                      value={rule.duration ?? '1h'}
+                      onChange={(e) =>
+                        setConfig({
+                          ...config,
+                          escalationRules: (config.escalationRules ?? []).map((r, i) =>
+                            i === idx ? { ...r, duration: e.target.value } : r,
+                          ),
+                        })
+                      }
+                      className="w-14 rounded bg-[#09090B] border border-white/[0.08] px-2 py-1 text-xs font-mono"
+                    />
+                  )}
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setConfig({
+                        ...config,
+                        escalationRules: (config.escalationRules ?? []).filter((_, i) => i !== idx),
+                      })
+                    }
+                    className="ml-auto text-rose-400 hover:text-rose-300"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
         </>
       )}
+
+      {/* Staff Notes Lookup */}
+      <div className="obsidian-card rounded-xl p-5 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="text-xs font-semibold text-[#F4F4F5]">Staff Notes Lookup</div>
+          <div className="flex items-center gap-2">
+            <input
+              type="text"
+              placeholder="Discord User ID..."
+              value={noteUserId}
+              onChange={(e) => setNoteUserId(e.target.value)}
+              className="obsidian-input rounded-lg px-3 py-1.5 text-xs font-mono"
+            />
+            <button
+              type="button"
+              onClick={() => void fetchNotes()}
+              className="rounded-lg bg-[#18181C] border border-white/[0.08] hover:bg-white/[0.06] px-3 py-1.5 text-xs text-[#E4E4E7]"
+            >
+              Load Notes
+            </button>
+          </div>
+        </div>
+        {notes.length > 0 && (
+          <div className="space-y-1.5">
+            {notes.map((n) => (
+              <div
+                key={n.id}
+                className="rounded-lg bg-[#18181C] border border-white/[0.06] px-3 py-2 text-xs text-[#D4D4D8]"
+              >
+                <span className="font-mono text-[#71717A] mr-2">#{n.id}</span>
+                {n.note}
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
 
       {/* Case Log Table */}
       <div className="obsidian-card rounded-xl overflow-hidden">

@@ -67,7 +67,10 @@ describe('Slash Commands', () => {
       expect(commandMap.has('cipher')).toBe(true);
       expect(commandMap.has('mod')).toBe(true);
       expect(commandMap.has('sticky')).toBe(true);
-      expect(commandDefinitions).toHaveLength(48);
+      expect(commandMap.has('warn')).toBe(true);
+      expect(commandMap.has('nuke')).toBe(true);
+      expect(commandMap.has('temprole')).toBe(true);
+      expect(commandDefinitions).toHaveLength(74);
       expect(commandDefinitions.map((c) => c.name)).toEqual([
         'ping',
         'help',
@@ -117,6 +120,32 @@ describe('Slash Commands', () => {
         'cipher',
         'mod',
         'sticky',
+        'warn',
+        'warnings',
+        'delwarn',
+        'clearwarns',
+        'timeout',
+        'mute',
+        'untimeout',
+        'unmute',
+        'kick',
+        'ban',
+        'unban',
+        'softban',
+        'tempban',
+        'purge',
+        'slowmode',
+        'lock',
+        'unlock',
+        'nuke',
+        'case',
+        'reason',
+        'history',
+        'note',
+        'notes',
+        'vkick',
+        'vmove',
+        'temprole',
       ]);
     });
   });

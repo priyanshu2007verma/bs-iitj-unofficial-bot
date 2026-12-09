@@ -3,12 +3,52 @@ import { z } from 'zod';
 export type ModerationAction =
   | 'WARN'
   | 'TIMEOUT'
+  | 'UNTIMEOUT'
   | 'KICK'
   | 'BAN'
   | 'UNBAN'
+  | 'SOFTBAN'
+  | 'TEMPBAN'
+  | 'TEMPROLE'
+  | 'PURGE'
+  | 'LOCK'
+  | 'UNLOCK'
+  | 'SLOWMODE'
+  | 'NUKE'
+  | 'VKICK'
+  | 'VMOVE'
   | 'AUTOMOD_DELETE'
   | 'AUTOMOD_WARN'
   | 'AUTOMOD_TIMEOUT';
+
+export interface EscalationRule {
+  threshold: number;
+  action: 'TIMEOUT' | 'KICK' | 'BAN';
+  duration?: string;
+}
+
+export interface UserNote {
+  id: string;
+  guildId: string;
+  userId: string;
+  authorId: string;
+  note: string;
+  createdAt: Date;
+}
+
+export interface TempPunishment {
+  id: string;
+  guildId: string;
+  userId: string;
+  moderatorId: string;
+  type: 'TEMPBAN' | 'TEMPROLE';
+  roleId: string | null;
+  caseNumber: number | null;
+  reason: string | null;
+  expiresAt: Date;
+  completed: boolean;
+  createdAt: Date;
+}
 
 export type AutoModRuleAction = 'delete' | 'warn' | 'timeout' | 'delete_warn';
 
@@ -49,6 +89,7 @@ export interface GuildAutoModConfig {
   reasonAliases: Record<string, string>;
   rules: AutoModRulesMap;
   joinGate: JoinGateConfig;
+  escalationRules?: EscalationRule[];
   updatedBy: string | null;
   updatedAt: Date;
 }
@@ -62,6 +103,9 @@ export interface ModerationCase {
   action: ModerationAction;
   reason: string;
   active: boolean;
+  deleted?: boolean;
+  logChannelId?: string | null;
+  logMessageId?: string | null;
   metadata: Record<string, unknown>;
   createdAt: Date;
 }
@@ -76,6 +120,19 @@ export const AutoModRuleConfigSchema = z.object({
   exemptRoleIds: z.array(z.string().regex(/^\d{17,20}$/)).max(50).default([]),
   exemptChannelIds: z.array(z.string().regex(/^\d{17,20}$/)).max(50).default([]),
 });
+
+export const EscalationRuleSchema = z.object({
+  threshold: z.coerce.number().int().min(1).max(100),
+  action: z.enum(['TIMEOUT', 'KICK', 'BAN']),
+  duration: z.string().max(16).optional(),
+});
+
+export const DEFAULT_ESCALATION_RULES: EscalationRule[] = [
+  { threshold: 3, action: 'TIMEOUT', duration: '1h' },
+  { threshold: 5, action: 'TIMEOUT', duration: '24h' },
+  { threshold: 10, action: 'KICK' },
+  { threshold: 15, action: 'BAN' },
+];
 
 export const AutoModConfigUpdateSchema = z.object({
   enabled: z.boolean(),
@@ -97,6 +154,7 @@ export const AutoModConfigUpdateSchema = z.object({
     autoRoleIds: z.array(z.string().regex(/^\d{17,20}$/)).max(20),
     action: z.enum(['kick', 'timeout']),
   }),
+  escalationRules: z.array(EscalationRuleSchema).max(20).optional(),
 });
 
 export function defaultRule(overrides?: Partial<AutoModRuleConfig>): AutoModRuleConfig {
@@ -139,6 +197,7 @@ export function createDefaultAutoModConfig(guildId: string): GuildAutoModConfig 
       autoRoleIds: [],
       action: 'kick',
     },
+    escalationRules: [...DEFAULT_ESCALATION_RULES],
     updatedBy: null,
     updatedAt: new Date(),
   };

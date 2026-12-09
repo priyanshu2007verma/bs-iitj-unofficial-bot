@@ -148,7 +148,7 @@ export const handleMod: CommandHandler = async (
     if (sub === 'warn') {
       const target = interaction.options.getUser('user', true);
       const reason = interaction.options.getString('reason', true);
-      const c = await modService.warn({
+      const { modCase: c } = await modService.warn({
         guild: interaction.guild,
         client: interaction.client,
         targetUserId: target.id,

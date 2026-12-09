@@ -18,6 +18,7 @@ import { EconomyService } from '../economy/services/economy.service.js';
 import { GamesService, getActiveGamesService } from '../games/index.js';
 import {
   AutoModConfigUpdateSchema,
+  DEFAULT_ESCALATION_RULES,
   ModerationRepository,
   ModerationService,
 } from '../moderation/index.js';
@@ -968,6 +969,7 @@ export async function handleControlPanelRoutes(params: {
           reasonAliases: parsed.data.reasonAliases,
           rules: parsed.data.rules,
           joinGate: parsed.data.joinGate,
+          escalationRules: parsed.data.escalationRules ?? DEFAULT_ESCALATION_RULES,
           updatedBy: auth.session.userId,
         },
         guild?.name,
@@ -985,6 +987,25 @@ export async function handleControlPanelRoutes(params: {
       sendJson(res, 200, { config: saved });
       return true;
     }
+  }
+
+  if (pathname === '/api/moderation/notes' && method === 'GET') {
+    if (!auth.isStaff) {
+      sendJson(res, 403, { error: 'Forbidden: Staff role required.' });
+      return true;
+    }
+
+    const reqUrl = new URL(req.url ?? '/', 'http://localhost');
+    const userId = reqUrl.searchParams.get('userId')?.trim() ?? '';
+    if (!/^\d{17,20}$/.test(userId)) {
+      sendJson(res, 400, { error: 'Valid Discord userId query parameter is required.' });
+      return true;
+    }
+
+    const modRepo = new ModerationRepository(pool);
+    const notes = await modRepo.listNotes(guildId, userId);
+    sendJson(res, 200, { notes });
+    return true;
   }
 
   if (pathname === '/api/server-ops/welcome/test' && method === 'POST') {
@@ -1086,6 +1107,25 @@ export async function handleControlPanelRoutes(params: {
     }
   }
 
+  if (pathname === '/api/moderation/notes' && method === 'GET') {
+    if (!auth.isStaff) {
+      sendJson(res, 403, { error: 'Forbidden: Staff role required.' });
+      return true;
+    }
+
+    const reqUrl = new URL(req.url ?? '/', 'http://localhost');
+    const userId = reqUrl.searchParams.get('userId')?.trim() ?? '';
+    if (!/^\d{17,20}$/.test(userId)) {
+      sendJson(res, 400, { error: 'Valid Discord userId query parameter is required.' });
+      return true;
+    }
+
+    const modRepo = new ModerationRepository(pool);
+    const notes = await modRepo.listNotes(guildId, userId);
+    sendJson(res, 200, { notes });
+    return true;
+  }
+
   if (pathname === '/api/server-ops/welcome/test' && method === 'POST') {
     if (!isControlPanelAdmin(auth.tier)) {
       sendJson(res, 403, { error: 'Forbidden: Founder or Ops Lead role required.' });
@@ -1184,6 +1224,25 @@ export async function handleControlPanelRoutes(params: {
       sendJson(res, 200, { config: saved });
       return true;
     }
+  }
+
+  if (pathname === '/api/moderation/notes' && method === 'GET') {
+    if (!auth.isStaff) {
+      sendJson(res, 403, { error: 'Forbidden: Staff role required.' });
+      return true;
+    }
+
+    const reqUrl = new URL(req.url ?? '/', 'http://localhost');
+    const userId = reqUrl.searchParams.get('userId')?.trim() ?? '';
+    if (!/^\d{17,20}$/.test(userId)) {
+      sendJson(res, 400, { error: 'Valid Discord userId query parameter is required.' });
+      return true;
+    }
+
+    const modRepo = new ModerationRepository(pool);
+    const notes = await modRepo.listNotes(guildId, userId);
+    sendJson(res, 200, { notes });
+    return true;
   }
 
   if (pathname === '/api/server-ops/welcome/test' && method === 'POST') {
@@ -1934,6 +1993,25 @@ export async function handleControlPanelRoutes(params: {
       sendJson(res, 200, { config: saved });
       return true;
     }
+  }
+
+  if (pathname === '/api/moderation/notes' && method === 'GET') {
+    if (!auth.isStaff) {
+      sendJson(res, 403, { error: 'Forbidden: Staff role required.' });
+      return true;
+    }
+
+    const reqUrl = new URL(req.url ?? '/', 'http://localhost');
+    const userId = reqUrl.searchParams.get('userId')?.trim() ?? '';
+    if (!/^\d{17,20}$/.test(userId)) {
+      sendJson(res, 400, { error: 'Valid Discord userId query parameter is required.' });
+      return true;
+    }
+
+    const modRepo = new ModerationRepository(pool);
+    const notes = await modRepo.listNotes(guildId, userId);
+    sendJson(res, 200, { notes });
+    return true;
   }
 
   if (pathname.startsWith('/api/music/players/') && pathname.endsWith('/stop') && method === 'POST') {

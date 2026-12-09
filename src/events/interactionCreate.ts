@@ -37,6 +37,7 @@ import {
 import { TempVoiceService } from '../temp-voice/index.js';
 import { TicketService } from '../tickets/index.js';
 import { getActiveMusicService } from '../music/index.js';
+import { handleNukeConfirmButton } from '../commands/moderation/index.js';
 import { getPool } from '../database/pool.js';
 import { logger } from '../shared/logger.js';
 
@@ -543,6 +544,12 @@ export function registerInteractionCreateEvent(client: Client): void {
           if (musicService) {
             await musicService.handleButtonInteraction(interaction);
           }
+          return;
+        }
+
+        // Handle /nuke confirmation button
+        if (interaction.customId.startsWith('mod:nuke_confirm:')) {
+          await handleNukeConfirmButton(interaction);
           return;
         }
 

@@ -49,6 +49,7 @@ import { gameCommand, gameDefinition } from './game.js';
 import { cipherCommand, cipherDefinition } from './cipher.js';
 import { modCommand, modDefinition } from './mod.js';
 import { stickyCommand, stickyDefinition } from './sticky.js';
+import { moderationCommands, moderationDefinitions } from './moderation/index.js';
 
 export * from './types.js';
 export * from './ping.js';
@@ -101,6 +102,7 @@ export * from './game.js';
 export * from './cipher.js';
 export * from './mod.js';
 export * from './sticky.js';
+export * from './moderation/index.js';
 
 import type { Config } from '../config/index.js';
 
@@ -165,6 +167,7 @@ export const commands: Command[] = [
   cipherCommand,
   modCommand,
   stickyCommand,
+  ...moderationCommands,
 ];
 
 export const baseCommandDefinitions: CommandDefinition[] = [
@@ -216,6 +219,7 @@ export const baseCommandDefinitions: CommandDefinition[] = [
   cipherDefinition,
   modDefinition,
   stickyDefinition,
+  ...moderationDefinitions,
 ];
 
 export function isResourceAuditDriveEnabled(_config?: Config): boolean {

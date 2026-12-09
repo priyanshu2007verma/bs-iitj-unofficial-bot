@@ -50,6 +50,7 @@ import {
   getActiveMusicService,
   setActiveMusicService,
 } from '../music/index.js';
+import { ModerationRepository, ModerationService } from '../moderation/index.js';
 
 let activeWorker: SchedulerWorker | null = null;
 let activeHealthServer: HealthServer | null = null;
@@ -164,6 +165,13 @@ export function setupGracefulShutdown(client: Client): void {
           await activeMusicService.shutdown();
           setActiveMusicService(null);
         }
+      } catch {
+        // Ignored during shutdown
+      }
+
+      // 2h. Stop Temp-Punishment Expiry Sweeper
+      try {
+        new ModerationService().stopTempPunishmentSweeper();
       } catch {
         // Ignored during shutdown
       }
@@ -356,6 +364,15 @@ export async function startBot(config: Config): Promise<Client> {
       } catch (musicErr) {
         logger.warn('Failed to initialize Music System on startup', {
           error: musicErr instanceof Error ? musicErr.message : String(musicErr),
+        });
+      }
+
+      // Start Temp-Punishment (tempbans & temproles) expiry sweeper
+      try {
+        new ModerationService(new ModerationRepository(pool)).startTempPunishmentSweeper(client);
+      } catch (modErr) {
+        logger.warn('Failed to start Temp-Punishment sweeper on startup', {
+          error: modErr instanceof Error ? modErr.message : String(modErr),
         });
       }
     } catch (err) {
