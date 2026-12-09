@@ -153,6 +153,7 @@ describe('Diva-Style Single-Channel Music System', () => {
 
     const card = buildMusicPlayerCardPayload({
       voiceChannelId: '700000000000000001',
+      voiceChannelName: 'Study Lounge',
       workerBotUserId: '800000000000000001',
       currentTrack: {
         title: 'Namo Namo',
@@ -160,6 +161,7 @@ describe('Diva-Style Single-Channel Music System', () => {
         uri: 'https://youtube.com/watch?v=123',
         lengthMs: 320_000,
         requesterId: '200000000000000001',
+        thumbnail: 'https://i.ytimg.com/vi/123/hqdefault.jpg',
       },
       upNext: [],
       queueLength: 0,
@@ -170,7 +172,78 @@ describe('Diva-Style Single-Channel Music System', () => {
 
     expect(card.embeds).toHaveLength(1);
     expect(card.components).toHaveLength(2);
-    expect(card.embeds[0]?.data.fields?.[0]?.value).toContain('<#700000000000000001>');
+    expect(card.embeds[0]?.data.author?.name).toBe('NOW PLAYING  •  Study Lounge');
+    expect(card.embeds[0]?.data.title).toBe('▸ Namo Namo');
+    expect(card.embeds[0]?.data.thumbnail?.url).toBe('https://i.ytimg.com/vi/123/hqdefault.jpg');
+    expect(card.embeds[0]?.data.description).toContain('<#700000000000000001>');
+    const row1 = card.components[0]!.toJSON();
+    const row2 = card.components[1]!.toJSON();
+    expect(row1.components.map((c) => c.label)).toEqual([
+      '❚❚ Pause',
+      '▸▸ Skip',
+      '■ Stop',
+      '↻ Loop: Queue',
+      '⇄ Shuffle',
+    ]);
+    expect(row2.components.map((c) => c.label)).toEqual(['☰ Queue (0)', '− Vol', '+ Vol']);
+  });
+
+  it('deduplicates concurrent upsertPlayerCard calls via per-VC mutex', async () => {
+    const editMock = vi.fn().mockResolvedValue(undefined);
+    const fetchMsgMock = vi.fn().mockResolvedValue({ id: 'msg-1', edit: editMock });
+    const sendMock = vi.fn().mockImplementation(async () => {
+      await new Promise((r) => setTimeout(r, 15));
+      return { id: 'msg-1' };
+    });
+
+    const fakeChannel = {
+      id: '500000000000000001',
+      send: sendMock,
+      messages: { fetch: fetchMsgMock },
+    };
+
+    const fakeRepo = {
+      getMusicConfig: vi.fn().mockResolvedValue({
+        requestChannelId: '500000000000000001',
+      }),
+    } as unknown as MusicRepository;
+
+    const service = new MusicService(fakeRepo);
+    (service as unknown as { primaryClient: unknown }).primaryClient = {
+      channels: { cache: new Collection([['500000000000000001', fakeChannel]]) },
+      guilds: {
+        cache: new Collection([
+          [
+            '100000000000000001',
+            {
+              channels: {
+                cache: new Collection([['700000000000000001', { name: 'Chill VC' }]]),
+              },
+            },
+          ],
+        ]),
+      },
+    };
+
+    const worker = makeFakeWorker({ id: 'primary', isPrimary: true, guildId: '100000000000000001' });
+    const fakePlayer = {
+      paused: false,
+      loop: 'none',
+      volume: 80,
+      queue: {
+        current: { title: 'Song A', author: 'Artist', uri: 'https://yt.be/a', length: 120_000 },
+        length: 0,
+        map: () => [],
+      },
+    } as never;
+
+    await Promise.all([
+      service.upsertPlayerCard('100000000000000001', '700000000000000001', worker, fakePlayer),
+      service.upsertPlayerCard('100000000000000001', '700000000000000001', worker, fakePlayer),
+    ]);
+
+    expect(sendMock).toHaveBeenCalledTimes(1);
+    expect(editMock).toHaveBeenCalledTimes(1);
   });
 
   it('parses primary and fallback Lavalink nodes from environment config', () => {

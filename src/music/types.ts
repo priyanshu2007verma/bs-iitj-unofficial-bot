@@ -48,6 +48,7 @@ export interface TrackSummary {
   uri: string;
   lengthMs: number;
   requesterId: string | null;
+  thumbnail?: string | null;
 }
 
 export interface WorkerSlotStatus {

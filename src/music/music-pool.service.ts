@@ -244,6 +244,7 @@ export function nextLoopMode(current: LoopMode): LoopMode {
 
 export function buildMusicPlayerCardPayload(params: {
   voiceChannelId: string;
+  voiceChannelName?: string;
   workerBotUserId: string | null;
   currentTrack: TrackSummary | null;
   upNext: TrackSummary[];
@@ -254,6 +255,7 @@ export function buildMusicPlayerCardPayload(params: {
 }): { embeds: EmbedBuilder[]; components: ActionRowBuilder<ButtonBuilder>[] } {
   const {
     voiceChannelId,
+    voiceChannelName = 'Voice Channel',
     workerBotUserId,
     currentTrack,
     upNext,
@@ -263,14 +265,17 @@ export function buildMusicPlayerCardPayload(params: {
     volume,
   } = params;
 
-  const loopLabel = loop === 'track' ? 'Track 🔂' : loop === 'queue' ? 'Queue 🔁' : 'Off';
-  const npLine = currentTrack
-    ? `[**${currentTrack.title}**](${currentTrack.uri})\nby ${currentTrack.author} • \`${formatDurationMs(
+  const loopLabel = loop === 'track' ? 'Track' : loop === 'queue' ? 'Queue' : 'Off';
+  const streamer = workerBotUserId ? `<@${workerBotUserId}>` : 'Worker';
+  const statusLine = `◉ <#${voiceChannelId}>  •  ◈ Streamer: ${streamer}  •  ↻ Loop: ${loopLabel}  •  ◉ Vol: ${volume}%`;
+
+  const description = currentTrack
+    ? `${currentTrack.author}  •  \`${formatDurationMs(
         currentTrack.lengthMs,
-      )}\` • Requested by ${
+      )}\`  •  Requested by ${
         currentTrack.requesterId ? `<@${currentTrack.requesterId}>` : 'Unknown'
-      }`
-    : '_No track currently playing._';
+      }\n─────────────────────────────\n${statusLine}`
+    : `*No track currently playing.*\n─────────────────────────────\n${statusLine}`;
 
   const upNextLines =
     upNext.length > 0
@@ -278,53 +283,66 @@ export function buildMusicPlayerCardPayload(params: {
           .slice(0, 3)
           .map(
             (t, idx) =>
-              `\`${idx + 1}.\` **${t.title.slice(0, 55)}** (\`${formatDurationMs(t.lengthMs)}\`)`,
+              `\`${idx + 1}.\` **${t.title.slice(0, 55)}**  \`${formatDurationMs(t.lengthMs)}\``,
           )
-          .join('\n') + (queueLength > 3 ? `\n_...and ${queueLength - 3} more in queue_` : '')
-      : '_Queue is empty — type a song name or paste a link below!_';
+          .join('\n') + (queueLength > 3 ? `\n*+${queueLength - 3} more in queue*` : '')
+      : '*No tracks queued — type a song title or paste a playlist link below.*';
 
   const embed = new EmbedBuilder()
-    .setTitle(paused ? '⏸️ Music Player (Paused)' : '🎶 Music Player — Now Playing')
-    .setColor(paused ? 0xf59e0b : 0x5865f2)
-    .addFields(
-      {
-        name: '🔊 Voice Channel & Streamer',
-        value: `<#${voiceChannelId}> • 🤖 ${workerBotUserId ? `<@${workerBotUserId}>` : 'Worker'}`,
-      },
-      { name: '🎵 Now Playing', value: npLine },
-      { name: `📜 Up Next (${queueLength})`, value: upNextLines },
-      { name: '🔁 Loop', value: loopLabel, inline: true },
-      { name: '🔊 Volume', value: `${volume}%`, inline: true },
-    )
+    .setAuthor({ name: `${paused ? 'PAUSED' : 'NOW PLAYING'}  •  ${voiceChannelName}` })
+    .setColor(paused ? 0xf59e0b : 0x10b981)
+    .setDescription(description)
+    .addFields({ name: `☰ Up Next (${queueLength})`, value: upNextLines })
+    .setFooter({ text: 'Type a song name or paste a YouTube / Spotify / SoundCloud link to queue' })
     .setTimestamp();
+
+  if (currentTrack) {
+    embed.setTitle(`▸ ${currentTrack.title.slice(0, 250)}`);
+    if (/^https?:\/\//i.test(currentTrack.uri)) {
+      embed.setURL(currentTrack.uri);
+    }
+    if (currentTrack.thumbnail && /^https?:\/\//i.test(currentTrack.thumbnail)) {
+      embed.setThumbnail(currentTrack.thumbnail);
+    }
+  } else {
+    embed.setTitle('▸ Standby');
+  }
 
   const row1 = new ActionRowBuilder<ButtonBuilder>().addComponents(
     new ButtonBuilder()
       .setCustomId(`music:pause_resume:${voiceChannelId}`)
-      .setLabel(paused ? '▶️ Resume' : '⏸️ Pause')
+      .setLabel(paused ? '▸ Resume' : '❚❚ Pause')
       .setStyle(paused ? ButtonStyle.Success : ButtonStyle.Secondary),
     new ButtonBuilder()
       .setCustomId(`music:skip:${voiceChannelId}`)
-      .setLabel('⏭️ Skip')
+      .setLabel('▸▸ Skip')
       .setStyle(ButtonStyle.Secondary),
     new ButtonBuilder()
       .setCustomId(`music:stop:${voiceChannelId}`)
-      .setLabel('⏹️ Stop')
+      .setLabel('■ Stop')
       .setStyle(ButtonStyle.Danger),
     new ButtonBuilder()
       .setCustomId(`music:loop:${voiceChannelId}`)
-      .setLabel(`🔁 ${loopLabel}`)
-      .setStyle(loop === 'none' ? ButtonStyle.Secondary : ButtonStyle.Primary),
+      .setLabel(`↻ Loop: ${loopLabel}`)
+      .setStyle(ButtonStyle.Secondary),
     new ButtonBuilder()
       .setCustomId(`music:shuffle:${voiceChannelId}`)
-      .setLabel('🔀 Shuffle')
+      .setLabel('⇄ Shuffle')
       .setStyle(ButtonStyle.Secondary),
   );
 
   const row2 = new ActionRowBuilder<ButtonBuilder>().addComponents(
     new ButtonBuilder()
       .setCustomId(`music:queue:${voiceChannelId}`)
-      .setLabel(`📜 Full Queue (${queueLength})`)
+      .setLabel(`☰ Queue (${queueLength})`)
+      .setStyle(ButtonStyle.Secondary),
+    new ButtonBuilder()
+      .setCustomId(`music:vol_down:${voiceChannelId}`)
+      .setLabel('− Vol')
+      .setStyle(ButtonStyle.Secondary),
+    new ButtonBuilder()
+      .setCustomId(`music:vol_up:${voiceChannelId}`)
+      .setLabel('+ Vol')
       .setStyle(ButtonStyle.Secondary),
   );
 
@@ -339,6 +357,7 @@ function trackToSummary(track: KazagumoTrack): TrackSummary {
     uri: track.uri || 'https://youtube.com',
     lengthMs: Number(track.length ?? 0),
     requesterId: req?.id ?? null,
+    thumbnail: track.thumbnail ?? null,
   };
 }
 
@@ -356,6 +375,7 @@ export class MusicService {
   private readonly repo: MusicRepository;
   private readonly workers: MusicWorkerSlot[] = [];
   private readonly playerCardMessageIds = new Map<string, { channelId: string; messageId: string }>();
+  private readonly cardUpdateLocks = new Map<string, Promise<void>>();
   private readonly idleTimers = new Map<string, NodeJS.Timeout>();
   private primaryClient: Client | null = null;
   private lastConfig: Config | null = null;
@@ -512,7 +532,7 @@ export class MusicService {
     kazagumo.on('playerStart', async (player) => {
       if (player.voiceId) {
         this.clearIdleTimer(player.voiceId);
-        await this.refreshPlayerCard(player.guildId, player.voiceId, slot, player);
+        await this.upsertPlayerCard(player.guildId, player.voiceId, slot, player);
       }
     });
 
@@ -727,7 +747,7 @@ export class MusicService {
       await player.play();
     }
 
-    await this.refreshPlayerCard(message.guildId, vc.id, worker, player);
+    await this.upsertPlayerCard(message.guildId, vc.id, worker, player);
     return true;
   }
 
@@ -735,7 +755,21 @@ export class MusicService {
   // Live Player Card & Interactive Controls
   // ---------------------------------------------------------------------------
 
-  private async refreshPlayerCard(
+  async upsertPlayerCard(
+    guildId: string,
+    vcId: string,
+    slot: MusicWorkerSlot,
+    player: KazagumoPlayer,
+  ): Promise<void> {
+    const prev = this.cardUpdateLocks.get(vcId) ?? Promise.resolve();
+    const next = prev
+      .catch(() => {})
+      .then(() => this.performUpsertPlayerCard(guildId, vcId, slot, player));
+    this.cardUpdateLocks.set(vcId, next);
+    await next;
+  }
+
+  private async performUpsertPlayerCard(
     guildId: string,
     vcId: string,
     slot: MusicWorkerSlot,
@@ -750,11 +784,18 @@ export class MusicService {
       | null;
     if (!ch || !('send' in ch)) return;
 
+    const guild = this.primaryClient.guilds.cache.get(guildId);
+    const vcChannel =
+      guild?.channels.cache.get(vcId) ??
+      (guild ? await guild.channels.fetch(vcId).catch(() => null) : null);
+    const voiceChannelName = vcChannel?.name ?? 'Voice Channel';
+
     const currentTrack = player.queue.current ? trackToSummary(player.queue.current) : null;
     const upNext = player.queue.map(trackToSummary);
 
     const payload = buildMusicPlayerCardPayload({
       voiceChannelId: vcId,
+      voiceChannelName,
       workerBotUserId: slot.client.user?.id ?? null,
       currentTrack,
       upNext: upNext.slice(0, 3),
@@ -834,14 +875,14 @@ export class MusicService {
     if (action === 'pause_resume') {
       player.pause(!player.paused);
       await interaction.deferUpdate();
-      await this.refreshPlayerCard(interaction.guildId, vcId, slot, player);
+      await this.upsertPlayerCard(interaction.guildId, vcId, slot, player);
       return;
     }
 
     if (action === 'skip') {
       player.skip();
       await interaction.deferUpdate();
-      await this.refreshPlayerCard(interaction.guildId, vcId, slot, player);
+      await this.upsertPlayerCard(interaction.guildId, vcId, slot, player);
       return;
     }
 
@@ -855,14 +896,25 @@ export class MusicService {
       const next = nextLoopMode(player.loop as LoopMode);
       player.setLoop(next);
       await interaction.deferUpdate();
-      await this.refreshPlayerCard(interaction.guildId, vcId, slot, player);
+      await this.upsertPlayerCard(interaction.guildId, vcId, slot, player);
       return;
     }
 
     if (action === 'shuffle') {
       player.queue.shuffle();
       await interaction.deferUpdate();
-      await this.refreshPlayerCard(interaction.guildId, vcId, slot, player);
+      await this.upsertPlayerCard(interaction.guildId, vcId, slot, player);
+      return;
+    }
+
+    if (action === 'vol_down' || action === 'vol_up') {
+      const nextVol =
+        action === 'vol_down'
+          ? Math.max(10, player.volume - 10)
+          : Math.min(150, player.volume + 10);
+      await player.setVolume(nextVol);
+      await interaction.deferUpdate();
+      await this.upsertPlayerCard(interaction.guildId, vcId, slot, player);
       return;
     }
 
@@ -873,15 +925,15 @@ export class MusicService {
           ? tracks
               .map(
                 (t, idx) =>
-                  `\`${idx + 1}.\` **${t.title.slice(0, 60)}** (\`${formatDurationMs(t.lengthMs)}\`)`,
+                  `\`${idx + 1}.\` **${t.title.slice(0, 60)}**  \`${formatDurationMs(t.lengthMs)}\``,
               )
               .join('\n')
-          : '_The queue is currently empty._';
+          : '*The queue is currently empty.*';
       await interaction.reply({
         embeds: [
           new EmbedBuilder()
-            .setTitle(`📜 Queue for <#${vcId}> (${player.queue.length} tracks)`)
-            .setColor(0x5865f2)
+            .setTitle(`☰ Queue (${player.queue.length} tracks)`)
+            .setColor(0x10b981)
             .setDescription(list),
         ],
         flags: MessageFlags.Ephemeral,
