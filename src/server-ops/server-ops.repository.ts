@@ -143,10 +143,26 @@ export class ServerOpsRepository {
       welcome_channel_id: string | null;
       welcome_message: string;
       welcome_embed: Partial<GuildWelcomeConfig['welcomeEmbed']>;
+      welcome_content?: string | null;
+      welcome_embed_enabled?: boolean | null;
+      welcome_embed_title?: string | null;
+      welcome_embed_description?: string | null;
+      welcome_embed_color?: string | null;
+      welcome_thumbnail_url?: string | null;
+      welcome_image_url?: string | null;
+      welcome_footer_text?: string | null;
       goodbye_enabled: boolean;
       goodbye_channel_id: string | null;
       goodbye_message: string;
       goodbye_embed: Partial<GuildWelcomeConfig['goodbyeEmbed']>;
+      goodbye_content?: string | null;
+      goodbye_embed_enabled?: boolean | null;
+      goodbye_embed_title?: string | null;
+      goodbye_embed_description?: string | null;
+      goodbye_embed_color?: string | null;
+      goodbye_thumbnail_url?: string | null;
+      goodbye_image_url?: string | null;
+      goodbye_footer_text?: string | null;
       updated_by: string | null;
       updated_at: Date;
     }>(`SELECT * FROM guild_welcome_config WHERE guild_id = $1;`, [guildId]);
@@ -158,12 +174,62 @@ export class ServerOpsRepository {
           guildId: row.guild_id,
           welcomeEnabled: Boolean(row.welcome_enabled),
           welcomeChannelId: row.welcome_channel_id,
-          welcomeMessage: row.welcome_message,
-          welcomeEmbed: { ...defaults.welcomeEmbed, ...(row.welcome_embed ?? {}) },
+          welcomeMessage: row.welcome_content ?? row.welcome_message ?? defaults.welcomeMessage,
+          welcomeEmbed: {
+            ...defaults.welcomeEmbed,
+            ...(row.welcome_embed ?? {}),
+            ...(row.welcome_embed_enabled !== undefined && row.welcome_embed_enabled !== null
+              ? { enabled: Boolean(row.welcome_embed_enabled) }
+              : {}),
+            ...(row.welcome_embed_title !== undefined && row.welcome_embed_title !== null
+              ? { title: row.welcome_embed_title }
+              : {}),
+            ...(row.welcome_embed_description !== undefined &&
+            row.welcome_embed_description !== null
+              ? { description: row.welcome_embed_description }
+              : {}),
+            ...(row.welcome_embed_color !== undefined && row.welcome_embed_color !== null
+              ? { color: row.welcome_embed_color }
+              : {}),
+            ...(row.welcome_thumbnail_url !== undefined && row.welcome_thumbnail_url !== null
+              ? { thumbnailUrl: row.welcome_thumbnail_url }
+              : {}),
+            ...(row.welcome_image_url !== undefined && row.welcome_image_url !== null
+              ? { bannerUrl: row.welcome_image_url }
+              : {}),
+            ...(row.welcome_footer_text !== undefined && row.welcome_footer_text !== null
+              ? { footer: row.welcome_footer_text }
+              : {}),
+          },
           goodbyeEnabled: Boolean(row.goodbye_enabled),
           goodbyeChannelId: row.goodbye_channel_id,
-          goodbyeMessage: row.goodbye_message,
-          goodbyeEmbed: { ...defaults.goodbyeEmbed, ...(row.goodbye_embed ?? {}) },
+          goodbyeMessage: row.goodbye_content ?? row.goodbye_message ?? defaults.goodbyeMessage,
+          goodbyeEmbed: {
+            ...defaults.goodbyeEmbed,
+            ...(row.goodbye_embed ?? {}),
+            ...(row.goodbye_embed_enabled !== undefined && row.goodbye_embed_enabled !== null
+              ? { enabled: Boolean(row.goodbye_embed_enabled) }
+              : {}),
+            ...(row.goodbye_embed_title !== undefined && row.goodbye_embed_title !== null
+              ? { title: row.goodbye_embed_title }
+              : {}),
+            ...(row.goodbye_embed_description !== undefined &&
+            row.goodbye_embed_description !== null
+              ? { description: row.goodbye_embed_description }
+              : {}),
+            ...(row.goodbye_embed_color !== undefined && row.goodbye_embed_color !== null
+              ? { color: row.goodbye_embed_color }
+              : {}),
+            ...(row.goodbye_thumbnail_url !== undefined && row.goodbye_thumbnail_url !== null
+              ? { thumbnailUrl: row.goodbye_thumbnail_url }
+              : {}),
+            ...(row.goodbye_image_url !== undefined && row.goodbye_image_url !== null
+              ? { bannerUrl: row.goodbye_image_url }
+              : {}),
+            ...(row.goodbye_footer_text !== undefined && row.goodbye_footer_text !== null
+              ? { footer: row.goodbye_footer_text }
+              : {}),
+          },
           updatedBy: row.updated_by,
           updatedAt: new Date(row.updated_at),
         }
@@ -181,18 +247,47 @@ export class ServerOpsRepository {
     const res = await this.pool.query<{ updated_at: Date }>(
       `INSERT INTO guild_welcome_config (
         guild_id, welcome_enabled, welcome_channel_id, welcome_message, welcome_embed,
-        goodbye_enabled, goodbye_channel_id, goodbye_message, goodbye_embed, updated_by, updated_at
+        welcome_content, welcome_embed_enabled, welcome_embed_title, welcome_embed_description,
+        welcome_embed_color, welcome_thumbnail_url, welcome_image_url, welcome_footer_text,
+        goodbye_enabled, goodbye_channel_id, goodbye_message, goodbye_embed,
+        goodbye_content, goodbye_embed_enabled, goodbye_embed_title, goodbye_embed_description,
+        goodbye_embed_color, goodbye_thumbnail_url, goodbye_image_url, goodbye_footer_text,
+        updated_by, updated_at
       )
-      VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7, $8, $9::jsonb, $10, NOW())
+      VALUES (
+        $1, $2, $3, $4, $5::jsonb,
+        $4, $6, $7, $8,
+        $9, $10, $11, $12,
+        $13, $14, $15, $16::jsonb,
+        $15, $17, $18, $19,
+        $20, $21, $22, $23,
+        $24, NOW()
+      )
       ON CONFLICT (guild_id) DO UPDATE SET
         welcome_enabled = EXCLUDED.welcome_enabled,
         welcome_channel_id = EXCLUDED.welcome_channel_id,
         welcome_message = EXCLUDED.welcome_message,
         welcome_embed = EXCLUDED.welcome_embed,
+        welcome_content = EXCLUDED.welcome_content,
+        welcome_embed_enabled = EXCLUDED.welcome_embed_enabled,
+        welcome_embed_title = EXCLUDED.welcome_embed_title,
+        welcome_embed_description = EXCLUDED.welcome_embed_description,
+        welcome_embed_color = EXCLUDED.welcome_embed_color,
+        welcome_thumbnail_url = EXCLUDED.welcome_thumbnail_url,
+        welcome_image_url = EXCLUDED.welcome_image_url,
+        welcome_footer_text = EXCLUDED.welcome_footer_text,
         goodbye_enabled = EXCLUDED.goodbye_enabled,
         goodbye_channel_id = EXCLUDED.goodbye_channel_id,
         goodbye_message = EXCLUDED.goodbye_message,
         goodbye_embed = EXCLUDED.goodbye_embed,
+        goodbye_content = EXCLUDED.goodbye_content,
+        goodbye_embed_enabled = EXCLUDED.goodbye_embed_enabled,
+        goodbye_embed_title = EXCLUDED.goodbye_embed_title,
+        goodbye_embed_description = EXCLUDED.goodbye_embed_description,
+        goodbye_embed_color = EXCLUDED.goodbye_embed_color,
+        goodbye_thumbnail_url = EXCLUDED.goodbye_thumbnail_url,
+        goodbye_image_url = EXCLUDED.goodbye_image_url,
+        goodbye_footer_text = EXCLUDED.goodbye_footer_text,
         updated_by = EXCLUDED.updated_by,
         updated_at = NOW()
       RETURNING updated_at;`,
@@ -202,10 +297,24 @@ export class ServerOpsRepository {
         config.welcomeChannelId,
         config.welcomeMessage,
         JSON.stringify(config.welcomeEmbed),
+        config.welcomeEmbed.enabled,
+        config.welcomeEmbed.title ?? '',
+        config.welcomeEmbed.description ?? '',
+        config.welcomeEmbed.color ?? '#38BDF8',
+        config.welcomeEmbed.thumbnailUrl ?? '',
+        config.welcomeEmbed.bannerUrl ?? '',
+        config.welcomeEmbed.footer ?? '',
         config.goodbyeEnabled,
         config.goodbyeChannelId,
         config.goodbyeMessage,
         JSON.stringify(config.goodbyeEmbed),
+        config.goodbyeEmbed.enabled,
+        config.goodbyeEmbed.title ?? '',
+        config.goodbyeEmbed.description ?? '',
+        config.goodbyeEmbed.color ?? '#F43F5E',
+        config.goodbyeEmbed.thumbnailUrl ?? '',
+        config.goodbyeEmbed.bannerUrl ?? '',
+        config.goodbyeEmbed.footer ?? '',
         config.updatedBy,
       ],
     );

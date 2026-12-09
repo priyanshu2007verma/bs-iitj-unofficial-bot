@@ -27,6 +27,7 @@ import {
   StickyMessageUpsertSchema,
   StickyService,
   WelcomeConfigUpdateSchema,
+  WelcomeService,
 } from '../server-ops/index.js';
 import {
   TempVoiceHubCreateSchema,
@@ -981,6 +982,45 @@ export async function handleControlPanelRoutes(params: {
     }
   }
 
+  if (pathname === '/api/server-ops/welcome/test' && method === 'POST') {
+    if (!isControlPanelAdmin(auth.tier)) {
+      sendJson(res, 403, { error: 'Forbidden: Founder or Ops Lead role required.' });
+      return true;
+    }
+
+    const raw = (await readJsonBody(req)) as { type?: unknown };
+    const type = raw?.type === 'goodbye' ? 'goodbye' : raw?.type === 'welcome' ? 'welcome' : null;
+    if (!type) {
+      sendJson(res, 400, { error: "Body must specify type: 'welcome' | 'goodbye'." });
+      return true;
+    }
+
+    const guild = client.guilds.cache.get(guildId);
+    if (!guild) {
+      sendJson(res, 404, { error: 'Guild not found in bot cache.' });
+      return true;
+    }
+
+    const member =
+      guild.members.cache.get(auth.session.userId) ??
+      (await guild.members.fetch(auth.session.userId).catch(() => null));
+    if (!member) {
+      sendJson(res, 404, { error: 'Your member profile was not found in this guild.' });
+      return true;
+    }
+
+    try {
+      const welcomeService = new WelcomeService(new ServerOpsRepository(pool));
+      const result = await welcomeService.sendTestMessage(guild, member, type);
+      sendJson(res, 200, { ok: true, channelId: result.channelId });
+    } catch (err) {
+      sendJson(res, 400, {
+        error: err instanceof Error ? err.message : 'Failed to send test message.',
+      });
+    }
+    return true;
+  }
+
   // ---------------------------------------------------------------------------
   // Server Ops: Audit Logging, Welcome/Goodbye & Sticky (/api/server-ops/*)
   // ---------------------------------------------------------------------------
@@ -1039,6 +1079,45 @@ export async function handleControlPanelRoutes(params: {
       sendJson(res, 200, { config: saved });
       return true;
     }
+  }
+
+  if (pathname === '/api/server-ops/welcome/test' && method === 'POST') {
+    if (!isControlPanelAdmin(auth.tier)) {
+      sendJson(res, 403, { error: 'Forbidden: Founder or Ops Lead role required.' });
+      return true;
+    }
+
+    const raw = (await readJsonBody(req)) as { type?: unknown };
+    const type = raw?.type === 'goodbye' ? 'goodbye' : raw?.type === 'welcome' ? 'welcome' : null;
+    if (!type) {
+      sendJson(res, 400, { error: "Body must specify type: 'welcome' | 'goodbye'." });
+      return true;
+    }
+
+    const guild = client.guilds.cache.get(guildId);
+    if (!guild) {
+      sendJson(res, 404, { error: 'Guild not found in bot cache.' });
+      return true;
+    }
+
+    const member =
+      guild.members.cache.get(auth.session.userId) ??
+      (await guild.members.fetch(auth.session.userId).catch(() => null));
+    if (!member) {
+      sendJson(res, 404, { error: 'Your member profile was not found in this guild.' });
+      return true;
+    }
+
+    try {
+      const welcomeService = new WelcomeService(new ServerOpsRepository(pool));
+      const result = await welcomeService.sendTestMessage(guild, member, type);
+      sendJson(res, 200, { ok: true, channelId: result.channelId });
+    } catch (err) {
+      sendJson(res, 400, {
+        error: err instanceof Error ? err.message : 'Failed to send test message.',
+      });
+    }
+    return true;
   }
 
   if (pathname === '/api/server-ops/welcome') {
@@ -1100,6 +1179,45 @@ export async function handleControlPanelRoutes(params: {
       sendJson(res, 200, { config: saved });
       return true;
     }
+  }
+
+  if (pathname === '/api/server-ops/welcome/test' && method === 'POST') {
+    if (!isControlPanelAdmin(auth.tier)) {
+      sendJson(res, 403, { error: 'Forbidden: Founder or Ops Lead role required.' });
+      return true;
+    }
+
+    const raw = (await readJsonBody(req)) as { type?: unknown };
+    const type = raw?.type === 'goodbye' ? 'goodbye' : raw?.type === 'welcome' ? 'welcome' : null;
+    if (!type) {
+      sendJson(res, 400, { error: "Body must specify type: 'welcome' | 'goodbye'." });
+      return true;
+    }
+
+    const guild = client.guilds.cache.get(guildId);
+    if (!guild) {
+      sendJson(res, 404, { error: 'Guild not found in bot cache.' });
+      return true;
+    }
+
+    const member =
+      guild.members.cache.get(auth.session.userId) ??
+      (await guild.members.fetch(auth.session.userId).catch(() => null));
+    if (!member) {
+      sendJson(res, 404, { error: 'Your member profile was not found in this guild.' });
+      return true;
+    }
+
+    try {
+      const welcomeService = new WelcomeService(new ServerOpsRepository(pool));
+      const result = await welcomeService.sendTestMessage(guild, member, type);
+      sendJson(res, 200, { ok: true, channelId: result.channelId });
+    } catch (err) {
+      sendJson(res, 400, {
+        error: err instanceof Error ? err.message : 'Failed to send test message.',
+      });
+    }
+    return true;
   }
 
   if (pathname === '/api/server-ops/sticky' && method === 'GET') {

@@ -36,6 +36,7 @@ export interface WelcomeEmbedConfig {
   description?: string;
   color?: string;
   thumbnailUserAvatar?: boolean;
+  thumbnailUrl?: string;
   bannerUrl?: string;
   footer?: string;
 }
@@ -97,21 +98,22 @@ export const LoggingConfigUpdateSchema = z.object({
 export const WelcomeEmbedSchema = z.object({
   enabled: z.boolean().default(false),
   title: z.string().max(256).optional(),
-  description: z.string().max(2000).optional(),
+  description: z.string().max(4000).optional(),
   color: z.string().regex(/^#[0-9a-fA-F]{6}$/).optional(),
   thumbnailUserAvatar: z.boolean().optional(),
-  bannerUrl: z.string().url().or(z.literal('')).optional(),
-  footer: z.string().max(200).optional(),
+  thumbnailUrl: z.string().max(500).optional(),
+  bannerUrl: z.string().max(500).optional(),
+  footer: z.string().max(256).optional(),
 });
 
 export const WelcomeConfigUpdateSchema = z.object({
   welcomeEnabled: z.boolean(),
   welcomeChannelId: snowflakeNullable,
-  welcomeMessage: z.string().min(1).max(2000),
+  welcomeMessage: z.string().max(2000),
   welcomeEmbed: WelcomeEmbedSchema,
   goodbyeEnabled: z.boolean(),
   goodbyeChannelId: snowflakeNullable,
-  goodbyeMessage: z.string().min(1).max(2000),
+  goodbyeMessage: z.string().max(2000),
   goodbyeEmbed: WelcomeEmbedSchema,
 });
 
@@ -158,25 +160,31 @@ export function createDefaultWelcomeConfig(guildId: string): GuildWelcomeConfig 
     guildId,
     welcomeEnabled: false,
     welcomeChannelId: null,
-    welcomeMessage: 'Welcome {user.mention} to **{server}**! You are member #{memberCount}.',
+    welcomeMessage: 'Welcome aboard, {user.mention}! 🎓',
     welcomeEmbed: {
-      enabled: false,
-      title: 'Welcome to {server}!',
-      description: 'Hey {user.mention}, glad to have you here. Account age: {accountAge}.',
-      color: '#5865F2',
-      thumbnailUserAvatar: true,
-      footer: 'Member #{memberCount}',
+      enabled: true,
+      title: 'Welcome to IITJ BS 2026 [UNOFFICIALS]',
+      description:
+        'Hey **{username}**, glad you found your way to the **IIT Jodhpur BS** student hub — the home for notes, study rooms, exam prep, and late-night campus banter.\n\n**📜 Step 1 — Read the Ground Rules**\nSkim your rules channel so everyone keeps chat sharp, respectful, and spam-free.\n\n**✅ Step 2 — Unlock Full Server Access**\nGrab your batch/program roles to unlock study channels.\n\n**👋 Step 3 — Say Hello & Jump In**\nDrop a quick intro, hop into a **Temp Study VC**, or ask **@Chancellor Shiba** anything about the server.',
+      color: '#38BDF8',
+      thumbnailUserAvatar: false,
+      thumbnailUrl: '',
+      bannerUrl: '',
+      footer: 'Member #{memberCount} • IITJ BS 2026 [UNOFFICIALS]',
     },
     goodbyeEnabled: false,
     goodbyeChannelId: null,
-    goodbyeMessage: '**{user.tag}** has left **{server}**. ({memberCount} members remaining)',
+    goodbyeMessage: '',
     goodbyeEmbed: {
-      enabled: false,
-      title: 'Member Left',
-      description: '**{user.tag}** has left the server.',
+      enabled: true,
+      title: 'A Cohort Member Has Departed',
+      description:
+        '**{user.tag}** has left **IITJ BS 2026 [UNOFFICIALS]**.\n\nWe wish them the best ahead with their coursework and journey—the doors are always open if they decide to drop back in.',
       color: '#F43F5E',
       thumbnailUserAvatar: true,
-      footer: '{memberCount} members remaining',
+      thumbnailUrl: '{user.avatar}',
+      bannerUrl: '',
+      footer: '{memberCount} members remaining • IITJ BS 2026 [UNOFFICIALS]',
     },
     updatedBy: null,
     updatedAt: new Date(),

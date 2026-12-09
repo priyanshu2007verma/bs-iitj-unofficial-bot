@@ -8,8 +8,12 @@ import {
 import type pg from 'pg';
 import {
   AuditLogService,
+  buildGoodbyeMessagePayload,
+  buildWelcomeMessagePayload,
   clearStickyRuntimeState,
   createDefaultLoggingConfig,
+  interpolateWelcomeTemplate,
+  isValidHttpUrl,
   renderWelcomePlaceholders,
   resolveLogChannelForEvent,
   ServerOpsRepository,
@@ -56,6 +60,74 @@ describe('Sapphire Sprint 2: Server Ops & Select-Menu Roles', () => {
       expect(result).toBe(
         `Welcome <@${USER_ID}> (priyanshu#0001 / Priyanshu) to BS IITJ! Member #420, age 10d.`,
       );
+    });
+
+    it('interpolates {username}, {user.avatar}, {server.icon}, and builds rich Welcome/Goodbye embeds safely', () => {
+      const ctx = {
+        userId: USER_ID,
+        username: 'aarav',
+        displayName: 'Aarav Verma',
+        userTag: 'aarav#0001',
+        avatarUrl: 'https://cdn.discordapp.com/avatars/1/a.png',
+        serverName: 'IITJ BS 2026 [UNOFFICIALS]',
+        serverIconUrl: 'https://cdn.discordapp.com/icons/1/s.png',
+        memberCount: 1250,
+        accountCreatedAtMs: Date.now(),
+      };
+
+      expect(interpolateWelcomeTemplate('Hey {username} ({memberCount})', ctx)).toBe(
+        'Hey Aarav Verma (1,250)',
+      );
+      expect(isValidHttpUrl('https://media.giphy.com/media/abc/giphy.gif')).toBe(true);
+      expect(isValidHttpUrl('not-a-url')).toBe(false);
+      expect(isValidHttpUrl('javascript:alert(1)')).toBe(false);
+
+      const welcomePayload = buildWelcomeMessagePayload(
+        {
+          welcomeMessage: 'Welcome {user.mention}',
+          welcomeEmbed: {
+            enabled: true,
+            title: 'Welcome to {server}',
+            description: 'Hi **{username}**!',
+            color: '#38BDF8',
+            thumbnailUrl: '{server.icon}',
+            bannerUrl: 'https://media.giphy.com/media/abc/giphy.gif',
+            footer: 'Member #{memberCount}',
+          },
+        },
+        ctx,
+      );
+
+      expect(welcomePayload.content).toBe(`Welcome <@${USER_ID}>`);
+      expect(welcomePayload.embeds).toHaveLength(1);
+      expect(welcomePayload.embeds[0]?.data.thumbnail?.url).toBe(
+        'https://cdn.discordapp.com/icons/1/s.png',
+      );
+      expect(welcomePayload.embeds[0]?.data.image?.url).toBe(
+        'https://media.giphy.com/media/abc/giphy.gif',
+      );
+
+      const goodbyePayload = buildGoodbyeMessagePayload(
+        {
+          goodbyeMessage: '',
+          goodbyeEmbed: {
+            enabled: true,
+            title: 'Member Left',
+            description: '{user.tag} left.',
+            color: '#F43F5E',
+            thumbnailUrl: '{user.avatar}',
+            bannerUrl: 'invalid-url',
+            footer: '{memberCount} remaining',
+          },
+        },
+        ctx,
+      );
+
+      expect(goodbyePayload.content).toBeUndefined();
+      expect(goodbyePayload.embeds[0]?.data.thumbnail?.url).toBe(
+        'https://cdn.discordapp.com/avatars/1/a.png',
+      );
+      expect(goodbyePayload.embeds[0]?.data.image).toBeUndefined();
     });
   });
 
