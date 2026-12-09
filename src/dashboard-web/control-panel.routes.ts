@@ -42,6 +42,11 @@ import {
   type TicketStatus,
 } from '../tickets/index.js';
 import {
+  getActiveMusicService,
+  GuildMusicConfigUpdateSchema,
+  MusicRepository,
+} from '../music/index.js';
+import {
   ControlPanelRepository,
   type CustomMessagePayload,
 } from './control-panel.repository.js';
@@ -1843,6 +1848,117 @@ export async function handleControlPanelRoutes(params: {
     });
 
     sendJson(res, 200, { ok: true, ticket: closed });
+    return true;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Music System (/api/music*)
+  // ---------------------------------------------------------------------------
+  if (pathname === '/api/music') {
+    if (!isControlPanelAdmin(auth.tier)) {
+      sendJson(res, 403, { error: 'Forbidden: Founder or Ops Lead role required.' });
+      return true;
+    }
+
+    const musicRepo = new MusicRepository(pool);
+    const guild = client.guilds.cache.get(guildId);
+
+    if (method === 'GET') {
+      const config = await musicRepo.getMusicConfig(guildId, true);
+      const poolStatus = getActiveMusicService()?.getPoolStatus(guildId) ?? {
+        lavalinkConfigured: false,
+        workers: [],
+        activePlayers: [],
+      };
+      const channels = guild
+        ? Array.from(guild.channels.cache.values())
+            .filter(
+              (c) =>
+                c.type === ChannelType.GuildText || c.type === ChannelType.GuildAnnouncement,
+            )
+            .map((c) => ({ id: c.id, name: c.name }))
+        : [];
+      const roles = guild
+        ? Array.from(guild.roles.cache.values())
+            .filter((r) => r.id !== guild.id)
+            .sort((a, b) => b.position - a.position)
+            .map((r) => ({ id: r.id, name: r.name, colorHex: r.hexColor }))
+        : [];
+
+      sendJson(res, 200, {
+        config,
+        ...poolStatus,
+        channels,
+        roles,
+      });
+      return true;
+    }
+
+    if (method === 'PUT') {
+      const raw = await readJsonBody(req);
+      const parsed = GuildMusicConfigUpdateSchema.safeParse(raw);
+      if (!parsed.success) {
+        sendJson(res, 400, {
+          error: parsed.error.errors[0]?.message ?? 'Invalid music configuration.',
+        });
+        return true;
+      }
+
+      const saved = await musicRepo.upsertMusicConfig(
+        {
+          guildId,
+          enabled: parsed.data.enabled,
+          requestChannelId: parsed.data.requestChannelId ?? null,
+          djRoleId: parsed.data.djRoleId ?? null,
+          defaultVolume: parsed.data.defaultVolume,
+          maxQueueSize: parsed.data.maxQueueSize,
+          idleDisconnectSeconds: parsed.data.idleDisconnectSeconds,
+          deleteUserMessages: parsed.data.deleteUserMessages,
+          updatedBy: auth.session.userId,
+        },
+        guild?.name,
+      );
+
+      await repo.recordAuditLog({
+        guildId,
+        actorId: auth.session.userId,
+        actorTag,
+        action: 'MUSIC_CONFIG_UPDATED',
+        target: 'guild_music_config',
+        details: {
+          enabled: saved.enabled,
+          requestChannelId: saved.requestChannelId,
+        },
+      });
+
+      sendJson(res, 200, { config: saved });
+      return true;
+    }
+  }
+
+  if (pathname.startsWith('/api/music/players/') && pathname.endsWith('/stop') && method === 'POST') {
+    if (!isControlPanelAdmin(auth.tier)) {
+      sendJson(res, 403, { error: 'Forbidden: Founder or Ops Lead role required.' });
+      return true;
+    }
+
+    const vcId = decodeURIComponent(
+      pathname.slice('/api/music/players/'.length, -'/stop'.length),
+    );
+    const musicService = getActiveMusicService();
+    if (musicService) {
+      await musicService.stopAndReleaseVoiceChannel(guildId, vcId);
+    }
+
+    await repo.recordAuditLog({
+      guildId,
+      actorId: auth.session.userId,
+      actorTag,
+      action: 'MUSIC_PLAYER_STOPPED',
+      target: vcId,
+    });
+
+    sendJson(res, 200, { ok: true });
     return true;
   }
 

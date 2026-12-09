@@ -148,6 +148,26 @@ export const configSchema = z
       (val) => (val === '' || val === undefined ? undefined : val),
       z.string().min(32, 'DASHBOARD_SESSION_SECRET must be at least 32 characters').optional(),
     ),
+    LAVALINK_HOST: z.preprocess(
+      (val) => (val === '' || val === undefined ? undefined : val),
+      z.string().min(1).optional(),
+    ),
+    LAVALINK_PORT: z.coerce.number().int().min(1).max(65535).default(2333),
+    LAVALINK_PASSWORD: z.preprocess(
+      (val) => (val === '' || val === undefined ? undefined : val),
+      z.string().min(1).optional(),
+    ),
+    LAVALINK_SECURE: z
+      .preprocess((val) => String(val).toLowerCase() === 'true', z.boolean())
+      .default(false),
+    MUSIC_WORKER_TOKENS: z.preprocess(
+      (val) => (val === '' || val === undefined ? undefined : val),
+      z.string().optional(),
+    ),
+    MUSIC_WORKER_TOKEN: z.preprocess(
+      (val) => (val === '' || val === undefined ? undefined : val),
+      z.string().optional(),
+    ),
   })
   .superRefine((data, ctx) => {
     const creds = [

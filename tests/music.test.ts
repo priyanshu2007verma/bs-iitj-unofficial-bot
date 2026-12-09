@@ -1,0 +1,169 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { Collection } from 'discord.js';
+import {
+  allocateWorkerFromPool,
+  buildMusicPlayerCardPayload,
+  MusicRepository,
+  MusicService,
+  nextLoopMode,
+  type MusicWorkerSlot,
+} from '../src/music/index.js';
+
+function makeFakeWorker(opts: {
+  id: string;
+  isPrimary: boolean;
+  guildId: string;
+  ready?: boolean;
+}): MusicWorkerSlot {
+  return {
+    id: opts.id,
+    isPrimary: opts.isPrimary,
+    ready: opts.ready ?? true,
+    lavalinkConnected: true,
+    kazagumo: null,
+    activeGuildId: null,
+    activeVoiceChannelId: null,
+    client: {
+      guilds: {
+        cache: new Collection([[opts.guildId, {}]]),
+      },
+    } as never,
+  };
+}
+
+describe('Diva-Style Single-Channel Music System', () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('allocates dedicated companion workers across 2+ simultaneous VCs before primary bot', () => {
+    const guildId = '100000000000000001';
+    const workers: MusicWorkerSlot[] = [
+      makeFakeWorker({ id: 'primary', isPrimary: true, guildId }),
+      makeFakeWorker({ id: 'worker-1', isPrimary: false, guildId }),
+    ];
+
+    // VC 1 gets dedicated worker-1 first
+    const alloc1 = allocateWorkerFromPool(workers, guildId, 'vc-1');
+    expect(alloc1.status).toBe('ok');
+    if (alloc1.status === 'ok') expect(alloc1.worker.id).toBe('worker-1');
+
+    // VC 2 simultaneously gets primary
+    const alloc2 = allocateWorkerFromPool(workers, guildId, 'vc-2');
+    expect(alloc2.status).toBe('ok');
+    if (alloc2.status === 'ok') expect(alloc2.worker.id).toBe('primary');
+
+    // Follow-up request in VC 1 reuses worker-1
+    const followUp = allocateWorkerFromPool(workers, guildId, 'vc-1');
+    expect(followUp.status).toBe('ok');
+    if (followUp.status === 'ok') expect(followUp.worker.id).toBe('worker-1');
+
+    // VC 3 gets ALL_WORKERS_BUSY listing vc-2 and vc-1
+    const alloc3 = allocateWorkerFromPool(workers, guildId, 'vc-3');
+    expect(alloc3.status).toBe('ALL_WORKERS_BUSY');
+    if (alloc3.status === 'ALL_WORKERS_BUSY') {
+      expect(alloc3.busyVoiceChannels).toContain('vc-1');
+      expect(alloc3.busyVoiceChannels).toContain('vc-2');
+    }
+  });
+
+  it('rejects #music-requests messages when user is not in a voice channel and deletes raw message', async () => {
+    const deleteUserMsg = vi.fn().mockResolvedValue(undefined);
+    const deleteNotice = vi.fn().mockResolvedValue(undefined);
+    const sendNotice = vi.fn().mockResolvedValue({ delete: deleteNotice });
+
+    const fakeRepo = {
+      getMusicConfig: vi.fn().mockResolvedValue({
+        guildId: '100000000000000001',
+        enabled: true,
+        requestChannelId: '500000000000000001',
+        djRoleId: null,
+        defaultVolume: 80,
+        maxQueueSize: 100,
+        idleDisconnectSeconds: 120,
+        deleteUserMessages: true,
+        updatedBy: null,
+        updatedAt: new Date(),
+      }),
+    } as unknown as MusicRepository;
+
+    const service = new MusicService(fakeRepo);
+    (service as unknown as { lavalinkConfigured: boolean }).lavalinkConfigured = true;
+
+    const handled = await service.handleRequestChannelMessage({
+      guild: { id: '100000000000000001' },
+      guildId: '100000000000000001',
+      channelId: '500000000000000001',
+      content: 'lofi beats',
+      author: { id: '200000000000000001', bot: false },
+      webhookId: null,
+      system: false,
+      member: { voice: { channel: null } },
+      channel: { send: sendNotice },
+      delete: deleteUserMsg,
+    } as never);
+
+    expect(handled).toBe(true);
+    expect(deleteUserMsg).toHaveBeenCalledTimes(1);
+    expect(sendNotice).toHaveBeenCalledWith({
+      content: expect.stringContaining('Join a voice channel first'),
+    });
+  });
+
+  it('ignores messages outside the configured #music-requests channel', async () => {
+    const fakeRepo = {
+      getMusicConfig: vi.fn().mockResolvedValue({
+        guildId: '100000000000000001',
+        enabled: true,
+        requestChannelId: '500000000000000001',
+        djRoleId: null,
+        defaultVolume: 80,
+        maxQueueSize: 100,
+        idleDisconnectSeconds: 120,
+        deleteUserMessages: true,
+        updatedBy: null,
+        updatedAt: new Date(),
+      }),
+    } as unknown as MusicRepository;
+
+    const service = new MusicService(fakeRepo);
+    const handled = await service.handleRequestChannelMessage({
+      guild: { id: '100000000000000001' },
+      guildId: '100000000000000001',
+      channelId: '999999999999999999',
+      content: 'hello',
+      author: { id: '200000000000000001', bot: false },
+      webhookId: null,
+      system: false,
+    } as never);
+
+    expect(handled).toBe(false);
+  });
+
+  it('cycles loop modes and builds player card embeds with VC controls', () => {
+    expect(nextLoopMode('none')).toBe('track');
+    expect(nextLoopMode('track')).toBe('queue');
+    expect(nextLoopMode('queue')).toBe('none');
+
+    const card = buildMusicPlayerCardPayload({
+      voiceChannelId: '700000000000000001',
+      workerBotUserId: '800000000000000001',
+      currentTrack: {
+        title: 'Namo Namo',
+        author: 'Amit Trivedi',
+        uri: 'https://youtube.com/watch?v=123',
+        lengthMs: 320_000,
+        requesterId: '200000000000000001',
+      },
+      upNext: [],
+      queueLength: 0,
+      paused: false,
+      loop: 'queue',
+      volume: 85,
+    });
+
+    expect(card.embeds).toHaveLength(1);
+    expect(card.components).toHaveLength(2);
+    expect(card.embeds[0]?.data.fields?.[0]?.value).toContain('<#700000000000000001>');
+  });
+});

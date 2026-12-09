@@ -8,6 +8,7 @@ import {
   LifeBuoy,
   MessageSquarePlus,
   Mic,
+  Music,
   Pin,
   Shield,
   Sliders,
@@ -29,6 +30,7 @@ import { MembersPage } from './pages/MembersPage';
 import { MessagesPage } from './pages/MessagesPage';
 import { ModerationPage } from './pages/ModerationPage';
 import { ModulesPage } from './pages/ModulesPage';
+import { MusicPage } from './pages/MusicPage';
 import { OverviewPage } from './pages/OverviewPage';
 import { PersonalPage } from './pages/PersonalPage';
 import { ResourcesPage } from './pages/ResourcesPage';
@@ -92,6 +94,11 @@ const PAGE_META: Record<TabId, { group: string; title: string; subtitle: string 
     group: 'Automation',
     title: 'Support Tickets',
     subtitle: 'Build ticket panels, manage live support threads, and inspect transcripts',
+  },
+  music: {
+    group: 'Automation',
+    title: 'Music System',
+    subtitle: 'Diva-style single-channel requests with multi-bot voice worker pool',
   },
   messages: {
     group: 'Automation',
@@ -262,6 +269,13 @@ export default function App() {
         visible: Boolean(user?.isStaff),
       },
       {
+        id: 'music',
+        label: 'Music System',
+        group: 'AUTOMATION',
+        icon: Music,
+        visible: isControlAdmin,
+      },
+      {
         id: 'messages',
         label: 'Message Builder',
         group: 'AUTOMATION',
@@ -368,6 +382,7 @@ export default function App() {
           {activeTab === 'tickets' && user.isStaff && (
             <TicketsPage isControlAdmin={isControlAdmin} onToast={pushToast} />
           )}
+          {activeTab === 'music' && isControlAdmin && <MusicPage onToast={pushToast} />}
           {activeTab === 'messages' && isControlAdmin && <MessagesPage onToast={pushToast} />}
           {activeTab === 'modules' && isControlAdmin && <ModulesPage onToast={pushToast} />}
           {activeTab === 'roles' && user.isFounder && <RolesPage onToast={pushToast} />}

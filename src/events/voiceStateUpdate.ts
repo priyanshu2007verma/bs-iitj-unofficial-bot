@@ -3,6 +3,7 @@ import { getActivePunishmentService } from '../punishment/index.js';
 import { isPoolInitialized } from '../database/pool.js';
 import { AuditLogService } from '../server-ops/index.js';
 import { TempVoiceService } from '../temp-voice/index.js';
+import { getActiveMusicService } from '../music/index.js';
 import { logger } from '../shared/logger.js';
 
 export function registerVoiceStateUpdateEvent(client: Client): void {
@@ -37,6 +38,20 @@ export function registerVoiceStateUpdateEvent(client: Client): void {
       }
     } catch (err) {
       logger.error('Error handling VoiceStateUpdate event in TempVoiceService', {
+        userId: newState.id ?? oldState.id,
+        err: err instanceof Error ? err.message : String(err),
+      });
+    }
+
+    try {
+      if (isPoolInitialized()) {
+        const musicService = getActiveMusicService();
+        if (musicService) {
+          await musicService.handleVoiceStateUpdate(oldState, newState);
+        }
+      }
+    } catch (err) {
+      logger.error('Error handling VoiceStateUpdate event in MusicService', {
         userId: newState.id ?? oldState.id,
         err: err instanceof Error ? err.message : String(err),
       });

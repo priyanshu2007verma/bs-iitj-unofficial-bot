@@ -10,6 +10,7 @@ export type TabId =
   | 'sticky'
   | 'temp-voice'
   | 'tickets'
+  | 'music'
   | 'messages'
   | 'modules'
   | 'roles'

@@ -3,6 +3,7 @@ import { logger } from '../shared/logger.js';
 import { isPoolInitialized } from '../database/pool.js';
 import { isAuthorizedStaff } from '../shared/permissions.js';
 import { AutoModService } from '../moderation/index.js';
+import { getActiveMusicService } from '../music/index.js';
 import { AuditLogService, StickyService } from '../server-ops/index.js';
 import {
   getActiveAiConversationService,
@@ -193,6 +194,10 @@ export function registerMessageCreateEvent(
   client.on(Events.MessageCreate, async (message: Message) => {
     try {
       if (isPoolInitialized() && message.guild) {
+        const musicService = getActiveMusicService();
+        if (musicService && (await musicService.handleRequestChannelMessage(message))) {
+          return;
+        }
         const isStaff = isAuthorizedStaff({
           guild: message.guild,
           guildId: message.guildId,

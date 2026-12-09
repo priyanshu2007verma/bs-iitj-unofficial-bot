@@ -44,6 +44,12 @@ import {
   getActiveGamesService,
   setActiveGamesService,
 } from '../games/index.js';
+import {
+  MusicRepository,
+  MusicService,
+  getActiveMusicService,
+  setActiveMusicService,
+} from '../music/index.js';
 
 let activeWorker: SchedulerWorker | null = null;
 let activeHealthServer: HealthServer | null = null;
@@ -146,6 +152,17 @@ export function setupGracefulShutdown(client: Client): void {
         if (activeGamesService) {
           activeGamesService.stopExpirationSweeper();
           setActiveGamesService(null);
+        }
+      } catch {
+        // Ignored during shutdown
+      }
+
+      // 2g. Stop Multi-Bot Music Worker Pool
+      try {
+        const activeMusicService = getActiveMusicService();
+        if (activeMusicService) {
+          await activeMusicService.shutdown();
+          setActiveMusicService(null);
         }
       } catch {
         // Ignored during shutdown
@@ -327,6 +344,18 @@ export async function startBot(config: Config): Promise<Client> {
       } catch (gamesErr) {
         logger.warn('Failed to start Games System expiration sweeper on startup', {
           error: gamesErr instanceof Error ? gamesErr.message : String(gamesErr),
+        });
+      }
+
+      // Initialize Diva-Style Multi-Bot Music System
+      try {
+        const musicRepo = new MusicRepository(pool);
+        const musicService = new MusicService(musicRepo);
+        await musicService.initialize(client, config);
+        setActiveMusicService(musicService);
+      } catch (musicErr) {
+        logger.warn('Failed to initialize Music System on startup', {
+          error: musicErr instanceof Error ? musicErr.message : String(musicErr),
         });
       }
     } catch (err) {

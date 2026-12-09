@@ -36,6 +36,7 @@ import {
 } from '../dashboard-web/interaction-guards.js';
 import { TempVoiceService } from '../temp-voice/index.js';
 import { TicketService } from '../tickets/index.js';
+import { getActiveMusicService } from '../music/index.js';
 import { getPool } from '../database/pool.js';
 import { logger } from '../shared/logger.js';
 
@@ -533,6 +534,15 @@ export function registerInteractionCreateEvent(client: Client): void {
         // Handle Ticket Panel & In-Ticket buttons (ticket:*)
         if (interaction.customId.startsWith('ticket:')) {
           await new TicketService().handleButtonInteraction(interaction);
+          return;
+        }
+
+        // Handle Music Player control buttons (music:*)
+        if (interaction.customId.startsWith('music:')) {
+          const musicService = getActiveMusicService();
+          if (musicService) {
+            await musicService.handleButtonInteraction(interaction);
+          }
           return;
         }
 
