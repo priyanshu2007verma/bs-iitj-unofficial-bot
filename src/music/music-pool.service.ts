@@ -26,6 +26,12 @@ import {
   type WorkerSlotStatus,
 } from './types.js';
 
+export function rotateNodesForWorker<T>(nodes: T[], workerIndex: number): T[] {
+  if (nodes.length <= 1) return [...nodes];
+  const offset = ((workerIndex % nodes.length) + nodes.length) % nodes.length;
+  return [...nodes.slice(offset), ...nodes.slice(0, offset)];
+}
+
 export interface LavalinkNodeConfig {
   name: string;
   url: string;
@@ -376,7 +382,12 @@ export class MusicService {
 
     this.lavalinkConfigured = true;
 
-    const primarySlot = this.createWorkerSlot('primary', primaryClient, true, nodeOpts);
+    const primarySlot = this.createWorkerSlot(
+      'primary',
+      primaryClient,
+      true,
+      rotateNodesForWorker(nodeOpts, 0),
+    );
     primarySlot.ready = primaryClient.isReady();
     this.workers.push(primarySlot);
 
@@ -391,7 +402,12 @@ export class MusicService {
       const workerClient = new Client({
         intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildVoiceStates],
       });
-      const slot = this.createWorkerSlot(`worker-${i + 1}`, workerClient, false, nodeOpts);
+      const slot = this.createWorkerSlot(
+        `worker-${i + 1}`,
+        workerClient,
+        false,
+        rotateNodesForWorker(nodeOpts, i + 1),
+      );
       this.workers.push(slot);
 
       workerClient.once('ready', () => {
@@ -447,7 +463,18 @@ export class MusicService {
       },
     );
 
+    const connectTimeout = setTimeout(() => {
+      if (!slot.lavalinkConnected) {
+        slot.lastError ??= 'Timed out waiting for Lavalink node connection (10s)';
+        logger.warn(`[MUSIC] Worker ${id} failed to reach CONNECTED within 10s`, {
+          lastError: slot.lastError,
+        });
+      }
+    }, 10_000);
+    connectTimeout.unref();
+
     kazagumo.shoukaku.on('ready', (name) => {
+      clearTimeout(connectTimeout);
       slot.connectedNodes.add(name);
       slot.connectedNode = name;
       slot.lastError = null;
@@ -933,14 +960,14 @@ export class MusicService {
     }
 
     this.lavalinkConfigured = true;
-    for (const w of this.workers) {
-      if (!w.kazagumo) continue;
-      for (const node of discovered) {
+    this.workers.forEach((w, idx) => {
+      if (!w.kazagumo) return;
+      for (const node of rotateNodesForWorker(discovered, idx)) {
         if (!w.kazagumo.shoukaku.nodes.has(node.name)) {
           w.kazagumo.shoukaku.addNode(node);
         }
       }
-    }
+    });
 
     return {
       nodesFound: discovered.length,

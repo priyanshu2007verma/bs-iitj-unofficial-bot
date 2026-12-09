@@ -8,6 +8,7 @@ import {
   MusicRepository,
   MusicService,
   nextLoopMode,
+  rotateNodesForWorker,
   type MusicWorkerSlot,
 } from '../src/music/index.js';
 
@@ -225,5 +226,17 @@ describe('Diva-Style Single-Channel Music System', () => {
     ]);
 
     vi.unstubAllGlobals();
+  });
+
+  it('rotates Lavalink node order across workers to avoid per-IP session limits', () => {
+    const nodes = [
+      { name: 'node-1', url: 'n1:443', auth: 'a', secure: true },
+      { name: 'node-2', url: 'n2:443', auth: 'b', secure: true },
+      { name: 'node-3', url: 'n3:443', auth: 'c', secure: true },
+    ];
+
+    expect(rotateNodesForWorker(nodes, 0).map((n) => n.name)).toEqual(['node-1', 'node-2', 'node-3']);
+    expect(rotateNodesForWorker(nodes, 1).map((n) => n.name)).toEqual(['node-2', 'node-3', 'node-1']);
+    expect(rotateNodesForWorker(nodes, 2).map((n) => n.name)).toEqual(['node-3', 'node-1', 'node-2']);
   });
 });
