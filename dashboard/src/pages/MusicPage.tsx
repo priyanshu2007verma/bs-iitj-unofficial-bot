@@ -29,6 +29,9 @@ interface WorkerSlotStatus {
   isPrimary: boolean;
   ready: boolean;
   lavalinkConnected: boolean;
+  connectedNode: string | null;
+  connectedNodes: string[];
+  lastError: string | null;
   activeGuildId: string | null;
   activeVoiceChannelId: string | null;
 }
@@ -59,6 +62,7 @@ export function MusicPage({
 }) {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [reconnecting, setReconnecting] = useState(false);
   const [config, setConfig] = useState<GuildMusicConfig | null>(null);
   const [lavalinkConfigured, setLavalinkConfigured] = useState(false);
   const [connectedNodes, setConnectedNodes] = useState<string[]>([]);
@@ -127,6 +131,33 @@ export function MusicPage({
     }
   };
 
+  const handleReconnectNodes = async () => {
+    setReconnecting(true);
+    try {
+      const res = await fetch('/api/music/reconnect', {
+        method: 'POST',
+        credentials: 'include',
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error ?? 'Failed to reconnect Lavalink nodes');
+      onToast({
+        type: data.nodesFound > 0 ? 'success' : 'info',
+        title:
+          data.nodesFound > 0
+            ? `Discovered ${data.nodesFound} live Lavalink node(s)`
+            : 'No reachable Lavalink v4 nodes found',
+      });
+      await loadData();
+    } catch (err) {
+      onToast({
+        type: 'error',
+        title: err instanceof Error ? err.message : 'Failed to reconnect nodes',
+      });
+    } finally {
+      setReconnecting(false);
+    }
+  };
+
   if (!config) {
     return <div className="text-xs text-[#71717A]">Loading Music System...</div>;
   }
@@ -179,6 +210,16 @@ export function MusicPage({
 
             <button
               type="button"
+              onClick={() => void handleReconnectNodes()}
+              disabled={reconnecting}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-500/30 bg-indigo-500/10 hover:bg-indigo-500/20 disabled:opacity-50 px-3 py-1.5 text-xs font-medium text-indigo-300 transition"
+            >
+              <Wifi className={`w-3.5 h-3.5 ${reconnecting ? 'animate-pulse' : ''}`} />
+              {reconnecting ? 'Probing...' : 'Reconnect Nodes'}
+            </button>
+
+            <button
+              type="button"
               onClick={() => void loadData()}
               disabled={loading}
               className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.08] bg-[#18181C] hover:bg-white/[0.06] px-3 py-1.5 text-xs text-[#D4D4D8] transition"
@@ -221,14 +262,21 @@ export function MusicPage({
                         : 'Connecting'}
                   </span>
                 </div>
-                <div className="text-[11px] text-[#71717A] flex items-center justify-between">
+                <div className="text-[11px] text-[#71717A] flex items-center justify-between gap-2">
                   <span>{w.isPrimary ? 'Primary Bot' : `Worker (${w.id})`}</span>
-                  {w.activeVoiceChannelId && (
+                  {w.connectedNode ? (
+                    <span className="font-mono text-emerald-400 truncate">{w.connectedNode}</span>
+                  ) : w.activeVoiceChannelId ? (
                     <span className="font-mono text-[#A1A1AA]">
                       VC #{w.activeVoiceChannelId.slice(-4)}
                     </span>
-                  )}
+                  ) : null}
                 </div>
+                {w.lastError && !w.lavalinkConnected && (
+                  <div className="text-[10px] text-rose-400 truncate" title={w.lastError}>
+                    {w.lastError}
+                  </div>
+                )}
               </div>
             ))}
           </div>

@@ -4,6 +4,7 @@ import {
   allocateWorkerFromPool,
   buildLavalinkNodeOptions,
   buildMusicPlayerCardPayload,
+  discoverHealthyLavalinkNodes,
   MusicRepository,
   MusicService,
   nextLoopMode,
@@ -21,7 +22,9 @@ function makeFakeWorker(opts: {
     isPrimary: opts.isPrimary,
     ready: opts.ready ?? true,
     lavalinkConnected: true,
+    connectedNode: 'lavalink-primary',
     connectedNodes: new Set(['lavalink-primary']),
+    lastError: null,
     kazagumo: null,
     activeGuildId: null,
     activeVoiceChannelId: null,
@@ -183,5 +186,44 @@ describe('Diva-Style Single-Channel Music System', () => {
       { name: 'lavalink-fallback-1', url: 'backup1.net:2333', auth: 'pass1', secure: false },
       { name: 'lavalink-fallback-2', url: 'backup2.net:443', auth: 'pass2', secure: true },
     ]);
+  });
+
+  it('discovers reachable v4 public Lavalink nodes and skips timed-out or v3 nodes', async () => {
+    const fetchMock = vi.fn(async (url: string | URL) => {
+      const s = String(url);
+      if (s.includes('nodes.json')) {
+        return {
+          ok: true,
+          json: async () => [
+            { host: 'live-v4.example.com', port: 443, password: 'pw1', secure: true, version: 'v4' },
+            { host: 'dead-v4.example.com', port: 2333, password: 'pw2', secure: false, version: 'v4' },
+            { host: 'old-v3.example.com', port: 443, password: 'pw3', secure: true, version: 'v3' },
+          ],
+        } as Response;
+      }
+      if (s.includes('live-v4.example.com')) {
+        return {
+          ok: true,
+          text: async () => '4.0.8',
+        } as Response;
+      }
+      throw new Error('Connection timed out');
+    });
+
+    vi.stubGlobal('fetch', fetchMock);
+
+    const nodes = await discoverHealthyLavalinkNodes({
+      LAVALINK_HOST: 'primary.example.com',
+      LAVALINK_PORT: 443,
+      LAVALINK_PASSWORD: 'secret',
+      LAVALINK_SECURE: true,
+    });
+
+    expect(nodes).toEqual([
+      { name: 'lavalink-primary', url: 'primary.example.com:443', auth: 'secret', secure: true },
+      { name: 'lavalink-auto-live-v4.example.com', url: 'live-v4.example.com:443', auth: 'pw1', secure: true },
+    ]);
+
+    vi.unstubAllGlobals();
   });
 });

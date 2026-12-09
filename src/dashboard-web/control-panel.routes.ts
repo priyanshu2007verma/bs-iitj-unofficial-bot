@@ -1962,5 +1962,31 @@ export async function handleControlPanelRoutes(params: {
     return true;
   }
 
+  if (pathname === '/api/music/reconnect' && method === 'POST') {
+    if (!isControlPanelAdmin(auth.tier)) {
+      sendJson(res, 403, { error: 'Forbidden: Founder or Ops Lead role required.' });
+      return true;
+    }
+
+    const musicService = getActiveMusicService();
+    if (!musicService) {
+      sendJson(res, 503, { error: 'Music Service is not initialized.' });
+      return true;
+    }
+
+    const result = await musicService.reconnectLavalinkNodes();
+    await repo.recordAuditLog({
+      guildId,
+      actorId: auth.session.userId,
+      actorTag,
+      action: 'MUSIC_NODES_RECONNECTED',
+      target: 'lavalink',
+      details: result,
+    });
+
+    sendJson(res, 200, { ok: true, ...result });
+    return true;
+  }
+
   return false;
 }

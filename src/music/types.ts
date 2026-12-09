@@ -57,7 +57,9 @@ export interface WorkerSlotStatus {
   isPrimary: boolean;
   ready: boolean;
   lavalinkConnected: boolean;
+  connectedNode: string | null;
   connectedNodes: string[];
+  lastError: string | null;
   activeGuildId: string | null;
   activeVoiceChannelId: string | null;
 }

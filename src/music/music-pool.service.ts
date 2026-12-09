@@ -33,6 +33,105 @@ export interface LavalinkNodeConfig {
   secure: boolean;
 }
 
+interface PublicLavalinkNodeEntry {
+  host?: string;
+  port?: number | string;
+  password?: string;
+  secure?: boolean;
+  version?: string;
+}
+
+const PREFERRED_LAVALINK_PORTS = new Set([443, 80, 2333, 2334]);
+
+export async function discoverHealthyLavalinkNodes(primaryConfig?: {
+  LAVALINK_HOST?: string;
+  LAVALINK_PORT?: number;
+  LAVALINK_PASSWORD?: string;
+  LAVALINK_SECURE?: boolean;
+  LAVALINK_FALLBACK_NODES?: string;
+}): Promise<LavalinkNodeConfig[]> {
+  const configured = primaryConfig ? buildLavalinkNodeOptions(primaryConfig) : [];
+  const seenUrls = new Set(configured.map((n) => n.url));
+  const verified: LavalinkNodeConfig[] = [...configured];
+
+  try {
+    const dirRes = await fetch('https://lavalink-list-api.pages.dev/nodes.json', {
+      signal: AbortSignal.timeout(3000),
+    });
+    if (!dirRes.ok) {
+      return verified;
+    }
+
+    const rawJson = (await dirRes.json()) as
+      | PublicLavalinkNodeEntry[]
+      | { nodes?: PublicLavalinkNodeEntry[] };
+    const entries = Array.isArray(rawJson)
+      ? rawJson
+      : Array.isArray(rawJson?.nodes)
+        ? rawJson.nodes
+        : [];
+
+    const candidates = entries
+      .filter((n) => {
+        const ver = String(n.version ?? '').toLowerCase();
+        const port = Number(n.port);
+        return (
+          (ver === 'v4' || ver.startsWith('4')) &&
+          Boolean(n.host) &&
+          Boolean(n.password) &&
+          Number.isFinite(port) &&
+          port > 0
+        );
+      })
+      .sort((a, b) => {
+        const aPref = PREFERRED_LAVALINK_PORTS.has(Number(a.port)) ? 0 : 1;
+        const bPref = PREFERRED_LAVALINK_PORTS.has(Number(b.port)) ? 0 : 1;
+        return aPref - bPref;
+      })
+      .slice(0, 12);
+
+    const probeResults = await Promise.all(
+      candidates.map(async (c): Promise<LavalinkNodeConfig | null> => {
+        const host = String(c.host).trim();
+        const port = Number(c.port);
+        const auth = String(c.password);
+        const secure = Boolean(c.secure);
+        const url = `${host}:${port}`;
+        if (seenUrls.has(url)) return null;
+
+        const protocol = secure ? 'https' : 'http';
+        try {
+          const probe = await fetch(`${protocol}://${url}/version`, {
+            headers: { Authorization: auth },
+            signal: AbortSignal.timeout(2500),
+          });
+          if (!probe.ok) return null;
+          const versionText = (await probe.text()).trim();
+          if (!versionText.startsWith('4')) return null;
+          return { name: `lavalink-auto-${host}`, url, auth, secure };
+        } catch {
+          return null;
+        }
+      }),
+    );
+
+    let added = 0;
+    for (const node of probeResults) {
+      if (!node || seenUrls.has(node.url)) continue;
+      seenUrls.add(node.url);
+      verified.push(node);
+      added++;
+      if (added >= 4) break;
+    }
+  } catch (err) {
+    logger.warn('[MUSIC] Public Lavalink node discovery failed', {
+      error: err instanceof Error ? err.message : String(err),
+    });
+  }
+
+  return verified;
+}
+
 export function buildLavalinkNodeOptions(config: {
   LAVALINK_HOST?: string;
   LAVALINK_PORT?: number;
@@ -81,7 +180,9 @@ export interface MusicWorkerSlot {
   isPrimary: boolean;
   ready: boolean;
   lavalinkConnected: boolean;
+  connectedNode: string | null;
   connectedNodes: Set<string>;
+  lastError: string | null;
   kazagumo: Kazagumo | null;
   activeGuildId: string | null;
   activeVoiceChannelId: string | null;
@@ -251,6 +352,7 @@ export class MusicService {
   private readonly playerCardMessageIds = new Map<string, { channelId: string; messageId: string }>();
   private readonly idleTimers = new Map<string, NodeJS.Timeout>();
   private primaryClient: Client | null = null;
+  private lastConfig: Config | null = null;
   private lavalinkConfigured = false;
 
   constructor(repo: MusicRepository = new MusicRepository()) {
@@ -263,11 +365,12 @@ export class MusicService {
 
   async initialize(primaryClient: Client, config: Config): Promise<void> {
     this.primaryClient = primaryClient;
+    this.lastConfig = config;
 
-    const nodeOpts = buildLavalinkNodeOptions(config);
+    const nodeOpts = await discoverHealthyLavalinkNodes(config);
     if (nodeOpts.length === 0) {
       this.lavalinkConfigured = false;
-      logger.info('[MUSIC] Lavalink not configured (LAVALINK_HOST/PASSWORD missing); music playback inactive.');
+      logger.info('[MUSIC] No reachable Lavalink v4 nodes found; music playback inactive.');
       return;
     }
 
@@ -318,7 +421,9 @@ export class MusicService {
       isPrimary,
       ready: client.isReady(),
       lavalinkConnected: false,
+      connectedNode: null,
       connectedNodes: new Set<string>(),
+      lastError: null,
       kazagumo: null,
       activeGuildId: null,
       activeVoiceChannelId: null,
@@ -344,17 +449,33 @@ export class MusicService {
 
     kazagumo.shoukaku.on('ready', (name) => {
       slot.connectedNodes.add(name);
+      slot.connectedNode = name;
+      slot.lastError = null;
       slot.lavalinkConnected = slot.connectedNodes.size > 0;
       logger.info(`[MUSIC] Lavalink node connected for ${id}`, { node: name });
     });
 
     kazagumo.shoukaku.on('close', (name, code, reason) => {
       slot.connectedNodes.delete(name);
+      slot.connectedNode = Array.from(slot.connectedNodes)[0] ?? null;
       slot.lavalinkConnected = slot.connectedNodes.size > 0;
+      if (!slot.lavalinkConnected) {
+        slot.lastError = `Closed (${code}): ${reason || 'disconnected'}`;
+      }
       logger.warn(`[MUSIC] Lavalink node closed for ${id}`, { node: name, code, reason });
     });
 
+    kazagumo.shoukaku.on('disconnect', (name, count) => {
+      slot.connectedNodes.delete(name);
+      slot.connectedNode = Array.from(slot.connectedNodes)[0] ?? null;
+      slot.lavalinkConnected = slot.connectedNodes.size > 0;
+      if (!slot.lavalinkConnected) {
+        slot.lastError = `Disconnected from ${name} (${count} player(s))`;
+      }
+    });
+
     kazagumo.shoukaku.on('error', (name, error) => {
+      slot.lastError = `${name}: ${error.message}`;
       logger.error(`[MUSIC] Lavalink error on ${id}`, {
         node: name,
         error: error.message,
@@ -763,7 +884,9 @@ export class MusicService {
         isPrimary: w.isPrimary,
         ready: w.ready,
         lavalinkConnected: w.lavalinkConnected,
+        connectedNode: w.connectedNode,
         connectedNodes: Array.from(w.connectedNodes),
+        lastError: w.lastError,
         activeGuildId: w.activeGuildId,
         activeVoiceChannelId: w.activeVoiceChannelId,
       };
@@ -795,6 +918,33 @@ export class MusicService {
       connectedNodes: Array.from(connectedNodeSet),
       workers,
       activePlayers,
+    };
+  }
+
+  async reconnectLavalinkNodes(): Promise<{ nodesFound: number; nodeNames: string[] }> {
+    const discovered = await discoverHealthyLavalinkNodes(this.lastConfig ?? undefined);
+    if (discovered.length === 0) {
+      return { nodesFound: 0, nodeNames: [] };
+    }
+
+    if (this.workers.length === 0 && this.primaryClient && this.lastConfig) {
+      await this.initialize(this.primaryClient, this.lastConfig);
+      return { nodesFound: discovered.length, nodeNames: discovered.map((n) => n.name) };
+    }
+
+    this.lavalinkConfigured = true;
+    for (const w of this.workers) {
+      if (!w.kazagumo) continue;
+      for (const node of discovered) {
+        if (!w.kazagumo.shoukaku.nodes.has(node.name)) {
+          w.kazagumo.shoukaku.addNode(node);
+        }
+      }
+    }
+
+    return {
+      nodesFound: discovered.length,
+      nodeNames: discovered.map((n) => n.name),
     };
   }
 
