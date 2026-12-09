@@ -312,4 +312,20 @@ describe('Diva-Style Single-Channel Music System', () => {
     expect(rotateNodesForWorker(nodes, 1).map((n) => n.name)).toEqual(['node-2', 'node-3', 'node-1']);
     expect(rotateNodesForWorker(nodes, 2).map((n) => n.name)).toEqual(['node-3', 'node-1', 'node-2']);
   });
+
+  it('supports dedicated multi-worker mode without primary bot in pool', () => {
+    const guildId = '100000000000000001';
+    const dedicatedPool: MusicWorkerSlot[] = [
+      makeFakeWorker({ id: 'worker-1', isPrimary: false, guildId }),
+      makeFakeWorker({ id: 'worker-2', isPrimary: false, guildId }),
+    ];
+
+    const a1 = allocateWorkerFromPool(dedicatedPool, guildId, 'vc-a');
+    const a2 = allocateWorkerFromPool(dedicatedPool, guildId, 'vc-b');
+    const a3 = allocateWorkerFromPool(dedicatedPool, guildId, 'vc-c');
+
+    expect(a1.status === 'ok' && a1.worker.id).toBe('worker-1');
+    expect(a2.status === 'ok' && a2.worker.id).toBe('worker-2');
+    expect(a3.status).toBe('ALL_WORKERS_BUSY');
+  });
 });

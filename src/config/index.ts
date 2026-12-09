@@ -172,6 +172,12 @@ export const configSchema = z
       (val) => (val === '' || val === undefined ? undefined : val),
       z.string().optional(),
     ),
+    MUSIC_USE_PRIMARY_BOT: z
+      .preprocess(
+        (val) => (val === undefined || val === '' ? true : String(val).toLowerCase() !== 'false'),
+        z.boolean(),
+      )
+      .default(true),
   })
   .superRefine((data, ctx) => {
     const creds = [

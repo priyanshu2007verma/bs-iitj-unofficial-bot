@@ -402,20 +402,29 @@ export class MusicService {
 
     this.lavalinkConfigured = true;
 
-    const primarySlot = this.createWorkerSlot(
-      'primary',
-      primaryClient,
-      true,
-      rotateNodesForWorker(nodeOpts, 0),
-    );
-    primarySlot.ready = primaryClient.isReady();
-    this.workers.push(primarySlot);
-
     const rawTokens = config.MUSIC_WORKER_TOKENS ?? config.MUSIC_WORKER_TOKEN ?? '';
     const extraTokens = rawTokens
       .split(',')
       .map((t) => t.trim())
       .filter(Boolean);
+
+    const usePrimary = config.MUSIC_USE_PRIMARY_BOT !== false;
+    let nodeRotationIndex = 0;
+
+    if (usePrimary) {
+      const primarySlot = this.createWorkerSlot(
+        'primary',
+        primaryClient,
+        true,
+        rotateNodesForWorker(nodeOpts, nodeRotationIndex++),
+      );
+      primarySlot.ready = primaryClient.isReady();
+      this.workers.push(primarySlot);
+    } else {
+      logger.info('[MUSIC] MUSIC_USE_PRIMARY_BOT=false; Primary Bot will not open a Lavalink socket.', {
+        dedicatedWorkers: extraTokens.length,
+      });
+    }
 
     for (let i = 0; i < extraTokens.length; i++) {
       const token = extraTokens[i]!;
@@ -426,7 +435,7 @@ export class MusicService {
         `worker-${i + 1}`,
         workerClient,
         false,
-        rotateNodesForWorker(nodeOpts, i + 1),
+        rotateNodesForWorker(nodeOpts, nodeRotationIndex++),
       );
       this.workers.push(slot);
 
