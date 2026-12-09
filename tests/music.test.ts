@@ -1,3 +1,6 @@
+import os from 'node:os';
+import path from 'node:path';
+import fs from 'node:fs/promises';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { Collection } from 'discord.js';
 import {
@@ -5,6 +8,7 @@ import {
   buildLavalinkNodeOptions,
   buildMusicPlayerCardPayload,
   discoverHealthyLavalinkNodes,
+  getWorkerDeckPersona,
   MusicRepository,
   MusicService,
   nextLoopMode,
@@ -152,6 +156,7 @@ describe('Diva-Style Single-Channel Music System', () => {
     expect(nextLoopMode('queue')).toBe('none');
 
     const card = buildMusicPlayerCardPayload({
+      workerId: 'worker-1',
       voiceChannelId: '700000000000000001',
       voiceChannelName: 'Study Lounge',
       workerBotUserId: '800000000000000001',
@@ -172,7 +177,8 @@ describe('Diva-Style Single-Channel Music System', () => {
 
     expect(card.embeds).toHaveLength(1);
     expect(card.components).toHaveLength(2);
-    expect(card.embeds[0]?.data.author?.name).toBe('NOW PLAYING  •  Study Lounge');
+    expect(card.embeds[0]?.data.author?.name).toBe('KAIRO  •  NOW PLAYING  •  Study Lounge');
+    expect(card.embeds[0]?.data.color).toBe(0x00e5ff);
     expect(card.embeds[0]?.data.title).toBe('▸ Namo Namo');
     expect(card.embeds[0]?.data.thumbnail?.url).toBe('https://i.ytimg.com/vi/123/hqdefault.jpg');
     expect(card.embeds[0]?.data.description).toContain('<#700000000000000001>');
@@ -188,44 +194,68 @@ describe('Diva-Style Single-Channel Music System', () => {
     expect(row2.components.map((c) => c.label)).toEqual(['☰ Queue (0)', '− Vol', '+ Vol']);
   });
 
-  it('deduplicates concurrent upsertPlayerCard calls via per-VC mutex', async () => {
-    const editMock = vi.fn().mockResolvedValue(undefined);
-    const fetchMsgMock = vi.fn().mockResolvedValue({ id: 'msg-1', edit: editMock });
-    const sendMock = vi.fn().mockImplementation(async () => {
-      await new Promise((r) => setTimeout(r, 15));
-      return { id: 'msg-1' };
-    });
+  it('creates two permanent panels (Kairo & Vesper) and updates them in-place', async () => {
+    const tmpFile = path.join(os.tmpdir(), `music_panels_test_${Date.now()}.json`);
+    const kairoEdit = vi.fn().mockResolvedValue(undefined);
+    const vesperEdit = vi.fn().mockResolvedValue(undefined);
+    const kairoSend = vi.fn().mockResolvedValue({ id: 'msg-kairo-1' });
+    const vesperSend = vi.fn().mockResolvedValue({ id: 'msg-vesper-1' });
 
-    const fakeChannel = {
+    const kairoChannel = {
       id: '500000000000000001',
-      send: sendMock,
-      messages: { fetch: fetchMsgMock },
+      send: kairoSend,
+      messages: {
+        fetch: vi.fn().mockImplementation(async (arg: unknown) => {
+          if (arg === 'msg-kairo-1') return { id: 'msg-kairo-1', edit: kairoEdit };
+          return new Collection();
+        }),
+      },
+    };
+    const vesperChannel = {
+      id: '500000000000000001',
+      send: vesperSend,
+      messages: {
+        fetch: vi.fn().mockImplementation(async (arg: unknown) => {
+          if (arg === 'msg-vesper-1') return { id: 'msg-vesper-1', edit: vesperEdit };
+          return new Collection();
+        }),
+      },
     };
 
     const fakeRepo = {
       getMusicConfig: vi.fn().mockResolvedValue({
         requestChannelId: '500000000000000001',
+        defaultVolume: 80,
       }),
     } as unknown as MusicRepository;
 
     const service = new MusicService(fakeRepo);
-    (service as unknown as { primaryClient: unknown }).primaryClient = {
-      channels: { cache: new Collection([['500000000000000001', fakeChannel]]) },
-      guilds: {
-        cache: new Collection([
-          [
-            '100000000000000001',
-            {
-              channels: {
-                cache: new Collection([['700000000000000001', { name: 'Chill VC' }]]),
-              },
-            },
-          ],
-        ]),
-      },
+    service.setPanelsFilePath(tmpFile);
+    (service as unknown as { usePrimaryBot: boolean }).usePrimaryBot = false;
+
+    const kairoWorker = makeFakeWorker({ id: 'worker-1', isPrimary: false, guildId: '100000000000000001' });
+    (kairoWorker.client as unknown as { user: unknown; channels: unknown }).user = { id: 'kairo-bot-id' };
+    (kairoWorker.client as unknown as { channels: unknown }).channels = {
+      cache: new Collection([['500000000000000001', kairoChannel]]),
+    };
+    (kairoWorker.client.guilds.cache.get('100000000000000001') as unknown as { channels: unknown }).channels = {
+      cache: new Collection([['700000000000000001', { name: 'Chill VC' }]]),
     };
 
-    const worker = makeFakeWorker({ id: 'primary', isPrimary: true, guildId: '100000000000000001' });
+    const vesperWorker = makeFakeWorker({ id: 'worker-2', isPrimary: false, guildId: '100000000000000001' });
+    (vesperWorker.client as unknown as { user: unknown; channels: unknown }).user = { id: 'vesper-bot-id' };
+    (vesperWorker.client as unknown as { channels: unknown }).channels = {
+      cache: new Collection([['500000000000000001', vesperChannel]]),
+    };
+
+    (service as unknown as { workers: MusicWorkerSlot[] }).workers = [kairoWorker, vesperWorker];
+
+    await service.ensurePermanentPanels('100000000000000001');
+    expect(kairoSend).toHaveBeenCalledTimes(1);
+    expect(vesperSend).toHaveBeenCalledTimes(1);
+    expect(getWorkerDeckPersona('worker-1')).toEqual({ name: 'KAIRO', color: 0x00e5ff });
+    expect(getWorkerDeckPersona('worker-2')).toEqual({ name: 'VESPER', color: 0xff2e93 });
+
     const fakePlayer = {
       paused: false,
       loop: 'none',
@@ -237,13 +267,16 @@ describe('Diva-Style Single-Channel Music System', () => {
       },
     } as never;
 
+    // Concurrent updates on worker-1 edit msg-kairo-1 in-place without sending a new message
     await Promise.all([
-      service.upsertPlayerCard('100000000000000001', '700000000000000001', worker, fakePlayer),
-      service.upsertPlayerCard('100000000000000001', '700000000000000001', worker, fakePlayer),
+      service.upsertPlayerCard('100000000000000001', '700000000000000001', kairoWorker, fakePlayer),
+      service.upsertPlayerCard('100000000000000001', '700000000000000001', kairoWorker, fakePlayer),
     ]);
 
-    expect(sendMock).toHaveBeenCalledTimes(1);
-    expect(editMock).toHaveBeenCalledTimes(1);
+    expect(kairoSend).toHaveBeenCalledTimes(1);
+    expect(kairoEdit).toHaveBeenCalledTimes(2);
+
+    await fs.unlink(tmpFile).catch(() => {});
   });
 
   it('parses primary and fallback Lavalink nodes from environment config', () => {

@@ -1,11 +1,13 @@
+import fs from 'node:fs/promises';
+import path from 'node:path';
 import {
   ActionRowBuilder,
   ButtonBuilder,
   ButtonInteraction,
   ButtonStyle,
-  ChannelType,
   Client,
   EmbedBuilder,
+  Events,
   GatewayIntentBits,
   Message,
   MessageFlags,
@@ -30,6 +32,55 @@ export function rotateNodesForWorker<T>(nodes: T[], workerIndex: number): T[] {
   if (nodes.length <= 1) return [...nodes];
   const offset = ((workerIndex % nodes.length) + nodes.length) % nodes.length;
   return [...nodes.slice(offset), ...nodes.slice(0, offset)];
+}
+
+export interface WorkerDeckPersona {
+  name: string;
+  color: number;
+}
+
+export function getWorkerDeckPersona(workerId: string): WorkerDeckPersona {
+  if (workerId === 'worker-1') {
+    return { name: 'KAIRO', color: 0x00e5ff };
+  }
+  if (workerId === 'worker-2') {
+    return { name: 'VESPER', color: 0xff2e93 };
+  }
+  return { name: workerId.toUpperCase(), color: 0x10b981 };
+}
+
+export interface MusicPanelStoreEntry {
+  channelId: string;
+  panels: Record<string, string>;
+}
+
+export type MusicPanelStore = Record<string, MusicPanelStoreEntry>;
+
+const DEFAULT_PANELS_FILE = path.join(process.cwd(), 'music_panels.json');
+
+export async function loadMusicPanelStore(
+  filePath = DEFAULT_PANELS_FILE,
+): Promise<MusicPanelStore> {
+  try {
+    const raw = await fs.readFile(filePath, 'utf8');
+    const parsed = JSON.parse(raw) as MusicPanelStore;
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+export async function saveMusicPanelStore(
+  store: MusicPanelStore,
+  filePath = DEFAULT_PANELS_FILE,
+): Promise<void> {
+  try {
+    await fs.writeFile(filePath, JSON.stringify(store, null, 2), 'utf8');
+  } catch (err) {
+    logger.warn('[MUSIC] Failed to persist music_panels.json', {
+      error: err instanceof Error ? err.message : String(err),
+    });
+  }
 }
 
 export interface LavalinkNodeConfig {
@@ -243,7 +294,8 @@ export function nextLoopMode(current: LoopMode): LoopMode {
 }
 
 export function buildMusicPlayerCardPayload(params: {
-  voiceChannelId: string;
+  workerId?: string;
+  voiceChannelId: string | null;
   voiceChannelName?: string;
   workerBotUserId: string | null;
   currentTrack: TrackSummary | null;
@@ -254,6 +306,7 @@ export function buildMusicPlayerCardPayload(params: {
   volume: number;
 }): { embeds: EmbedBuilder[]; components: ActionRowBuilder<ButtonBuilder>[] } {
   const {
+    workerId = 'worker-1',
     voiceChannelId,
     voiceChannelName = 'Voice Channel',
     workerBotUserId,
@@ -265,9 +318,11 @@ export function buildMusicPlayerCardPayload(params: {
     volume,
   } = params;
 
+  const persona = getWorkerDeckPersona(workerId);
   const loopLabel = loop === 'track' ? 'Track' : loop === 'queue' ? 'Queue' : 'Off';
-  const streamer = workerBotUserId ? `<@${workerBotUserId}>` : 'Worker';
-  const statusLine = `◉ <#${voiceChannelId}>  •  ◈ Streamer: ${streamer}  •  ↻ Loop: ${loopLabel}  •  ◉ Vol: ${volume}%`;
+  const streamer = workerBotUserId ? `<@${workerBotUserId}>` : persona.name;
+  const channelLabel = voiceChannelId ? `<#${voiceChannelId}>` : 'Standby';
+  const statusLine = `◉ ${channelLabel}  •  ◈ Streamer: ${streamer}  •  ↻ Loop: ${loopLabel}  •  ◉ Vol: ${volume}%`;
 
   const description = currentTrack
     ? `${currentTrack.author}  •  \`${formatDurationMs(
@@ -275,7 +330,7 @@ export function buildMusicPlayerCardPayload(params: {
       )}\`  •  Requested by ${
         currentTrack.requesterId ? `<@${currentTrack.requesterId}>` : 'Unknown'
       }\n─────────────────────────────\n${statusLine}`
-    : `*No track currently playing.*\n─────────────────────────────\n${statusLine}`;
+    : `Join any voice channel and type a song name or paste a YouTube / Spotify / SoundCloud link below.\n─────────────────────────────\n${statusLine}`;
 
   const upNextLines =
     upNext.length > 0
@@ -288,9 +343,13 @@ export function buildMusicPlayerCardPayload(params: {
           .join('\n') + (queueLength > 3 ? `\n*+${queueLength - 3} more in queue*` : '')
       : '*No tracks queued — type a song title or paste a playlist link below.*';
 
+  const headerText = currentTrack
+    ? `${persona.name}  •  ${paused ? 'PAUSED' : 'NOW PLAYING'}  •  ${voiceChannelName}`
+    : `${persona.name}  •  STANDBY`;
+
   const embed = new EmbedBuilder()
-    .setAuthor({ name: `${paused ? 'PAUSED' : 'NOW PLAYING'}  •  ${voiceChannelName}` })
-    .setColor(paused ? 0xf59e0b : 0x10b981)
+    .setAuthor({ name: headerText })
+    .setColor(paused && currentTrack ? 0xf59e0b : persona.color)
     .setDescription(description)
     .addFields({ name: `☰ Up Next (${queueLength})`, value: upNextLines })
     .setFooter({ text: 'Type a song name or paste a YouTube / Spotify / SoundCloud link to queue' })
@@ -305,43 +364,45 @@ export function buildMusicPlayerCardPayload(params: {
       embed.setThumbnail(currentTrack.thumbnail);
     }
   } else {
-    embed.setTitle('▸ Standby');
+    embed.setTitle('▸ Ready for Playback');
   }
+
+  const controlTarget = workerId || voiceChannelId || 'primary';
 
   const row1 = new ActionRowBuilder<ButtonBuilder>().addComponents(
     new ButtonBuilder()
-      .setCustomId(`music:pause_resume:${voiceChannelId}`)
+      .setCustomId(`music:pause_resume:${controlTarget}`)
       .setLabel(paused ? '▸ Resume' : '❚❚ Pause')
       .setStyle(paused ? ButtonStyle.Success : ButtonStyle.Secondary),
     new ButtonBuilder()
-      .setCustomId(`music:skip:${voiceChannelId}`)
+      .setCustomId(`music:skip:${controlTarget}`)
       .setLabel('▸▸ Skip')
       .setStyle(ButtonStyle.Secondary),
     new ButtonBuilder()
-      .setCustomId(`music:stop:${voiceChannelId}`)
+      .setCustomId(`music:stop:${controlTarget}`)
       .setLabel('■ Stop')
       .setStyle(ButtonStyle.Danger),
     new ButtonBuilder()
-      .setCustomId(`music:loop:${voiceChannelId}`)
+      .setCustomId(`music:loop:${controlTarget}`)
       .setLabel(`↻ Loop: ${loopLabel}`)
       .setStyle(ButtonStyle.Secondary),
     new ButtonBuilder()
-      .setCustomId(`music:shuffle:${voiceChannelId}`)
+      .setCustomId(`music:shuffle:${controlTarget}`)
       .setLabel('⇄ Shuffle')
       .setStyle(ButtonStyle.Secondary),
   );
 
   const row2 = new ActionRowBuilder<ButtonBuilder>().addComponents(
     new ButtonBuilder()
-      .setCustomId(`music:queue:${voiceChannelId}`)
+      .setCustomId(`music:queue:${controlTarget}`)
       .setLabel(`☰ Queue (${queueLength})`)
       .setStyle(ButtonStyle.Secondary),
     new ButtonBuilder()
-      .setCustomId(`music:vol_down:${voiceChannelId}`)
+      .setCustomId(`music:vol_down:${controlTarget}`)
       .setLabel('− Vol')
       .setStyle(ButtonStyle.Secondary),
     new ButtonBuilder()
-      .setCustomId(`music:vol_up:${voiceChannelId}`)
+      .setCustomId(`music:vol_up:${controlTarget}`)
       .setLabel('+ Vol')
       .setStyle(ButtonStyle.Secondary),
   );
@@ -374,12 +435,14 @@ export function setActiveMusicService(service: MusicService | null): void {
 export class MusicService {
   private readonly repo: MusicRepository;
   private readonly workers: MusicWorkerSlot[] = [];
-  private readonly playerCardMessageIds = new Map<string, { channelId: string; messageId: string }>();
+  private readonly panelMessageIds = new Map<string, { channelId: string; messageId: string }>();
   private readonly cardUpdateLocks = new Map<string, Promise<void>>();
   private readonly idleTimers = new Map<string, NodeJS.Timeout>();
   private primaryClient: Client | null = null;
   private lastConfig: Config | null = null;
   private lavalinkConfigured = false;
+  private usePrimaryBot = true;
+  private panelsFilePath = DEFAULT_PANELS_FILE;
 
   constructor(repo: MusicRepository = new MusicRepository()) {
     this.repo = repo;
@@ -389,9 +452,14 @@ export class MusicService {
     return this.lavalinkConfigured;
   }
 
+  setPanelsFilePath(filePath: string): void {
+    this.panelsFilePath = filePath;
+  }
+
   async initialize(primaryClient: Client, config: Config): Promise<void> {
     this.primaryClient = primaryClient;
     this.lastConfig = config;
+    this.usePrimaryBot = config.MUSIC_USE_PRIMARY_BOT !== false;
 
     const nodeOpts = await discoverHealthyLavalinkNodes(config);
     if (nodeOpts.length === 0) {
@@ -408,10 +476,9 @@ export class MusicService {
       .map((t) => t.trim())
       .filter(Boolean);
 
-    const usePrimary = config.MUSIC_USE_PRIMARY_BOT !== false;
     let nodeRotationIndex = 0;
 
-    if (usePrimary) {
+    if (this.usePrimaryBot) {
       const primarySlot = this.createWorkerSlot(
         'primary',
         primaryClient,
@@ -421,9 +488,10 @@ export class MusicService {
       primarySlot.ready = primaryClient.isReady();
       this.workers.push(primarySlot);
     } else {
-      logger.info('[MUSIC] MUSIC_USE_PRIMARY_BOT=false; Primary Bot will not open a Lavalink socket.', {
-        dedicatedWorkers: extraTokens.length,
-      });
+      logger.info(
+        '[MUSIC] MUSIC_USE_PRIMARY_BOT=false; Primary Bot will not open a Lavalink socket or post UI.',
+        { dedicatedWorkers: extraTokens.length },
+      );
     }
 
     for (let i = 0; i < extraTokens.length; i++) {
@@ -439,15 +507,40 @@ export class MusicService {
       );
       this.workers.push(slot);
 
-      workerClient.once('ready', () => {
-        slot.ready = true;
-        logger.info(`[MUSIC] Companion voice worker logged in as ${workerClient.user?.tag}`, {
-          workerId: slot.id,
+      workerClient.on(Events.InteractionCreate, async (interaction) => {
+        if (interaction.isButton() && interaction.customId.startsWith('music:')) {
+          await this.handleButtonInteraction(interaction).catch((err) => {
+            logger.warn('[MUSIC] Companion worker button error', {
+              workerId: slot.id,
+              error: err instanceof Error ? err.message : String(err),
+            });
+          });
+        }
+      });
+
+      const readyPromise = new Promise<void>((resolve) => {
+        workerClient.once('ready', () => {
+          slot.ready = true;
+          logger.info(`[MUSIC] Companion voice worker logged in as ${workerClient.user?.tag}`, {
+            workerId: slot.id,
+          });
+          resolve();
         });
       });
 
-      await workerClient.login(token).catch((err) => {
-        logger.error(`[MUSIC] Failed to login companion voice worker ${slot.id}`, {
+      await workerClient
+        .login(token)
+        .then(() => Promise.race([readyPromise, new Promise((r) => setTimeout(r, 8000))]))
+        .catch((err) => {
+          logger.error(`[MUSIC] Failed to login companion voice worker ${slot.id}`, {
+            error: err instanceof Error ? err.message : String(err),
+          });
+        });
+    }
+
+    if (config.DISCORD_DEVELOPMENT_GUILD_ID) {
+      await this.ensurePermanentPanels(config.DISCORD_DEVELOPMENT_GUILD_ID).catch((err) => {
+        logger.warn('[MUSIC] Failed to initialize permanent dual panels on startup', {
           error: err instanceof Error ? err.message : String(err),
         });
       });
@@ -458,7 +551,7 @@ export class MusicService {
     id: string,
     client: Client,
     isPrimary: boolean,
-    nodes: { name: string; url: string; auth: string; secure: boolean }[],
+    nodes: LavalinkNodeConfig[],
   ): MusicWorkerSlot {
     const slot: MusicWorkerSlot = {
       id,
@@ -541,11 +634,18 @@ export class MusicService {
     kazagumo.on('playerStart', async (player) => {
       if (player.voiceId) {
         this.clearIdleTimer(player.voiceId);
-        await this.upsertPlayerCard(player.guildId, player.voiceId, slot, player);
+      }
+      await this.upsertPlayerCard(player.guildId, player.voiceId, slot, player);
+    });
+
+    kazagumo.on('playerEnd', async (player) => {
+      if (!player.queue.current && player.queue.length === 0) {
+        await this.upsertPlayerCard(player.guildId, player.voiceId, slot, null);
       }
     });
 
     kazagumo.on('playerEmpty', async (player) => {
+      await this.upsertPlayerCard(player.guildId, player.voiceId, slot, null);
       const vcId = player.voiceId;
       if (!vcId) return;
       const cfg = await this.repo.getMusicConfig(player.guildId).catch(() => null);
@@ -557,12 +657,12 @@ export class MusicService {
       const vcId = player.voiceId ?? slot.activeVoiceChannelId;
       if (vcId) {
         this.clearIdleTimer(vcId);
-        await this.deletePlayerCard(vcId);
       }
       if (slot.activeGuildId === player.guildId) {
         slot.activeGuildId = null;
         slot.activeVoiceChannelId = null;
       }
+      await this.upsertPlayerCard(player.guildId, null, slot, null);
     });
 
     slot.kazagumo = kazagumo;
@@ -600,15 +700,17 @@ export class MusicService {
       slotOverride ??
       this.workers.find((w) => w.activeGuildId === guildId && w.activeVoiceChannelId === vcId);
 
-    if (slot?.kazagumo) {
-      const player = slot.kazagumo.getPlayer(guildId);
-      if (player) {
-        await player.destroy().catch(() => {});
+    if (slot) {
+      if (slot.kazagumo) {
+        const player = slot.kazagumo.getPlayer(guildId);
+        if (player) {
+          await player.destroy().catch(() => {});
+        }
       }
       slot.activeGuildId = null;
       slot.activeVoiceChannelId = null;
+      await this.upsertPlayerCard(guildId, null, slot, null);
     }
-    await this.deletePlayerCard(vcId);
   }
 
   async handleVoiceStateUpdate(oldState: VoiceState, _newState: VoiceState): Promise<void> {
@@ -635,10 +737,107 @@ export class MusicService {
   }
 
   // ---------------------------------------------------------------------------
+  // Permanent Dual Panels Initialization (KAIRO & VESPER)
+  // ---------------------------------------------------------------------------
+
+  async ensurePermanentPanels(guildId: string): Promise<void> {
+    const cfg = await this.repo.getMusicConfig(guildId, true).catch(() => null);
+    if (!cfg?.requestChannelId) return;
+
+    const store = await loadMusicPanelStore(this.panelsFilePath);
+    const entry: MusicPanelStoreEntry = store[guildId] ?? {
+      channelId: cfg.requestChannelId,
+      panels: {},
+    };
+
+    if (entry.channelId !== cfg.requestChannelId) {
+      entry.channelId = cfg.requestChannelId;
+      entry.panels = {};
+    }
+
+    for (const slot of this.workers) {
+      if (!this.usePrimaryBot && slot.isPrimary) continue;
+      if (!slot.ready) continue;
+
+      const persona = getWorkerDeckPersona(slot.id);
+      const ch = (slot.client.channels.cache.get(cfg.requestChannelId) ??
+        (await slot.client.channels.fetch(cfg.requestChannelId).catch(() => null))) as
+        | (TextBasedChannel & {
+            send: (data: unknown) => Promise<Message>;
+            messages?: {
+              fetch: (idOrOpts: unknown) => Promise<Message | Map<string, Message>>;
+            };
+          })
+        | null;
+
+      if (!ch || !('send' in ch)) continue;
+
+      const idlePayload = buildMusicPlayerCardPayload({
+        workerId: slot.id,
+        voiceChannelId: null,
+        workerBotUserId: slot.client.user?.id ?? null,
+        currentTrack: null,
+        upNext: [],
+        queueLength: 0,
+        paused: false,
+        loop: 'none',
+        volume: cfg.defaultVolume,
+      });
+
+      const savedId = entry.panels[slot.id];
+      let resolvedMsg: Message | null = null;
+
+      if (savedId && ch.messages) {
+        resolvedMsg = (await ch.messages.fetch(savedId).catch(() => null)) as Message | null;
+      }
+
+      if (!resolvedMsg && ch.messages) {
+        const recent = (await ch.messages.fetch({ limit: 25 }).catch(() => null)) as
+          | Map<string, Message>
+          | null;
+        if (recent) {
+          for (const msg of recent.values()) {
+            const authorName = msg.embeds?.[0]?.author?.name ?? '';
+            if (
+              msg.author?.id === slot.client.user?.id &&
+              authorName.startsWith(persona.name)
+            ) {
+              resolvedMsg = msg;
+              break;
+            }
+          }
+        }
+      }
+
+      if (resolvedMsg) {
+        await resolvedMsg.edit(idlePayload).catch(() => {});
+        entry.panels[slot.id] = resolvedMsg.id;
+        this.panelMessageIds.set(`${guildId}:${slot.id}`, {
+          channelId: cfg.requestChannelId,
+          messageId: resolvedMsg.id,
+        });
+      } else {
+        const sent = await ch.send(idlePayload).catch(() => null);
+        if (sent) {
+          entry.panels[slot.id] = sent.id;
+          this.panelMessageIds.set(`${guildId}:${slot.id}`, {
+            channelId: cfg.requestChannelId,
+            messageId: sent.id,
+          });
+        }
+      }
+    }
+
+    store[guildId] = entry;
+    await saveMusicPanelStore(store, this.panelsFilePath);
+  }
+
+  // ---------------------------------------------------------------------------
   // Diva-Style Single-Channel Request Handler
   // ---------------------------------------------------------------------------
 
   private async sendTempNotice(channel: TextBasedChannel, content: string, ttlMs = 6000): Promise<void> {
+    if (!this.usePrimaryBot) return;
     if (!('send' in channel) || typeof channel.send !== 'function') return;
     try {
       const msg = await channel.send({ content });
@@ -669,7 +868,7 @@ export class MusicService {
     if (!this.lavalinkConfigured) {
       await this.sendTempNotice(
         message.channel,
-        '🎵 Music playback is currently inactive (Lavalink node not configured).',
+        '▸ Music playback is currently inactive (Lavalink node not configured).',
       );
       return true;
     }
@@ -678,7 +877,7 @@ export class MusicService {
     if (!vc) {
       await this.sendTempNotice(
         message.channel,
-        '🎧 Join a voice channel first, then type a song name or playlist link here!',
+        '◉ Join a voice channel first, then type a song name or playlist link here.',
       );
       return true;
     }
@@ -688,7 +887,7 @@ export class MusicService {
       const busyList = alloc.busyVoiceChannels.map((id) => `<#${id}>`).join(', ');
       await this.sendTempNotice(
         message.channel,
-        `🚫 All music bots are currently busy in: ${busyList || 'other voice channels'}.`,
+        `■ All music workers are currently busy in: ${busyList || 'other voice channels'}.`,
         8000,
       );
       return true;
@@ -700,7 +899,7 @@ export class MusicService {
       worker.activeVoiceChannelId = null;
       await this.sendTempNotice(
         message.channel,
-        '⚠️ Music node is reconnecting to Lavalink. Please try again in a few seconds.',
+        '↻ Music node is reconnecting to Lavalink. Please try again in a few seconds.',
       );
       return true;
     }
@@ -721,7 +920,7 @@ export class MusicService {
     const result = await worker.kazagumo.search(searchQuery, { requester: message.author });
 
     if (!result.tracks.length) {
-      await this.sendTempNotice(message.channel, `❌ No tracks found for **${rawQuery.slice(0, 80)}**.`);
+      await this.sendTempNotice(message.channel, `✕ No tracks found for **${rawQuery.slice(0, 80)}**.`);
       return true;
     }
 
@@ -729,7 +928,7 @@ export class MusicService {
     if (remainingCapacity === 0) {
       await this.sendTempNotice(
         message.channel,
-        `⚠️ Queue for <#${vc.id}> is full (max ${cfg.maxQueueSize} tracks).`,
+        `■ Queue for <#${vc.id}> is full (max ${cfg.maxQueueSize} tracks).`,
       );
       return true;
     }
@@ -737,19 +936,9 @@ export class MusicService {
     if (result.type === 'PLAYLIST') {
       const toAdd = result.tracks.slice(0, remainingCapacity);
       player.queue.add(toAdd);
-      await this.sendTempNotice(
-        message.channel,
-        `📑 Queued **${toAdd.length}** track(s) from **${result.playlistName ?? 'Playlist'}** for <#${vc.id}>.`,
-      );
     } else {
       const track = result.tracks[0]!;
       player.queue.add(track);
-      if (player.playing || player.paused) {
-        await this.sendTempNotice(
-          message.channel,
-          `➕ Queued **${track.title}** for <#${vc.id}>.`,
-        );
-      }
     }
 
     if (!player.playing && !player.paused) {
@@ -761,95 +950,134 @@ export class MusicService {
   }
 
   // ---------------------------------------------------------------------------
-  // Live Player Card & Interactive Controls
+  // Live Dual-Panel In-Place Updates
   // ---------------------------------------------------------------------------
 
   async upsertPlayerCard(
     guildId: string,
-    vcId: string,
+    vcId: string | null,
     slot: MusicWorkerSlot,
-    player: KazagumoPlayer,
+    player: KazagumoPlayer | null,
   ): Promise<void> {
-    const prev = this.cardUpdateLocks.get(vcId) ?? Promise.resolve();
+    const lockKey = `${guildId}:${slot.id}`;
+    const prev = this.cardUpdateLocks.get(lockKey) ?? Promise.resolve();
     const next = prev
       .catch(() => {})
       .then(() => this.performUpsertPlayerCard(guildId, vcId, slot, player));
-    this.cardUpdateLocks.set(vcId, next);
+    this.cardUpdateLocks.set(lockKey, next);
     await next;
   }
 
   private async performUpsertPlayerCard(
     guildId: string,
-    vcId: string,
+    vcId: string | null,
     slot: MusicWorkerSlot,
-    player: KazagumoPlayer,
+    player: KazagumoPlayer | null,
   ): Promise<void> {
-    const cfg = await this.repo.getMusicConfig(guildId).catch(() => null);
-    if (!cfg?.requestChannelId || !this.primaryClient) return;
+    if (!this.usePrimaryBot && slot.isPrimary) return;
 
-    const ch = (this.primaryClient.channels.cache.get(cfg.requestChannelId) ??
-      (await this.primaryClient.channels.fetch(cfg.requestChannelId).catch(() => null))) as
+    const cfg = await this.repo.getMusicConfig(guildId).catch(() => null);
+    if (!cfg?.requestChannelId) return;
+
+    const ownerClient = slot.client;
+    const ch = (ownerClient.channels.cache.get(cfg.requestChannelId) ??
+      (await ownerClient.channels.fetch(cfg.requestChannelId).catch(() => null))) as
       | (TextBasedChannel & { send: (data: unknown) => Promise<Message> })
       | null;
     if (!ch || !('send' in ch)) return;
 
-    const guild = this.primaryClient.guilds.cache.get(guildId);
-    const vcChannel =
-      guild?.channels.cache.get(vcId) ??
-      (guild ? await guild.channels.fetch(vcId).catch(() => null) : null);
-    const voiceChannelName = vcChannel?.name ?? 'Voice Channel';
+    let voiceChannelName = 'Voice Channel';
+    if (vcId) {
+      const guild = ownerClient.guilds.cache.get(guildId);
+      const vcChannel =
+        guild?.channels.cache.get(vcId) ??
+        (guild ? await guild.channels.fetch(vcId).catch(() => null) : null);
+      voiceChannelName = vcChannel?.name ?? 'Voice Channel';
+    }
 
-    const currentTrack = player.queue.current ? trackToSummary(player.queue.current) : null;
-    const upNext = player.queue.map(trackToSummary);
+    const currentTrack = player?.queue.current ? trackToSummary(player.queue.current) : null;
+    const upNext = player ? player.queue.map(trackToSummary) : [];
 
     const payload = buildMusicPlayerCardPayload({
+      workerId: slot.id,
       voiceChannelId: vcId,
       voiceChannelName,
       workerBotUserId: slot.client.user?.id ?? null,
       currentTrack,
       upNext: upNext.slice(0, 3),
-      queueLength: player.queue.length,
-      paused: player.paused,
-      loop: player.loop as LoopMode,
-      volume: player.volume,
+      queueLength: player?.queue.length ?? 0,
+      paused: player?.paused ?? false,
+      loop: (player?.loop as LoopMode) ?? 'none',
+      volume: player?.volume ?? cfg.defaultVolume,
     });
 
-    const existing = this.playerCardMessageIds.get(vcId);
+    const panelKey = `${guildId}:${slot.id}`;
+    let existing = this.panelMessageIds.get(panelKey);
+
+    if (!existing) {
+      const store = await loadMusicPanelStore(this.panelsFilePath);
+      const savedId = store[guildId]?.panels?.[slot.id];
+      if (savedId && store[guildId]?.channelId === cfg.requestChannelId) {
+        existing = { channelId: cfg.requestChannelId, messageId: savedId };
+        this.panelMessageIds.set(panelKey, existing);
+      }
+    }
+
     if (existing && existing.channelId === cfg.requestChannelId && 'messages' in ch) {
       try {
         const msg = await ch.messages.fetch(existing.messageId);
         await msg.edit(payload);
         return;
       } catch {
-        // Message deleted; fall through to send new card
+        // Message deleted; fall through to re-post once and save ID
       }
     }
 
     const sent = await ch.send(payload).catch(() => null);
     if (sent) {
-      this.playerCardMessageIds.set(vcId, { channelId: cfg.requestChannelId, messageId: sent.id });
-    }
-  }
-
-  private async deletePlayerCard(vcId: string): Promise<void> {
-    const existing = this.playerCardMessageIds.get(vcId);
-    this.playerCardMessageIds.delete(vcId);
-    if (!existing || !this.primaryClient) return;
-    try {
-      const ch = await this.primaryClient.channels.fetch(existing.channelId);
-      if (ch && ch.type === ChannelType.GuildText) {
-        const msg = await ch.messages.fetch(existing.messageId);
-        await msg.delete().catch(() => {});
-      }
-    } catch {
-      // Ignore if already deleted
+      this.panelMessageIds.set(panelKey, { channelId: cfg.requestChannelId, messageId: sent.id });
+      const store = await loadMusicPanelStore(this.panelsFilePath);
+      const entry: MusicPanelStoreEntry = store[guildId] ?? {
+        channelId: cfg.requestChannelId,
+        panels: {},
+      };
+      entry.channelId = cfg.requestChannelId;
+      entry.panels[slot.id] = sent.id;
+      store[guildId] = entry;
+      await saveMusicPanelStore(store, this.panelsFilePath);
     }
   }
 
   async handleButtonInteraction(interaction: ButtonInteraction): Promise<void> {
     if (!interaction.guild || !interaction.guildId) return;
-    const [, action, vcId] = interaction.customId.split(':');
-    if (!action || !vcId) return;
+    const [, action, targetId] = interaction.customId.split(':');
+    if (!action || !targetId) return;
+
+    const slot = this.workers.find(
+      (w) =>
+        w.id === targetId ||
+        (w.activeGuildId === interaction.guildId && w.activeVoiceChannelId === targetId),
+    );
+
+    if (!slot) {
+      await interaction.reply({
+        content: '■ Music worker not found.',
+        flags: MessageFlags.Ephemeral,
+      });
+      return;
+    }
+
+    const vcId = slot.activeVoiceChannelId;
+    const player = vcId ? slot.kazagumo?.getPlayer(interaction.guildId) : undefined;
+
+    if (!vcId || !player) {
+      const persona = getWorkerDeckPersona(slot.id);
+      await interaction.reply({
+        content: `◈ ${persona.name} is currently on standby. Join a voice channel and type a song name to start.`,
+        flags: MessageFlags.Ephemeral,
+      });
+      return;
+    }
 
     const cfg = await this.repo.getMusicConfig(interaction.guildId);
     const member =
@@ -862,20 +1090,7 @@ export class MusicService {
 
     if (!inSameVc && !hasDjRole && !isStaff) {
       await interaction.reply({
-        content: `🎧 You must be inside <#${vcId}> (or hold the DJ/Staff role) to control this player.`,
-        flags: MessageFlags.Ephemeral,
-      });
-      return;
-    }
-
-    const slot = this.workers.find(
-      (w) => w.activeGuildId === interaction.guildId && w.activeVoiceChannelId === vcId,
-    );
-    const player = slot?.kazagumo?.getPlayer(interaction.guildId);
-
-    if (!slot || !player) {
-      await interaction.reply({
-        content: 'No active music player was found for that voice channel.',
+        content: `◉ You must be inside <#${vcId}> (or hold the DJ/Staff role) to control this player.`,
         flags: MessageFlags.Ephemeral,
       });
       return;
@@ -942,7 +1157,7 @@ export class MusicService {
         embeds: [
           new EmbedBuilder()
             .setTitle(`☰ Queue (${player.queue.length} tracks)`)
-            .setColor(0x10b981)
+            .setColor(getWorkerDeckPersona(slot.id).color)
             .setDescription(list),
         ],
         flags: MessageFlags.Ephemeral,
@@ -951,7 +1166,7 @@ export class MusicService {
   }
 
   // ---------------------------------------------------------------------------
-  // Dashboard Telemetry
+  // Dashboard Telemetry & Reconnect
   // ---------------------------------------------------------------------------
 
   getPoolStatus(guildId: string): {
