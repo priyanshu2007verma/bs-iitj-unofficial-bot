@@ -202,3 +202,118 @@ export async function handleDashMsgButtonInteraction(
     });
   }
 }
+
+/**
+ * Handles `dashsel:<messageUuid>` StringSelectMenu interactions for self-role dropdowns.
+ */
+export async function handleDashSelMenuInteraction(
+  interaction: import('discord.js').StringSelectMenuInteraction,
+  repoOverride?: ControlPanelRepository,
+): Promise<void> {
+  if (!interaction.guildId || !interaction.guild) {
+    await interaction.reply({
+      content: 'Role select menus are only available inside a server.',
+      flags: MessageFlags.Ephemeral,
+    });
+    return;
+  }
+
+  const parts = interaction.customId.split(':');
+  const messageUuid = parts[1];
+  if (!messageUuid) {
+    await interaction.reply({
+      content: '❌ Invalid select menu payload.',
+      flags: MessageFlags.Ephemeral,
+    });
+    return;
+  }
+
+  const repo = repoOverride ?? new ControlPanelRepository();
+  const customMsg = await repo.getCustomMessageById(interaction.guildId, messageUuid);
+  const menu = customMsg?.payload.selectMenu;
+  if (!customMsg || !menu || !menu.enabled) {
+    await interaction.reply({
+      content: '❌ This role menu is no longer active.',
+      flags: MessageFlags.Ephemeral,
+    });
+    return;
+  }
+
+  const botMember =
+    interaction.guild.members.me ??
+    (await interaction.guild.members.fetchMe().catch(() => null));
+  const botPos = botMember?.roles.highest.position ?? 0;
+
+  const member =
+    interaction.guild.members.cache.get(interaction.user.id) ??
+    (await interaction.guild.members.fetch(interaction.user.id));
+
+  const validMenuRoleIds = new Set(menu.options.map((o) => o.roleId));
+  const selectedIds = interaction.values.filter((v) => validMenuRoleIds.has(v));
+
+  const addedNames: string[] = [];
+  const removedNames: string[] = [];
+  const blockedNames: string[] = [];
+
+  const canManageRole = (roleId: string): { ok: boolean; name: string } => {
+    const r = interaction.guild!.roles.cache.get(roleId);
+    if (!r) return { ok: false, name: roleId };
+    if (botMember && r.position >= botPos) {
+      blockedNames.push(r.name);
+      return { ok: false, name: r.name };
+    }
+    return { ok: true, name: r.name };
+  };
+
+  if (menu.mode === 'single' || menu.mode === 'multi') {
+    for (const roleId of validMenuRoleIds) {
+      const has = member.roles.cache.has(roleId);
+      const shouldHave =
+        menu.mode === 'single' ? selectedIds[0] === roleId : selectedIds.includes(roleId);
+
+      if (shouldHave && !has) {
+        const check = canManageRole(roleId);
+        if (check.ok) {
+          await member.roles.add(roleId, 'Dashboard select menu role assignment');
+          addedNames.push(`@${check.name}`);
+        }
+      } else if (!shouldHave && has) {
+        const check = canManageRole(roleId);
+        if (check.ok) {
+          await member.roles.remove(roleId, 'Dashboard select menu role removal');
+          removedNames.push(`@${check.name}`);
+        }
+      }
+    }
+  } else {
+    // 'toggle' or 'verify_only'
+    for (const roleId of selectedIds) {
+      const has = member.roles.cache.has(roleId);
+      const check = canManageRole(roleId);
+      if (!check.ok) continue;
+
+      if (has && menu.mode === 'toggle') {
+        await member.roles.remove(roleId, 'Dashboard select menu role toggle');
+        removedNames.push(`@${check.name}`);
+      } else if (!has) {
+        await member.roles.add(roleId, 'Dashboard select menu role grant');
+        addedNames.push(`@${check.name}`);
+      }
+    }
+  }
+
+  const lines: string[] = [];
+  if (addedNames.length > 0) lines.push(`✅ Added: **${addedNames.join(', ')}**`);
+  if (removedNames.length > 0) lines.push(`➖ Removed: **${removedNames.join(', ')}**`);
+  if (blockedNames.length > 0) {
+    lines.push(`⚠️ Skipped (above bot role): **${blockedNames.join(', ')}**`);
+  }
+  if (lines.length === 0) {
+    lines.push('ℹ️ No role changes were needed.');
+  }
+
+  await interaction.reply({
+    content: lines.join('\n'),
+    flags: MessageFlags.Ephemeral,
+  });
+}

@@ -48,6 +48,7 @@ import { sayCommand, sayDefinition } from './say.js';
 import { gameCommand, gameDefinition } from './game.js';
 import { cipherCommand, cipherDefinition } from './cipher.js';
 import { modCommand, modDefinition } from './mod.js';
+import { stickyCommand, stickyDefinition } from './sticky.js';
 
 export * from './types.js';
 export * from './ping.js';
@@ -99,6 +100,7 @@ export * from './say.js';
 export * from './game.js';
 export * from './cipher.js';
 export * from './mod.js';
+export * from './sticky.js';
 
 import type { Config } from '../config/index.js';
 
@@ -162,6 +164,7 @@ export const commands: Command[] = [
   gameCommand,
   cipherCommand,
   modCommand,
+  stickyCommand,
 ];
 
 export const baseCommandDefinitions: CommandDefinition[] = [
@@ -212,6 +215,7 @@ export const baseCommandDefinitions: CommandDefinition[] = [
   gameDefinition,
   cipherDefinition,
   modDefinition,
+  stickyDefinition,
 ];
 
 export function isResourceAuditDriveEnabled(_config?: Config): boolean {

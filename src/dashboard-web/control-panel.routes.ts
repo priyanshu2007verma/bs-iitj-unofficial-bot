@@ -6,6 +6,7 @@ import {
   ChannelType,
   Client,
   EmbedBuilder,
+  StringSelectMenuBuilder,
   type TextBasedChannel,
 } from 'discord.js';
 import type pg from 'pg';
@@ -20,6 +21,13 @@ import {
   ModerationRepository,
   ModerationService,
 } from '../moderation/index.js';
+import {
+  LoggingConfigUpdateSchema,
+  ServerOpsRepository,
+  StickyMessageUpsertSchema,
+  StickyService,
+  WelcomeConfigUpdateSchema,
+} from '../server-ops/index.js';
 import {
   ControlPanelRepository,
   type CustomMessagePayload,
@@ -102,6 +110,24 @@ const CustomMessageBodySchema = z.object({
         }),
       )
       .max(5),
+    selectMenu: z
+      .object({
+        enabled: z.boolean(),
+        placeholder: z.string().max(150).optional(),
+        minValues: z.coerce.number().int().min(0).max(25).optional(),
+        maxValues: z.coerce.number().int().min(1).max(25).optional(),
+        mode: z.enum(['toggle', 'single', 'multi', 'verify_only']),
+        options: z
+          .array(
+            z.object({
+              label: z.string().min(1).max(100),
+              description: z.string().max(100).nullable().optional(),
+              roleId: z.string().regex(/^\d{17,20}$/),
+            }),
+          )
+          .max(25),
+      })
+      .optional(),
   }),
 });
 
@@ -144,7 +170,10 @@ function toButtonStyle(style: 'Primary' | 'Secondary' | 'Success' | 'Danger'): B
 function buildDiscordMessageFromPayload(
   messageId: string,
   payload: CustomMessagePayload,
-): { embeds: EmbedBuilder[]; components: ActionRowBuilder<ButtonBuilder>[] } {
+): {
+  embeds: EmbedBuilder[];
+  components: Array<ActionRowBuilder<ButtonBuilder> | ActionRowBuilder<StringSelectMenuBuilder>>;
+} {
   const hex = payload.color ? Number.parseInt(payload.color.slice(1), 16) : 0x5865f2;
   const embed = new EmbedBuilder()
     .setTitle(payload.title)
@@ -158,7 +187,9 @@ function buildDiscordMessageFromPayload(
     embed.addFields(payload.fields);
   }
 
-  const components: ActionRowBuilder<ButtonBuilder>[] = [];
+  const components: Array<
+    ActionRowBuilder<ButtonBuilder> | ActionRowBuilder<StringSelectMenuBuilder>
+  > = [];
   if (payload.buttons && payload.buttons.length > 0) {
     const row = new ActionRowBuilder<ButtonBuilder>();
     payload.buttons.slice(0, 5).forEach((btn, idx) => {
@@ -170,6 +201,29 @@ function buildDiscordMessageFromPayload(
       );
     });
     components.push(row);
+  }
+
+  if (payload.selectMenu?.enabled && payload.selectMenu.options.length > 0) {
+    const menu = payload.selectMenu;
+    const maxVals =
+      menu.mode === 'single'
+        ? 1
+        : Math.min(menu.options.length, Math.max(1, menu.maxValues ?? menu.options.length));
+    const minVals = Math.min(maxVals, Math.max(0, menu.minValues ?? (menu.mode === 'single' ? 1 : 0)));
+
+    const select = new StringSelectMenuBuilder()
+      .setCustomId(`dashsel:${messageId}`)
+      .setPlaceholder(menu.placeholder?.trim() || 'Select roles...')
+      .setMinValues(minVals)
+      .setMaxValues(maxVals)
+      .addOptions(
+        menu.options.slice(0, 25).map((opt) => ({
+          label: opt.label,
+          description: opt.description?.trim() || undefined,
+          value: opt.roleId,
+        })),
+      );
+    components.push(new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(select));
   }
 
   return { embeds: [embed], components };
@@ -911,6 +965,214 @@ export async function handleControlPanelRoutes(params: {
       });
 
       sendJson(res, 200, { config: saved });
+      return true;
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Server Ops: Audit Logging, Welcome/Goodbye & Sticky (/api/server-ops/*)
+  // ---------------------------------------------------------------------------
+  if (pathname === '/api/server-ops/logging') {
+    if (!isControlPanelAdmin(auth.tier)) {
+      sendJson(res, 403, { error: 'Forbidden: Founder or Ops Lead role required.' });
+      return true;
+    }
+    const opsRepo = new ServerOpsRepository(pool);
+    const guild = client.guilds.cache.get(guildId);
+
+    if (method === 'GET') {
+      const config = await opsRepo.getLoggingConfig(guildId, true);
+      const channels = guild
+        ? Array.from(guild.channels.cache.values())
+            .filter(
+              (c) =>
+                c.type === ChannelType.GuildText ||
+                c.type === ChannelType.GuildAnnouncement,
+            )
+            .map((c) => ({ id: c.id, name: c.name }))
+        : [];
+      sendJson(res, 200, { config, channels });
+      return true;
+    }
+
+    if (method === 'PUT') {
+      const raw = await readJsonBody(req);
+      const parsed = LoggingConfigUpdateSchema.safeParse(raw);
+      if (!parsed.success) {
+        sendJson(res, 400, { error: parsed.error.errors[0]?.message ?? 'Invalid logging config.' });
+        return true;
+      }
+      const saved = await opsRepo.upsertLoggingConfig(
+        {
+          guildId,
+          enabled: parsed.data.enabled,
+          messageLogChannelId: parsed.data.messageLogChannelId ?? null,
+          memberLogChannelId: parsed.data.memberLogChannelId ?? null,
+          voiceLogChannelId: parsed.data.voiceLogChannelId ?? null,
+          serverLogChannelId: parsed.data.serverLogChannelId ?? null,
+          ignoredChannelIds: parsed.data.ignoredChannelIds,
+          enabledEvents: parsed.data.enabledEvents,
+          updatedBy: auth.session.userId,
+        },
+        guild?.name,
+      );
+      await repo.recordAuditLog({
+        guildId,
+        actorId: auth.session.userId,
+        actorTag,
+        action: 'SERVER_LOGGING_UPDATED',
+        target: 'guild_logging_config',
+        details: { enabled: saved.enabled },
+      });
+      sendJson(res, 200, { config: saved });
+      return true;
+    }
+  }
+
+  if (pathname === '/api/server-ops/welcome') {
+    if (!isControlPanelAdmin(auth.tier)) {
+      sendJson(res, 403, { error: 'Forbidden: Founder or Ops Lead role required.' });
+      return true;
+    }
+    const opsRepo = new ServerOpsRepository(pool);
+    const guild = client.guilds.cache.get(guildId);
+
+    if (method === 'GET') {
+      const config = await opsRepo.getWelcomeConfig(guildId, true);
+      const channels = guild
+        ? Array.from(guild.channels.cache.values())
+            .filter(
+              (c) =>
+                c.type === ChannelType.GuildText ||
+                c.type === ChannelType.GuildAnnouncement,
+            )
+            .map((c) => ({ id: c.id, name: c.name }))
+        : [];
+      sendJson(res, 200, { config, channels });
+      return true;
+    }
+
+    if (method === 'PUT') {
+      const raw = await readJsonBody(req);
+      const parsed = WelcomeConfigUpdateSchema.safeParse(raw);
+      if (!parsed.success) {
+        sendJson(res, 400, { error: parsed.error.errors[0]?.message ?? 'Invalid welcome config.' });
+        return true;
+      }
+      const saved = await opsRepo.upsertWelcomeConfig(
+        {
+          guildId,
+          welcomeEnabled: parsed.data.welcomeEnabled,
+          welcomeChannelId: parsed.data.welcomeChannelId ?? null,
+          welcomeMessage: parsed.data.welcomeMessage,
+          welcomeEmbed: parsed.data.welcomeEmbed,
+          goodbyeEnabled: parsed.data.goodbyeEnabled,
+          goodbyeChannelId: parsed.data.goodbyeChannelId ?? null,
+          goodbyeMessage: parsed.data.goodbyeMessage,
+          goodbyeEmbed: parsed.data.goodbyeEmbed,
+          updatedBy: auth.session.userId,
+        },
+        guild?.name,
+      );
+      await repo.recordAuditLog({
+        guildId,
+        actorId: auth.session.userId,
+        actorTag,
+        action: 'WELCOME_CONFIG_UPDATED',
+        target: 'guild_welcome_config',
+        details: {
+          welcomeEnabled: saved.welcomeEnabled,
+          goodbyeEnabled: saved.goodbyeEnabled,
+        },
+      });
+      sendJson(res, 200, { config: saved });
+      return true;
+    }
+  }
+
+  if (pathname === '/api/server-ops/sticky' && method === 'GET') {
+    if (!isControlPanelAdmin(auth.tier)) {
+      sendJson(res, 403, { error: 'Forbidden: Founder or Ops Lead role required.' });
+      return true;
+    }
+    const opsRepo = new ServerOpsRepository(pool);
+    const guild = client.guilds.cache.get(guildId);
+    const stickies = await opsRepo.listStickyMessages(guildId);
+    const channels = guild
+      ? Array.from(guild.channels.cache.values())
+          .filter(
+            (c) =>
+              c.type === ChannelType.GuildText ||
+              c.type === ChannelType.GuildAnnouncement,
+          )
+          .map((c) => ({ id: c.id, name: c.name }))
+      : [];
+    sendJson(res, 200, { stickies, channels });
+    return true;
+  }
+
+  const stickyMatch = pathname.match(/^\/api\/server-ops\/sticky\/(\d{17,20})$/);
+  if (stickyMatch) {
+    if (!isControlPanelAdmin(auth.tier)) {
+      sendJson(res, 403, { error: 'Forbidden: Founder or Ops Lead role required.' });
+      return true;
+    }
+    const channelId = stickyMatch[1]!;
+    const opsRepo = new ServerOpsRepository(pool);
+    const guild = client.guilds.cache.get(guildId);
+
+    if (method === 'PUT') {
+      const raw = await readJsonBody(req);
+      const parsed = StickyMessageUpsertSchema.safeParse(raw);
+      if (!parsed.success) {
+        sendJson(res, 400, { error: parsed.error.errors[0]?.message ?? 'Invalid sticky payload.' });
+        return true;
+      }
+      const saved = await opsRepo.upsertStickyMessage({
+        guildId,
+        guildName: guild?.name,
+        channelId,
+        enabled: parsed.data.enabled,
+        title: parsed.data.title ?? null,
+        content: parsed.data.content,
+        embedColor: parsed.data.embedColor,
+        messageInterval: parsed.data.messageInterval,
+        cooldownSeconds: parsed.data.cooldownSeconds,
+        createdBy: auth.session.userId,
+      });
+
+      if (guild && saved.enabled) {
+        const ch = await guild.channels.fetch(channelId).catch(() => null);
+        if (ch && 'send' in ch) {
+          await new StickyService(opsRepo).repostSticky(
+            ch as unknown as TextBasedChannel,
+            saved,
+          );
+        }
+      }
+
+      await repo.recordAuditLog({
+        guildId,
+        actorId: auth.session.userId,
+        actorTag,
+        action: 'STICKY_UPSERTED',
+        target: channelId,
+        details: { interval: saved.messageInterval },
+      });
+      sendJson(res, 200, { sticky: saved });
+      return true;
+    }
+
+    if (method === 'DELETE') {
+      const deleted = await opsRepo.deleteStickyMessage(guildId, channelId);
+      await repo.recordAuditLog({
+        guildId,
+        actorId: auth.session.userId,
+        actorTag,
+        action: 'STICKY_DELETED',
+        target: channelId,
+      });
+      sendJson(res, 200, { ok: deleted });
       return true;
     }
   }

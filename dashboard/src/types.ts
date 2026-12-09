@@ -5,6 +5,9 @@ export type TabId =
   | 'commands'
   | 'console'
   | 'moderation'
+  | 'logging'
+  | 'welcome'
+  | 'sticky'
   | 'messages'
   | 'modules'
   | 'roles'
@@ -149,6 +152,21 @@ export interface CustomMessageButton {
   replyText?: string | null;
 }
 
+export interface CustomMessageSelectOption {
+  label: string;
+  description?: string | null;
+  roleId: string;
+}
+
+export interface CustomMessageSelectMenu {
+  enabled: boolean;
+  placeholder?: string;
+  minValues?: number;
+  maxValues?: number;
+  mode: 'toggle' | 'single' | 'multi' | 'verify_only';
+  options: CustomMessageSelectOption[];
+}
+
 export interface CustomMessageItem {
   id: string;
   name: string;
@@ -160,6 +178,7 @@ export interface CustomMessageItem {
     color?: string;
     footer?: string;
     buttons: CustomMessageButton[];
+    selectMenu?: CustomMessageSelectMenu;
   };
 }
 

@@ -3,6 +3,7 @@ import { logger } from '../shared/logger.js';
 import { isPoolInitialized } from '../database/pool.js';
 import { isAuthorizedStaff } from '../shared/permissions.js';
 import { AutoModService } from '../moderation/index.js';
+import { AuditLogService, StickyService } from '../server-ops/index.js';
 import {
   getActiveAiConversationService,
   AiConversationService,
@@ -186,6 +187,8 @@ export function registerMessageCreateEvent(
   aiServiceOverride?: AiConversationService,
 ): void {
   const autoMod = new AutoModService();
+  const auditLog = new AuditLogService();
+  const sticky = new StickyService();
 
   client.on(Events.MessageCreate, async (message: Message) => {
     try {
@@ -200,6 +203,7 @@ export function registerMessageCreateEvent(
         if (deletedOrActioned) {
           return;
         }
+        await sticky.handleMessage(message);
       }
       await handleMessageCreate(message, client, aiServiceOverride);
     } catch (err) {
@@ -207,7 +211,7 @@ export function registerMessageCreateEvent(
     }
   });
 
-  client.on(Events.MessageUpdate, async (_oldMessage, newMessage) => {
+  client.on(Events.MessageUpdate, async (oldMessage, newMessage) => {
     try {
       if (isPoolInitialized() && newMessage.guild && newMessage.author) {
         const isStaff = isAuthorizedStaff({
@@ -217,9 +221,30 @@ export function registerMessageCreateEvent(
           member: newMessage.member,
         } as unknown as import('discord.js').Interaction);
         await autoMod.handleMessage(newMessage, isStaff);
+        await auditLog.onMessageUpdate(oldMessage, newMessage);
       }
     } catch (err) {
-      logger.error('[MESSAGE_UPDATE] Unhandled error in AutoMod', err);
+      logger.error('[MESSAGE_UPDATE] Unhandled error in AutoMod/AuditLog', err);
+    }
+  });
+
+  client.on(Events.MessageDelete, async (message) => {
+    try {
+      if (isPoolInitialized()) {
+        await auditLog.onMessageDelete(message);
+      }
+    } catch (err) {
+      logger.error('[MESSAGE_DELETE] Unhandled error in AuditLog', err);
+    }
+  });
+
+  client.on(Events.MessageBulkDelete, async (messages, channel) => {
+    try {
+      if (isPoolInitialized() && 'guild' in channel && channel.guild) {
+        await auditLog.onMessageBulkDelete(messages, channel.id, channel.guild);
+      }
+    } catch (err) {
+      logger.error('[MESSAGE_BULK_DELETE] Unhandled error in AuditLog', err);
     }
   });
 }

@@ -36,6 +36,21 @@ export interface CustomMessageButtonDef {
   replyText?: string | null;
 }
 
+export interface CustomMessageSelectOptionDef {
+  label: string;
+  description?: string | null;
+  roleId: string;
+}
+
+export interface CustomMessageSelectMenuDef {
+  enabled: boolean;
+  placeholder?: string;
+  minValues?: number;
+  maxValues?: number;
+  mode: 'toggle' | 'single' | 'multi' | 'verify_only';
+  options: CustomMessageSelectOptionDef[];
+}
+
 export interface CustomMessagePayload {
   title: string;
   description: string;
@@ -43,6 +58,7 @@ export interface CustomMessagePayload {
   footer?: string;
   fields?: Array<{ name: string; value: string; inline?: boolean }>;
   buttons: CustomMessageButtonDef[];
+  selectMenu?: CustomMessageSelectMenuDef;
 }
 
 export interface DashboardCustomMessage {

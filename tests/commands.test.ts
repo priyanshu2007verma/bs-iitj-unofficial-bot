@@ -66,7 +66,8 @@ describe('Slash Commands', () => {
       expect(commandMap.has('game')).toBe(true);
       expect(commandMap.has('cipher')).toBe(true);
       expect(commandMap.has('mod')).toBe(true);
-      expect(commandDefinitions).toHaveLength(47);
+      expect(commandMap.has('sticky')).toBe(true);
+      expect(commandDefinitions).toHaveLength(48);
       expect(commandDefinitions.map((c) => c.name)).toEqual([
         'ping',
         'help',
@@ -115,6 +116,7 @@ describe('Slash Commands', () => {
         'game',
         'cipher',
         'mod',
+        'sticky',
       ]);
     });
   });

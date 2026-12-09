@@ -32,6 +32,7 @@ import {
 import {
   enforceRuntimeCommandRule,
   handleDashMsgButtonInteraction,
+  handleDashSelMenuInteraction,
 } from '../dashboard-web/interaction-guards.js';
 import { getPool } from '../database/pool.js';
 import { logger } from '../shared/logger.js';
@@ -115,6 +116,12 @@ export function registerInteractionCreateEvent(client: Client): void {
             content: 'Resource Hub interactions are only available inside a server.',
             flags: MessageFlags.Ephemeral,
           });
+          return;
+        }
+
+        // Handle Dashboard Custom Message Select Menus (dashsel:*)
+        if (interaction.customId.startsWith('dashsel:')) {
+          await handleDashSelMenuInteraction(interaction);
           return;
         }
 

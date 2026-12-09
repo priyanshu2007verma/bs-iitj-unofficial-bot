@@ -3,6 +3,7 @@ import { Plus, Save, Send, Trash2 } from 'lucide-react';
 import type {
   CustomMessageButton,
   CustomMessageItem,
+  CustomMessageSelectMenu,
   GuildChannelBrief,
   GuildRoleBrief,
   ToastItem,
@@ -39,6 +40,12 @@ export function MessagesPage({
   const [buttons, setButtons] = useState<CustomMessageButton[]>([
     { label: 'Get Role', style: 'Primary', actionType: 'toggle_role', roleId: null, replyText: null },
   ]);
+  const [selectMenu, setSelectMenu] = useState<CustomMessageSelectMenu>({
+    enabled: false,
+    placeholder: 'Select your roles...',
+    mode: 'multi',
+    options: [],
+  });
   const [busy, setBusy] = useState(false);
 
   const load = useCallback(async () => {
@@ -71,7 +78,7 @@ export function MessagesPage({
           id: editingId,
           name,
           channelId: channelId || null,
-          payload: { title, description, color, footer, buttons },
+          payload: { title, description, color, footer, buttons, selectMenu },
         }),
       });
       const data = (await res.json()) as { message?: CustomMessageItem; error?: string };
@@ -323,6 +330,110 @@ export function MessagesPage({
           </div>
         </div>
 
+        <div className="pt-2 border-t border-white/[0.07] space-y-2.5">
+          <div className="flex items-center justify-between">
+            <label className="flex items-center gap-2 text-xs font-semibold text-[#E4E4E7] cursor-pointer">
+              <input
+                type="checkbox"
+                checked={selectMenu.enabled}
+                onChange={(e) => setSelectMenu({ ...selectMenu, enabled: e.target.checked })}
+              />
+              Dropdown Select-Menu Self-Roles
+            </label>
+            {selectMenu.enabled && selectMenu.options.length < 25 && (
+              <button
+                onClick={() =>
+                  setSelectMenu({
+                    ...selectMenu,
+                    options: [
+                      ...selectMenu.options,
+                      { label: 'Role Option', description: '', roleId: roles[0]?.id ?? '' },
+                    ],
+                  })
+                }
+                className="inline-flex items-center gap-1 text-xs font-medium text-indigo-400"
+              >
+                <Plus className="h-3.5 w-3.5" /> Add Option
+              </button>
+            )}
+          </div>
+
+          {selectMenu.enabled && (
+            <div className="space-y-2 rounded-lg bg-[#09090B] border border-white/[0.07] p-3">
+              <div className="grid grid-cols-2 gap-2">
+                <input
+                  value={selectMenu.placeholder ?? ''}
+                  onChange={(e) => setSelectMenu({ ...selectMenu, placeholder: e.target.value })}
+                  placeholder="Placeholder text..."
+                  className="obsidian-input rounded px-2.5 py-1.5 text-xs"
+                />
+                <select
+                  value={selectMenu.mode}
+                  onChange={(e) =>
+                    setSelectMenu({
+                      ...selectMenu,
+                      mode: e.target.value as CustomMessageSelectMenu['mode'],
+                    })
+                  }
+                  className="obsidian-input rounded px-2.5 py-1.5 text-xs"
+                >
+                  <option value="multi">Multi-Select</option>
+                  <option value="single">Single-Select</option>
+                  <option value="toggle">Toggle Selected</option>
+                  <option value="verify_only">Grant Only</option>
+                </select>
+              </div>
+              {selectMenu.options.map((opt, idx) => (
+                <div key={idx} className="grid grid-cols-12 gap-2 items-center">
+                  <input
+                    value={opt.label}
+                    onChange={(e) =>
+                      setSelectMenu({
+                        ...selectMenu,
+                        options: selectMenu.options.map((o, i) =>
+                          i === idx ? { ...o, label: e.target.value } : o,
+                        ),
+                      })
+                    }
+                    placeholder="Option label"
+                    className="obsidian-input col-span-5 rounded px-2 py-1 text-xs"
+                  />
+                  <select
+                    value={opt.roleId}
+                    onChange={(e) =>
+                      setSelectMenu({
+                        ...selectMenu,
+                        options: selectMenu.options.map((o, i) =>
+                          i === idx ? { ...o, roleId: e.target.value } : o,
+                        ),
+                      })
+                    }
+                    className="obsidian-input col-span-6 rounded px-2 py-1 text-xs"
+                  >
+                    <option value="">Select Role...</option>
+                    {roles.map((r) => (
+                      <option key={r.id} value={r.id}>
+                        @{r.name}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    onClick={() =>
+                      setSelectMenu({
+                        ...selectMenu,
+                        options: selectMenu.options.filter((_, i) => i !== idx),
+                      })
+                    }
+                    className="col-span-1 text-[#71717A] hover:text-rose-400 flex justify-center"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
         <div className="flex flex-wrap gap-2.5 pt-2">
           <button
             disabled={busy}
@@ -408,6 +519,14 @@ export function MessagesPage({
                     setColor(m.payload.color ?? '#5865F2');
                     setFooter(m.payload.footer ?? '');
                     setButtons(m.payload.buttons ?? []);
+                    setSelectMenu(
+                      m.payload.selectMenu ?? {
+                        enabled: false,
+                        placeholder: 'Select your roles...',
+                        mode: 'multi',
+                        options: [],
+                      },
+                    );
                   }}
                   className="w-full flex items-center justify-between rounded-lg bg-[#09090B] border border-white/[0.06] hover:border-white/[0.14] px-3 py-2 text-xs transition"
                 >

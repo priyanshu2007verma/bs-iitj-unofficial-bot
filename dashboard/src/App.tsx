@@ -2,14 +2,17 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Activity,
   BookOpen,
+  FileText,
   Gavel,
   Layers,
   MessageSquarePlus,
+  Pin,
   Shield,
   Sliders,
   Terminal,
   Trophy,
   User,
+  UserPlus,
   Users,
 } from 'lucide-react';
 import { CommandPalette, type PaletteNavItem } from './components/CommandPalette';
@@ -28,6 +31,9 @@ import { OverviewPage } from './pages/OverviewPage';
 import { PersonalPage } from './pages/PersonalPage';
 import { ResourcesPage } from './pages/ResourcesPage';
 import { RolesPage } from './pages/RolesPage';
+import { ServerLogsPage } from './pages/ServerLogsPage';
+import { StickyPage } from './pages/StickyPage';
+import { WelcomePage } from './pages/WelcomePage';
 import type {
   AuditLogEntry,
   AuthUser,
@@ -57,6 +63,21 @@ const PAGE_META: Record<TabId, { group: string; title: string; subtitle: string 
     group: 'Operations',
     title: 'Moderation & Auto-Mod',
     subtitle: 'Configure Auto-Mod filters, Join Gate, reason aliases, and moderation cases',
+  },
+  logging: {
+    group: 'Operations',
+    title: 'Server Audit Logs',
+    subtitle: 'Route message, member, voice, channel, role, and ban logs in real time',
+  },
+  welcome: {
+    group: 'Automation',
+    title: 'Welcome & Goodbye',
+    subtitle: 'Configure member join/leave greetings with live placeholder previews',
+  },
+  sticky: {
+    group: 'Automation',
+    title: 'Sticky Messages',
+    subtitle: 'Pin automated reminders to the bottom of active channels',
   },
   messages: {
     group: 'Automation',
@@ -192,6 +213,27 @@ export default function App() {
         visible: Boolean(user?.isStaff),
       },
       {
+        id: 'logging',
+        label: 'Server Logs',
+        group: 'OPERATIONS',
+        icon: FileText,
+        visible: isControlAdmin,
+      },
+      {
+        id: 'welcome',
+        label: 'Welcome & Goodbye',
+        group: 'AUTOMATION',
+        icon: UserPlus,
+        visible: isControlAdmin,
+      },
+      {
+        id: 'sticky',
+        label: 'Sticky Messages',
+        group: 'AUTOMATION',
+        icon: Pin,
+        visible: isControlAdmin,
+      },
+      {
         id: 'messages',
         label: 'Message Builder',
         group: 'AUTOMATION',
@@ -291,6 +333,9 @@ export default function App() {
           {activeTab === 'moderation' && user.isStaff && (
             <ModerationPage isControlAdmin={isControlAdmin} onToast={pushToast} />
           )}
+          {activeTab === 'logging' && isControlAdmin && <ServerLogsPage onToast={pushToast} />}
+          {activeTab === 'welcome' && isControlAdmin && <WelcomePage onToast={pushToast} />}
+          {activeTab === 'sticky' && isControlAdmin && <StickyPage onToast={pushToast} />}
           {activeTab === 'messages' && isControlAdmin && <MessagesPage onToast={pushToast} />}
           {activeTab === 'modules' && isControlAdmin && <ModulesPage onToast={pushToast} />}
           {activeTab === 'roles' && user.isFounder && <RolesPage onToast={pushToast} />}
