@@ -48,6 +48,11 @@ import {
   MusicRepository,
 } from '../music/index.js';
 import {
+  assertSafeSelfRole,
+  ReactionRolePanelUpsertSchema,
+  ReactionRoleRepository,
+} from '../reaction-roles/index.js';
+import {
   ControlPanelRepository,
   type CustomMessagePayload,
 } from './control-panel.repository.js';
@@ -2063,6 +2068,125 @@ export async function handleControlPanelRoutes(params: {
     });
 
     sendJson(res, 200, { ok: true, ...result });
+    return true;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Unified Reaction Roles API
+  // ---------------------------------------------------------------------------
+  if (pathname === '/api/reaction-roles' && method === 'GET') {
+    if (!isControlPanelAdmin(auth.tier)) {
+      sendJson(res, 403, { error: 'Forbidden: Founder or Ops Lead role required.' });
+      return true;
+    }
+
+    const rrRepo = new ReactionRoleRepository(pool);
+    const panels = await rrRepo.listPanels(guildId);
+    sendJson(res, 200, { panels });
+    return true;
+  }
+
+  if (pathname === '/api/reaction-roles' && method === 'POST') {
+    if (!isControlPanelAdmin(auth.tier)) {
+      sendJson(res, 403, { error: 'Forbidden: Founder or Ops Lead role required.' });
+      return true;
+    }
+
+    const raw = await readJsonBody(req);
+    const parsed = ReactionRolePanelUpsertSchema.safeParse(raw);
+    if (!parsed.success) {
+      sendJson(res, 400, {
+        error: parsed.error.errors[0]?.message ?? 'Invalid reaction-role panel payload.',
+      });
+      return true;
+    }
+
+    const guild = client.guilds.cache.get(guildId);
+    if (guild) {
+      const botMember =
+        guild.members.me ?? (await guild.members.fetchMe().catch(() => null));
+      for (const mapping of parsed.data.mappings) {
+        const role =
+          guild.roles.cache.get(mapping.roleId) ??
+          (await guild.roles.fetch(mapping.roleId).catch(() => null));
+        if (!role) {
+          sendJson(res, 400, {
+            error: `Role ${mapping.roleId} was not found in this server.`,
+          });
+          return true;
+        }
+        try {
+          assertSafeSelfRole(role, botMember);
+        } catch (err) {
+          sendJson(res, 400, {
+            error: err instanceof Error ? err.message : 'Role failed safety validation.',
+          });
+          return true;
+        }
+      }
+    }
+
+    const rrRepo = new ReactionRoleRepository(pool);
+    const panel = await rrRepo.upsertPanel({
+      guildId,
+      guildName: guild?.name,
+      channelId: parsed.data.channelId,
+      messageId: parsed.data.messageId,
+      name: parsed.data.name,
+      inputType: parsed.data.inputType,
+      mode: parsed.data.mode,
+      mappings: parsed.data.mappings,
+      createdBy: auth.session.userId,
+    });
+
+    if (guild && panel.inputType === 'reactions') {
+      const ch = await guild.channels.fetch(panel.channelId).catch(() => null);
+      if (ch && 'messages' in ch) {
+        const msg = await (ch as unknown as TextBasedChannel).messages
+          .fetch(panel.messageId)
+          .catch(() => null);
+        if (msg) {
+          for (const m of panel.mappings) {
+            await msg.react(m.emoji).catch(() => {});
+          }
+        }
+      }
+    }
+
+    await repo.recordAuditLog({
+      guildId,
+      actorId: auth.session.userId,
+      actorTag,
+      action: 'REACTION_ROLE_PANEL_SAVED',
+      target: panel.messageId,
+      details: { name: panel.name, mode: panel.mode, count: panel.mappings.length },
+    });
+
+    sendJson(res, 200, { panel });
+    return true;
+  }
+
+  const rrDeleteMatch = pathname.match(/^\/api\/reaction-roles\/(\d{17,20})$/);
+  if (rrDeleteMatch && method === 'DELETE') {
+    if (!isControlPanelAdmin(auth.tier)) {
+      sendJson(res, 403, { error: 'Forbidden: Founder or Ops Lead role required.' });
+      return true;
+    }
+
+    const messageId = rrDeleteMatch[1]!;
+    const rrRepo = new ReactionRoleRepository(pool);
+    const deleted = await rrRepo.deletePanelByMessageId(guildId, messageId);
+
+    await repo.recordAuditLog({
+      guildId,
+      actorId: auth.session.userId,
+      actorTag,
+      action: 'REACTION_ROLE_PANEL_DELETED',
+      target: messageId,
+      details: { deleted },
+    });
+
+    sendJson(res, 200, { ok: deleted });
     return true;
   }
 

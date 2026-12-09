@@ -6,6 +6,7 @@ import { registerMessageCreateEvent } from './messageCreate.js';
 import { isPoolInitialized } from '../database/pool.js';
 import { AutoModService } from '../moderation/index.js';
 import { AuditLogService, WelcomeService } from '../server-ops/index.js';
+import { ReactionRoleService } from '../reaction-roles/index.js';
 import { logger } from '../shared/logger.js';
 import type { GuildConfigRepository } from '../database/repositories/guild-config.repository.js';
 
@@ -22,6 +23,7 @@ export function registerEvents(
   const autoMod = new AutoModService();
   const auditLog = new AuditLogService();
   const welcome = new WelcomeService();
+  const reactionRoles = new ReactionRoleService();
 
   client.on(Events.GuildMemberAdd, async (member) => {
     try {
@@ -81,6 +83,20 @@ export function registerEvents(
   });
   client.on(Events.GuildBanRemove, async (ban) => {
     if (isPoolInitialized()) await auditLog.onBanEvent('Unbanned', ban).catch(() => {});
+  });
+  client.on(Events.MessageReactionAdd, async (reaction, user) => {
+    if (isPoolInitialized()) {
+      await reactionRoles.handleReactionAdd(reaction, user).catch((err) => {
+        logger.warn('MessageReactionAdd handler failed', { error: String(err) });
+      });
+    }
+  });
+  client.on(Events.MessageReactionRemove, async (reaction, user) => {
+    if (isPoolInitialized()) {
+      await reactionRoles.handleReactionRemove(reaction, user).catch((err) => {
+        logger.warn('MessageReactionRemove handler failed', { error: String(err) });
+      });
+    }
   });
 }
 

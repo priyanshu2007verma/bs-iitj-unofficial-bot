@@ -12,6 +12,11 @@ import {
   ControlPanelRepository,
   evaluateCommandRule,
 } from './control-panel.repository.js';
+import {
+  applySelfRoleAction,
+  assertSafeSelfRole,
+  type SelfRoleMode,
+} from '../reaction-roles/index.js';
 
 function extractMemberRoleIds(
   interaction: ChatInputCommandInteraction | ButtonInteraction,
@@ -176,9 +181,11 @@ export async function handleDashMsgButtonInteraction(
   const botMember =
     interaction.guild.members.me ??
     (await interaction.guild.members.fetchMe().catch(() => null));
-  if (botMember && role.position >= botMember.roles.highest.position) {
+  try {
+    assertSafeSelfRole(role, botMember);
+  } catch (err) {
     await interaction.reply({
-      content: `❌ Cannot toggle **@${role.name}** because it is positioned at or above my highest role.`,
+      content: `❌ ${err instanceof Error ? err.message : 'Role cannot be self-assigned.'}`,
       flags: MessageFlags.Ephemeral,
     });
     return;
@@ -188,16 +195,37 @@ export async function handleDashMsgButtonInteraction(
     interaction.guild.members.cache.get(interaction.user.id) ??
     (await interaction.guild.members.fetch(interaction.user.id));
 
-  if (member.roles.cache.has(roleId)) {
-    await member.roles.remove(roleId, 'Dashboard custom button role toggle');
+  const mode: SelfRoleMode =
+    (customMsg.payload as { mode?: SelfRoleMode }).mode ?? 'toggle';
+  const siblingRoleIds = customMsg.payload.buttons
+    .filter((b) => b.actionType === 'toggle_role' && typeof b.roleId === 'string')
+    .map((b) => b.roleId as string);
+
+  const outcome = await applySelfRoleAction({
+    guild: interaction.guild,
+    member,
+    roleId,
+    mode,
+    action: 'toggle',
+    siblingRoleIds,
+  });
+
+  if (outcome.removed.includes(roleId)) {
     await interaction.reply({
       content: `➖ Removed role **@${role.name}**.`,
       flags: MessageFlags.Ephemeral,
     });
-  } else {
-    await member.roles.add(roleId, 'Dashboard custom button role toggle');
+  } else if (outcome.added.includes(roleId)) {
+    const removedSiblings = outcome.removed.filter((id) => id !== roleId);
+    const removedSuffix =
+      removedSiblings.length > 0 ? ' (previous panel role removed)' : '';
     await interaction.reply({
-      content: `✅ Added role **@${role.name}**.`,
+      content: `✅ Added role **@${role.name}**${removedSuffix}.`,
+      flags: MessageFlags.Ephemeral,
+    });
+  } else {
+    await interaction.reply({
+      content: `ℹ️ You already have **@${role.name}** (Verify-only panel).`,
       flags: MessageFlags.Ephemeral,
     });
   }
@@ -242,7 +270,6 @@ export async function handleDashSelMenuInteraction(
   const botMember =
     interaction.guild.members.me ??
     (await interaction.guild.members.fetchMe().catch(() => null));
-  const botPos = botMember?.roles.highest.position ?? 0;
 
   const member =
     interaction.guild.members.cache.get(interaction.user.id) ??
@@ -258,18 +285,22 @@ export async function handleDashSelMenuInteraction(
   const canManageRole = (roleId: string): { ok: boolean; name: string } => {
     const r = interaction.guild!.roles.cache.get(roleId);
     if (!r) return { ok: false, name: roleId };
-    if (botMember && r.position >= botPos) {
+    try {
+      assertSafeSelfRole(r, botMember);
+      return { ok: true, name: r.name };
+    } catch {
       blockedNames.push(r.name);
       return { ok: false, name: r.name };
     }
-    return { ok: true, name: r.name };
   };
 
-  if (menu.mode === 'single' || menu.mode === 'multi') {
+  const normalizedMode = (menu.mode as string) === 'unique' ? 'single' : menu.mode;
+
+  if (normalizedMode === 'single' || normalizedMode === 'multi') {
     for (const roleId of validMenuRoleIds) {
       const has = member.roles.cache.has(roleId);
       const shouldHave =
-        menu.mode === 'single' ? selectedIds[0] === roleId : selectedIds.includes(roleId);
+        normalizedMode === 'single' ? selectedIds[0] === roleId : selectedIds.includes(roleId);
 
       if (shouldHave && !has) {
         const check = canManageRole(roleId);

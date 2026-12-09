@@ -125,6 +125,7 @@ export function MessagesPage({
   };
 
   return (
+    <div className="space-y-6">
     <div className="grid grid-cols-1 xl:grid-cols-12 gap-6">
       {/* Left: Studio Editor */}
       <div className="xl:col-span-7 obsidian-card rounded-xl p-5 space-y-4">
@@ -545,6 +546,296 @@ export function MessagesPage({
             </div>
           )}
         </div>
+      </div>
+    </div>
+
+    <ReactionRoleBinderSection channels={channels} roles={roles} onToast={onToast} />
+    </div>
+  );
+}
+
+function ReactionRoleBinderSection({
+  channels,
+  roles,
+  onToast,
+}: {
+  channels: GuildChannelBrief[];
+  roles: GuildRoleBrief[];
+  onToast: (t: Omit<ToastItem, 'id'>) => void;
+}) {
+  const [panels, setPanels] = useState<
+    Array<{
+      id: string;
+      channelId: string;
+      messageId: string;
+      name: string;
+      mode: 'toggle' | 'unique' | 'verify';
+      mappings: Array<{ emoji: string; roleId: string; label?: string }>;
+    }>
+  >([]);
+  const [rrName, setRrName] = useState('Self-Role Reactions');
+  const [rrChannelId, setRrChannelId] = useState(channels[0]?.id ?? '');
+  const [rrMessageId, setRrMessageId] = useState('');
+  const [rrMode, setRrMode] = useState<'toggle' | 'unique' | 'verify'>('toggle');
+  const [rrMappings, setRrMappings] = useState<
+    Array<{ emoji: string; roleId: string; label?: string }>
+  >([{ emoji: '🎓', roleId: roles[0]?.id ?? '' }]);
+  const [rrBusy, setRrBusy] = useState(false);
+
+  const loadPanels = async () => {
+    try {
+      const res = await fetch('/api/reaction-roles');
+      if (!res.ok) return;
+      const data = (await res.json()) as { panels?: typeof panels };
+      setPanels(data.panels ?? []);
+    } catch {
+      // ignore transient error
+    }
+  };
+
+  useState(() => {
+    void loadPanels();
+    return true;
+  });
+
+  const handleSaveReactionPanel = async () => {
+    if (!rrChannelId || !/^\d{17,20}$/.test(rrMessageId.trim())) {
+      onToast({
+        type: 'error',
+        title: 'Invalid Target Message',
+        description: 'Select a channel and enter a valid 17-20 digit Discord message ID.',
+      });
+      return;
+    }
+    const validMappings = rrMappings.filter((m) => m.emoji.trim() && m.roleId);
+    if (validMappings.length === 0) {
+      onToast({
+        type: 'error',
+        title: 'No Emoji Mappings',
+        description: 'Add at least one emoji-to-role mapping.',
+      });
+      return;
+    }
+
+    setRrBusy(true);
+    try {
+      const res = await fetch('/api/reaction-roles', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: rrName.trim() || 'Reaction Roles',
+          channelId: rrChannelId,
+          messageId: rrMessageId.trim(),
+          inputType: 'reactions',
+          mode: rrMode,
+          mappings: validMappings,
+          enabled: true,
+        }),
+      });
+      const data = (await res.json()) as { error?: string };
+      if (!res.ok) {
+        onToast({
+          type: 'error',
+          title: 'Failed to Sync Reaction Roles',
+          description: data.error ?? 'Check bot permissions and role hierarchy.',
+        });
+        return;
+      }
+      onToast({
+        type: 'success',
+        title: 'Reaction Roles Synced',
+        description: `Bound ${validMappings.length} emoji(s) in ${rrMode.toUpperCase()} mode.`,
+      });
+      await loadPanels();
+    } finally {
+      setRrBusy(false);
+    }
+  };
+
+  const handleDeleteReactionPanel = async (messageId: string) => {
+    setRrBusy(true);
+    try {
+      const res = await fetch(`/api/reaction-roles/${encodeURIComponent(messageId)}`, {
+        method: 'DELETE',
+      });
+      if (res.ok) {
+        onToast({ type: 'info', title: 'Reaction Panel Removed' });
+        await loadPanels();
+      }
+    } finally {
+      setRrBusy(false);
+    }
+  };
+
+  return (
+    <div className="obsidian-card rounded-xl p-5 space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h3 className="text-sm font-semibold text-white">
+            Emoji Reaction Roles (Existing Message Binder)
+          </h3>
+          <p className="text-xs text-[#71717A]">
+            Attach Unicode or custom &lt;:name:id&gt; reaction roles to any existing Discord message
+            with Toggle, Unique, or Verify mode.
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={() => void loadPanels()}
+          className="rounded-lg bg-[#18181C] border border-white/[0.1] px-3 py-1.5 text-xs font-medium text-[#E4E4E7] hover:border-white/[0.2]"
+        >
+          Refresh Panels
+        </button>
+      </div>
+
+      <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+        <div>
+          <label className="block text-xs font-medium text-[#A1A1AA] mb-1">Panel Name</label>
+          <input
+            value={rrName}
+            onChange={(e) => setRrName(e.target.value)}
+            className="obsidian-input w-full rounded-lg px-3 py-2 text-xs"
+          />
+        </div>
+        <div>
+          <label className="block text-xs font-medium text-[#A1A1AA] mb-1">Channel</label>
+          <select
+            value={rrChannelId}
+            onChange={(e) => setRrChannelId(e.target.value)}
+            className="obsidian-input w-full rounded-lg px-3 py-2 text-xs"
+          >
+            {channels.map((ch) => (
+              <option key={ch.id} value={ch.id}>
+                #{ch.name}
+              </option>
+            ))}
+          </select>
+        </div>
+        <div>
+          <label className="block text-xs font-medium text-[#A1A1AA] mb-1">
+            Target Message ID
+          </label>
+          <input
+            value={rrMessageId}
+            onChange={(e) => setRrMessageId(e.target.value)}
+            placeholder="123456789012345678"
+            className="obsidian-input w-full rounded-lg px-3 py-2 text-xs font-mono"
+          />
+        </div>
+        <div>
+          <label className="block text-xs font-medium text-[#A1A1AA] mb-1">Behavior Mode</label>
+          <select
+            value={rrMode}
+            onChange={(e) => setRrMode(e.target.value as 'toggle' | 'unique' | 'verify')}
+            className="obsidian-input w-full rounded-lg px-3 py-2 text-xs"
+          >
+            <option value="toggle">Toggle (Add &amp; Remove)</option>
+            <option value="unique">Unique (Only 1 From Panel)</option>
+            <option value="verify">Verify (One-Way Grant)</option>
+          </select>
+        </div>
+      </div>
+
+      <div className="space-y-2">
+        <div className="flex items-center justify-between">
+          <span className="text-xs font-semibold text-[#E4E4E7]">
+            Emoji → Role Mappings ({rrMappings.length}/20)
+          </span>
+          {rrMappings.length < 20 && (
+            <button
+              type="button"
+              onClick={() =>
+                setRrMappings((prev) => [...prev, { emoji: '✨', roleId: roles[0]?.id ?? '' }])
+              }
+              className="inline-flex items-center gap-1 text-xs font-medium text-indigo-400 hover:text-indigo-300"
+            >
+              <Plus className="h-3.5 w-3.5" /> Add Emoji Role
+            </button>
+          )}
+        </div>
+
+        {rrMappings.map((m, idx) => (
+          <div key={idx} className="grid grid-cols-12 gap-2 items-center">
+            <input
+              value={m.emoji}
+              onChange={(e) =>
+                setRrMappings((prev) =>
+                  prev.map((item, i) => (i === idx ? { ...item, emoji: e.target.value } : item)),
+                )
+              }
+              placeholder="🎓 or <:name:id>"
+              className="obsidian-input col-span-4 rounded px-2.5 py-1.5 text-xs"
+            />
+            <select
+              value={m.roleId}
+              onChange={(e) =>
+                setRrMappings((prev) =>
+                  prev.map((item, i) => (i === idx ? { ...item, roleId: e.target.value } : item)),
+                )
+              }
+              className="obsidian-input col-span-7 rounded px-2.5 py-1.5 text-xs"
+            >
+              <option value="">Select Discord Role...</option>
+              {roles.map((r) => (
+                <option key={r.id} value={r.id}>
+                  @{r.name}
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              onClick={() => setRrMappings((prev) => prev.filter((_, i) => i !== idx))}
+              className="col-span-1 flex justify-center text-[#71717A] hover:text-rose-400"
+              aria-label="Remove mapping"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        ))}
+      </div>
+
+      <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+        <button
+          type="button"
+          disabled={rrBusy}
+          onClick={() => void handleSaveReactionPanel()}
+          className="inline-flex items-center gap-1.5 rounded-lg bg-[#5865F2] hover:bg-[#4752C4] px-4 py-2 text-xs font-semibold text-white transition"
+        >
+          <Send className="h-3.5 w-3.5" /> Sync Reactions to Message
+        </button>
+
+        {panels.length > 0 && (
+          <div className="flex flex-wrap gap-2">
+            {panels.map((p) => (
+              <div
+                key={p.messageId}
+                className="inline-flex items-center gap-2 rounded-lg bg-[#09090B] border border-white/[0.08] px-3 py-1.5 text-xs"
+              >
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRrName(p.name);
+                    setRrChannelId(p.channelId);
+                    setRrMessageId(p.messageId);
+                    setRrMode(p.mode);
+                    setRrMappings(p.mappings);
+                  }}
+                  className="text-[#F4F4F5] hover:text-indigo-400 font-medium"
+                >
+                  {p.name} ({p.mode})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleDeleteReactionPanel(p.messageId)}
+                  className="text-[#71717A] hover:text-rose-400"
+                  aria-label="Delete reaction panel"
+                >
+                  <Trash2 className="h-3 w-3" />
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
       </div>
     </div>
   );

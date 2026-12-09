@@ -1,4 +1,4 @@
-import { Client, GatewayIntentBits } from 'discord.js';
+import { Client, GatewayIntentBits, Partials } from 'discord.js';
 import type { Config } from '../config/index.js';
 import { registerEvents } from '../events/index.js';
 import { runStartupGuildDiagnostics } from '../events/ready.js';
@@ -66,8 +66,10 @@ export function createDiscordClient(): Client {
       GatewayIntentBits.GuildModeration,
       GatewayIntentBits.GuildVoiceStates,
       GatewayIntentBits.GuildMessages,
+      GatewayIntentBits.GuildMessageReactions,
       GatewayIntentBits.MessageContent,
     ],
+    partials: [Partials.Message, Partials.Channel, Partials.Reaction],
   });
 
   registerEvents(client);

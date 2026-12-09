@@ -170,6 +170,27 @@ export interface CustomMessageSelectMenu {
   options: CustomMessageSelectOption[];
 }
 
+export type SelfRoleMode = 'toggle' | 'unique' | 'verify';
+export type SelfRoleInputType = 'buttons' | 'reactions' | 'dropdown';
+
+export interface ReactionRoleMapping {
+  emoji: string;
+  roleId: string;
+  label?: string;
+}
+
+export interface ReactionRolePanelItem {
+  id: string;
+  guildId: string;
+  channelId: string;
+  messageId: string;
+  name: string;
+  inputType: SelfRoleInputType;
+  mode: SelfRoleMode;
+  mappings: ReactionRoleMapping[];
+  enabled: boolean;
+}
+
 export interface CustomMessageItem {
   id: string;
   name: string;
@@ -180,6 +201,8 @@ export interface CustomMessageItem {
     description: string;
     color?: string;
     footer?: string;
+    inputType?: SelfRoleInputType;
+    mode?: SelfRoleMode;
     buttons: CustomMessageButton[];
     selectMenu?: CustomMessageSelectMenu;
   };
