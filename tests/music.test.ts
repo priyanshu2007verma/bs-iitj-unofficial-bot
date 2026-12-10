@@ -5,15 +5,21 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { Collection } from 'discord.js';
 import {
   allocateWorkerFromPool,
+  assignInitialNodesForWorker,
   buildLavalinkNodeOptions,
   buildMusicPlayerCardPayload,
+  clearQuarantinedLavalinkNodes,
   discoverHealthyLavalinkNodes,
   getWorkerDeckPersona,
+  isLavalinkNodeQuarantined,
   MusicRepository,
   MusicService,
   nextLoopMode,
+  NODE_QUARANTINE_MS,
+  quarantineLavalinkNode,
   resolveWorkerBanner,
   rotateNodesForWorker,
+  shouldQuarantineLavalinkEvent,
   type MusicWorkerSlot,
 } from '../src/music/index.js';
 
@@ -419,5 +425,87 @@ describe('Diva-Style Single-Channel Music System', () => {
     expect(a1.status === 'ok' && a1.worker.id).toBe('worker-1');
     expect(a2.status === 'ok' && a2.worker.id).toBe('worker-2');
     expect(a3.status).toBe('ALL_WORKERS_BUSY');
+  });
+
+  it('quarantines nodes on 4000/429/proxy-close, skips probing them, and fails over to alternate node', async () => {
+    clearQuarantinedLavalinkNodes();
+
+    expect(shouldQuarantineLavalinkEvent({ code: 4000, reason: 'proxy-close' })).toBe(true);
+    expect(
+      shouldQuarantineLavalinkEvent({ reason: 'Too many websocket connections from this IP' }),
+    ).toBe(true);
+    expect(shouldQuarantineLavalinkEvent({ errorMessage: 'Unexpected server response: 429' })).toBe(
+      true,
+    );
+    expect(shouldQuarantineLavalinkEvent({ code: 1000, reason: 'Normal closure' })).toBe(false);
+
+    const now = 1_700_000_000_000;
+    quarantineLavalinkNode('bad-v4.example.com:443', NODE_QUARANTINE_MS, now);
+    quarantineLavalinkNode('lavalink-auto-bad-v4.example.com', NODE_QUARANTINE_MS, now);
+    expect(isLavalinkNodeQuarantined('bad-v4.example.com:443', now + 1000)).toBe(true);
+    expect(isLavalinkNodeQuarantined('bad-v4.example.com:443', now + NODE_QUARANTINE_MS + 1)).toBe(
+      false,
+    );
+
+    // Re-quarantine at current wall clock so discoverHealthyLavalinkNodes skips probing it
+    quarantineLavalinkNode('bad-v4.example.com:443');
+    quarantineLavalinkNode('lavalink-auto-bad-v4.example.com');
+
+    const probedUrls: string[] = [];
+    const fetchMock = vi.fn(async (url: string | URL) => {
+      const s = String(url);
+      if (s.includes('nodes.json')) {
+        return {
+          ok: true,
+          json: async () => [
+            { host: 'bad-v4.example.com', port: 443, password: 'pw1', secure: true, version: 'v4' },
+            { host: 'good-v4.example.com', port: 443, password: 'pw2', secure: true, version: 'v4' },
+          ],
+        } as Response;
+      }
+      probedUrls.push(s);
+      return {
+        ok: true,
+        text: async () => '4.0.8',
+      } as Response;
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const discovered = await discoverHealthyLavalinkNodes();
+    expect(probedUrls).toEqual(['https://good-v4.example.com:443/version']);
+    expect(discovered.map((n) => n.name)).toEqual(['lavalink-auto-good-v4.example.com']);
+
+    // Distinct initial node assignment prevents worker-1 & worker-2 from colliding
+    const twoNodes = [
+      { name: 'lavalink-primary', url: 'p:443', auth: 'a', secure: true },
+      { name: 'lavalink-auto-good-v4.example.com', url: 'good-v4.example.com:443', auth: 'pw2', secure: true },
+    ];
+    expect(assignInitialNodesForWorker(twoNodes, 0, 2).map((n) => n.name)).toEqual([
+      'lavalink-primary',
+    ]);
+    expect(assignInitialNodesForWorker(twoNodes, 1, 2).map((n) => n.name)).toEqual([
+      'lavalink-auto-good-v4.example.com',
+    ]);
+
+    // Failover adds the alternate healthy unquarantined node without re-adding the failed one
+    const addNode = vi.fn();
+    const service = new MusicService({} as MusicRepository);
+    const workerSlot = makeFakeWorker({ id: 'worker-1', isPrimary: false, guildId: '100' });
+    workerSlot.kazagumo = {
+      shoukaku: {
+        nodes: new Map(),
+        addNode,
+      },
+    } as never;
+
+    const chosen = await service.failoverWorkerNode(workerSlot, 'lavalink-primary');
+    expect(chosen?.name).toBe('lavalink-auto-good-v4.example.com');
+    expect(addNode).toHaveBeenCalledTimes(1);
+    expect(addNode).toHaveBeenCalledWith(
+      expect.objectContaining({ name: 'lavalink-auto-good-v4.example.com' }),
+    );
+
+    clearQuarantinedLavalinkNodes();
+    vi.unstubAllGlobals();
   });
 });

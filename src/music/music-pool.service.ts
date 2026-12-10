@@ -30,10 +30,77 @@ import {
   type WorkerSlotStatus,
 } from './types.js';
 
+export const NODE_QUARANTINE_MS = 600_000;
+export const WORKER_INIT_STAGGER_MS = 2_500;
+
+const quarantinedNodes = new Map<string, number>();
+
+export function quarantineLavalinkNode(
+  identifier: string,
+  durationMs = NODE_QUARANTINE_MS,
+  now = Date.now(),
+): void {
+  const key = identifier.trim().toLowerCase();
+  if (!key) return;
+  quarantinedNodes.set(key, now + durationMs);
+}
+
+export function isLavalinkNodeQuarantined(
+  identifier: string,
+  now = Date.now(),
+): boolean {
+  const key = identifier.trim().toLowerCase();
+  if (!key) return false;
+  const expiresAt = quarantinedNodes.get(key);
+  if (expiresAt === undefined) return false;
+  if (now >= expiresAt) {
+    quarantinedNodes.delete(key);
+    return false;
+  }
+  return true;
+}
+
+export function clearQuarantinedLavalinkNodes(): void {
+  quarantinedNodes.clear();
+}
+
+export function shouldQuarantineLavalinkEvent(params: {
+  code?: number;
+  reason?: string;
+  errorMessage?: string;
+}): boolean {
+  if (params.code === 4000) return true;
+  const reason = (params.reason ?? '').toLowerCase();
+  const errMsg = (params.errorMessage ?? '').toLowerCase();
+  return (
+    reason.includes('proxy-close') ||
+    reason.includes('too many websocket connections') ||
+    errMsg.includes('429') ||
+    errMsg.includes('proxy-close') ||
+    errMsg.includes('too many websocket connections')
+  );
+}
+
 export function rotateNodesForWorker<T>(nodes: T[], workerIndex: number): T[] {
   if (nodes.length <= 1) return [...nodes];
   const offset = ((workerIndex % nodes.length) + nodes.length) % nodes.length;
   return [...nodes.slice(offset), ...nodes.slice(0, offset)];
+}
+
+export function assignInitialNodesForWorker(
+  nodes: LavalinkNodeConfig[],
+  workerIndex: number,
+  totalWorkers: number,
+): LavalinkNodeConfig[] {
+  const healthy = nodes.filter(
+    (n) => !isLavalinkNodeQuarantined(n.name) && !isLavalinkNodeQuarantined(n.url),
+  );
+  if (healthy.length === 0) return [];
+  if (totalWorkers > 1 && healthy.length >= totalWorkers) {
+    const distinct = healthy[workerIndex % healthy.length]!;
+    return [distinct];
+  }
+  return rotateNodesForWorker(healthy, workerIndex);
 }
 
 export interface WorkerDeckPersona {
@@ -153,7 +220,9 @@ export async function discoverHealthyLavalinkNodes(primaryConfig?: {
   LAVALINK_SECURE?: boolean;
   LAVALINK_FALLBACK_NODES?: string;
 }): Promise<LavalinkNodeConfig[]> {
-  const configured = primaryConfig ? buildLavalinkNodeOptions(primaryConfig) : [];
+  const configured = (primaryConfig ? buildLavalinkNodeOptions(primaryConfig) : []).filter(
+    (n) => !isLavalinkNodeQuarantined(n.name) && !isLavalinkNodeQuarantined(n.url),
+  );
   const seenUrls = new Set(configured.map((n) => n.url));
   const verified: LavalinkNodeConfig[] = [...configured];
 
@@ -200,7 +269,14 @@ export async function discoverHealthyLavalinkNodes(primaryConfig?: {
         const auth = String(c.password);
         const secure = Boolean(c.secure);
         const url = `${host}:${port}`;
-        if (seenUrls.has(url)) return null;
+        const autoName = `lavalink-auto-${host}`;
+        if (
+          seenUrls.has(url) ||
+          isLavalinkNodeQuarantined(url) ||
+          isLavalinkNodeQuarantined(autoName)
+        ) {
+          return null;
+        }
 
         const protocol = secure ? 'https' : 'http';
         try {
@@ -211,7 +287,7 @@ export async function discoverHealthyLavalinkNodes(primaryConfig?: {
           if (!probe.ok) return null;
           const versionText = (await probe.text()).trim();
           if (!versionText.startsWith('4')) return null;
-          return { name: `lavalink-auto-${host}`, url, auth, secure };
+          return { name: autoName, url, auth, secure };
         } catch {
           return null;
         }
@@ -498,6 +574,8 @@ export class MusicService {
   private readonly panelMessageIds = new Map<string, { channelId: string; messageId: string }>();
   private readonly cardUpdateLocks = new Map<string, Promise<void>>();
   private readonly idleTimers = new Map<string, NodeJS.Timeout>();
+  private readonly failoverInFlight = new Set<string>();
+  private readonly nodeUrlByName = new Map<string, string>();
   private primaryClient: Client | null = null;
   private lastConfig: Config | null = null;
   private lavalinkConfigured = false;
@@ -542,13 +620,14 @@ export class MusicService {
       .filter(Boolean);
 
     let nodeRotationIndex = 0;
+    const totalWorkers = (this.usePrimaryBot ? 1 : 0) + extraTokens.length;
 
     if (this.usePrimaryBot) {
       const primarySlot = this.createWorkerSlot(
         'primary',
         primaryClient,
         true,
-        rotateNodesForWorker(nodeOpts, nodeRotationIndex++),
+        assignInitialNodesForWorker(nodeOpts, nodeRotationIndex++, totalWorkers),
       );
       primarySlot.ready = primaryClient.isReady();
       this.workers.push(primarySlot);
@@ -560,6 +639,10 @@ export class MusicService {
     }
 
     for (let i = 0; i < extraTokens.length; i++) {
+      if (i > 0 || this.usePrimaryBot) {
+        await new Promise((r) => setTimeout(r, WORKER_INIT_STAGGER_MS));
+      }
+
       const token = extraTokens[i]!;
       const workerClient = new Client({
         intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildVoiceStates],
@@ -568,7 +651,7 @@ export class MusicService {
         `worker-${i + 1}`,
         workerClient,
         false,
-        rotateNodesForWorker(nodeOpts, nodeRotationIndex++),
+        assignInitialNodesForWorker(nodeOpts, nodeRotationIndex++, totalWorkers),
       );
       this.workers.push(slot);
 
@@ -645,10 +728,42 @@ export class MusicService {
       nodes,
       {
         moveOnDisconnect: true,
-        reconnectTries: 3,
-        reconnectInterval: 4000,
+        reconnectTries: 2,
+        reconnectInterval: 15_000,
+        restTimeout: 15_000,
       },
     );
+
+    for (const n of nodes) {
+      this.nodeUrlByName.set(n.name, n.url);
+    }
+
+    const handleQuarantineAndFailover = (
+      name: string,
+      details: { code?: number; reason?: string; errorMessage?: string },
+    ) => {
+      if (!shouldQuarantineLavalinkEvent(details)) return;
+      quarantineLavalinkNode(name);
+      const nodeUrl = this.nodeUrlByName.get(name);
+      if (nodeUrl) quarantineLavalinkNode(nodeUrl);
+
+      logger.warn(`[MUSIC] Quarantined Lavalink node ${name} for 10m`, {
+        workerId: id,
+        code: details.code,
+        reason: details.reason,
+        error: details.errorMessage,
+      });
+
+      try {
+        if (typeof kazagumo.shoukaku.removeNode === 'function') {
+          kazagumo.shoukaku.removeNode(name, 'Quarantined due to 4000/429 rate-limit');
+        }
+      } catch {
+        // ignore if already removed
+      }
+
+      void this.failoverWorkerNode(slot, name);
+    };
 
     const connectTimeout = setTimeout(() => {
       if (!slot.lavalinkConnected) {
@@ -677,6 +792,7 @@ export class MusicService {
         slot.lastError = `Closed (${code}): ${reason || 'disconnected'}`;
       }
       logger.warn(`[MUSIC] Lavalink node closed for ${id}`, { node: name, code, reason });
+      handleQuarantineAndFailover(name, { code, reason });
     });
 
     kazagumo.shoukaku.on('disconnect', (name, count) => {
@@ -694,6 +810,7 @@ export class MusicService {
         node: name,
         error: error.message,
       });
+      handleQuarantineAndFailover(name, { errorMessage: error.message });
     });
 
     kazagumo.on('playerStart', async (player) => {
@@ -1291,6 +1408,47 @@ export class MusicService {
     };
   }
 
+  async failoverWorkerNode(slot: MusicWorkerSlot, failedNodeName: string): Promise<LavalinkNodeConfig | null> {
+    if (!slot.kazagumo || this.failoverInFlight.has(slot.id)) {
+      return null;
+    }
+
+    this.failoverInFlight.add(slot.id);
+    try {
+      const discovered = await discoverHealthyLavalinkNodes(this.lastConfig ?? undefined);
+      const usedNodeNames = new Set<string>();
+      for (const w of this.workers) {
+        for (const n of w.connectedNodes) usedNodeNames.add(n);
+      }
+
+      const candidates = discovered.filter(
+        (n) =>
+          n.name !== failedNodeName &&
+          !isLavalinkNodeQuarantined(n.name) &&
+          !isLavalinkNodeQuarantined(n.url),
+      );
+      const nextNode =
+        candidates.find((n) => !usedNodeNames.has(n.name)) ?? candidates[0] ?? null;
+
+      if (!nextNode) {
+        slot.lastError = `No healthy unquarantined Lavalink nodes available after ${failedNodeName} failed`;
+        return null;
+      }
+
+      if (!slot.kazagumo.shoukaku.nodes.has(nextNode.name)) {
+        this.nodeUrlByName.set(nextNode.name, nextNode.url);
+        slot.kazagumo.shoukaku.addNode(nextNode);
+        logger.info(`[MUSIC] Failed over ${slot.id} to alternate Lavalink node`, {
+          previousNode: failedNodeName,
+          nextNode: nextNode.name,
+        });
+      }
+      return nextNode;
+    } finally {
+      this.failoverInFlight.delete(slot.id);
+    }
+  }
+
   async reconnectLavalinkNodes(): Promise<{ nodesFound: number; nodeNames: string[] }> {
     const discovered = await discoverHealthyLavalinkNodes(this.lastConfig ?? undefined);
     if (discovered.length === 0) {
@@ -1305,8 +1463,9 @@ export class MusicService {
     this.lavalinkConfigured = true;
     this.workers.forEach((w, idx) => {
       if (!w.kazagumo) return;
-      for (const node of rotateNodesForWorker(discovered, idx)) {
+      for (const node of assignInitialNodesForWorker(discovered, idx, this.workers.length)) {
         if (!w.kazagumo.shoukaku.nodes.has(node.name)) {
+          this.nodeUrlByName.set(node.name, node.url);
           w.kazagumo.shoukaku.addNode(node);
         }
       }
