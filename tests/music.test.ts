@@ -11,6 +11,7 @@ import {
   clearQuarantinedLavalinkNodes,
   discoverHealthyLavalinkNodes,
   getWorkerDeckPersona,
+  hasConnectedShoukakuNode,
   isLavalinkNodeQuarantined,
   MusicRepository,
   MusicService,
@@ -391,9 +392,24 @@ describe('Diva-Style Single-Channel Music System', () => {
       LAVALINK_SECURE: true,
     });
 
+    // Auto-discovered healthy nodes are prioritized over static lavalink-primary
     expect(nodes).toEqual([
-      { name: 'lavalink-primary', url: 'primary.example.com:443', auth: 'secret', secure: true },
       { name: 'lavalink-auto-live-v4.example.com', url: 'live-v4.example.com:443', auth: 'pw1', secure: true },
+    ]);
+
+    // When auto-discovery returns zero healthy nodes, lavalink-primary is used as last-resort fallback
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => ({ ok: false }) as Response),
+    );
+    const fallbackOnly = await discoverHealthyLavalinkNodes({
+      LAVALINK_HOST: 'primary.example.com',
+      LAVALINK_PORT: 443,
+      LAVALINK_PASSWORD: 'secret',
+      LAVALINK_SECURE: true,
+    });
+    expect(fallbackOnly).toEqual([
+      { name: 'lavalink-primary', url: 'primary.example.com:443', auth: 'secret', secure: true },
     ]);
 
     vi.unstubAllGlobals();
@@ -506,6 +522,125 @@ describe('Diva-Style Single-Channel Music System', () => {
     );
 
     clearQuarantinedLavalinkNodes();
+    vi.unstubAllGlobals();
+  });
+
+  it('prevents No node found: attaches alternate before removing failing node, prefers connected workers, and handles on-demand failover', async () => {
+    clearQuarantinedLavalinkNodes();
+
+    // 1. allocateWorkerFromPool prefers worker with CONNECTED Shoukaku node (state === 1)
+    const guildId = '100000000000000001';
+    const disconnectedWorker = makeFakeWorker({ id: 'worker-1', isPrimary: false, guildId });
+    disconnectedWorker.lavalinkConnected = false;
+    disconnectedWorker.kazagumo = {
+      shoukaku: { nodes: new Map([['n1', { state: 0 }]]) },
+    } as never;
+
+    const connectedWorker = makeFakeWorker({ id: 'worker-2', isPrimary: false, guildId });
+    connectedWorker.lavalinkConnected = true;
+    connectedWorker.kazagumo = {
+      shoukaku: { nodes: new Map([['n2', { state: 1 }]]) },
+    } as never;
+
+    expect(hasConnectedShoukakuNode(disconnectedWorker)).toBe(false);
+    expect(hasConnectedShoukakuNode(connectedWorker)).toBe(true);
+
+    const alloc = allocateWorkerFromPool([disconnectedWorker, connectedWorker], guildId, 'vc-1');
+    expect(alloc.status === 'ok' && alloc.worker.id).toBe('worker-2');
+
+    // 2. failoverWorkerNode attaches alternate BEFORE removing failing node, and never leaves 0 nodes
+    const nodesMap = new Map<string, { state: number }>([['lavalink-primary', { state: 2 }]]);
+    const callOrder: string[] = [];
+    const service = new MusicService({} as MusicRepository);
+    const slot = makeFakeWorker({ id: 'worker-1', isPrimary: false, guildId });
+    slot.kazagumo = {
+      shoukaku: {
+        nodes: nodesMap,
+        addNode: vi.fn((n: { name: string }) => {
+          callOrder.push(`add:${n.name}`);
+          nodesMap.set(n.name, { state: 1 });
+        }),
+        removeNode: vi.fn((name: string) => {
+          callOrder.push(`remove:${name}`);
+          nodesMap.delete(name);
+        }),
+      },
+    } as never;
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string | URL) => {
+        if (String(url).includes('nodes.json')) {
+          return {
+            ok: true,
+            json: async () => [
+              { host: 'alt-v4.example.com', port: 443, password: 'pw', secure: true, version: 'v4' },
+            ],
+          } as Response;
+        }
+        return { ok: true, text: async () => '4.0.8' } as Response;
+      }),
+    );
+
+    await service.failoverWorkerNode(slot, 'lavalink-primary');
+    expect(callOrder).toEqual(['add:lavalink-auto-alt-v4.example.com', 'remove:lavalink-primary']);
+    expect(nodesMap.size).toBe(1);
+
+    // When discovery fails completely, do not remove the last remaining node (size stays 1, not 0)
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => ({ ok: false }) as Response),
+    );
+    await service.failoverWorkerNode(slot, 'lavalink-auto-alt-v4.example.com');
+    expect(nodesMap.size).toBe(1);
+
+    // 3. handleRequestChannelMessage catches createPlayer "No node found" cleanly without crashing
+    const fakeRepo = {
+      getMusicConfig: vi.fn().mockResolvedValue({
+        guildId,
+        enabled: true,
+        requestChannelId: '500000000000000001',
+        djRoleId: null,
+        defaultVolume: 80,
+        maxQueueSize: 100,
+        idleDisconnectSeconds: 120,
+        deleteUserMessages: false,
+        updatedBy: null,
+        updatedAt: new Date(),
+      }),
+    } as unknown as MusicRepository;
+
+    const crashGuardService = new MusicService(fakeRepo);
+    (crashGuardService as unknown as { lavalinkConfigured: boolean }).lavalinkConfigured = true;
+    const buggyWorker = makeFakeWorker({ id: 'worker-1', isPrimary: false, guildId });
+    buggyWorker.kazagumo = {
+      shoukaku: {
+        nodes: new Map([['n1', { state: 1 }]]),
+        addNode: vi.fn(),
+        removeNode: vi.fn(),
+      },
+      getPlayer: vi.fn().mockReturnValue(null),
+      createPlayer: vi.fn().mockRejectedValue(new Error('No node found')),
+    } as never;
+    (crashGuardService as unknown as { workers: MusicWorkerSlot[] }).workers = [buggyWorker];
+
+    const sendMock = vi.fn().mockResolvedValue({ delete: vi.fn().mockResolvedValue(undefined) });
+    const handled = await crashGuardService.handleRequestChannelMessage({
+      guild: { id: guildId },
+      guildId,
+      channelId: '500000000000000001',
+      channel: { send: sendMock },
+      content: 'test song',
+      author: { id: '200000000000000001', bot: false },
+      member: { voice: { channel: { id: '700000000000000001' } } },
+      webhookId: null,
+      system: false,
+    } as never);
+
+    expect(handled).toBe(true);
+    expect(buggyWorker.activeGuildId).toBeNull();
+    expect(buggyWorker.activeVoiceChannelId).toBeNull();
+
     vi.unstubAllGlobals();
   });
 });

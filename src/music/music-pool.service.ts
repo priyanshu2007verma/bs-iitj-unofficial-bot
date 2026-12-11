@@ -219,88 +219,93 @@ export async function discoverHealthyLavalinkNodes(primaryConfig?: {
   LAVALINK_PASSWORD?: string;
   LAVALINK_SECURE?: boolean;
   LAVALINK_FALLBACK_NODES?: string;
+  LAVALINK_AUTO_DISCOVER?: boolean;
 }): Promise<LavalinkNodeConfig[]> {
+  const autoDiscover = primaryConfig?.LAVALINK_AUTO_DISCOVER !== false;
   const configured = (primaryConfig ? buildLavalinkNodeOptions(primaryConfig) : []).filter(
     (n) => !isLavalinkNodeQuarantined(n.name) && !isLavalinkNodeQuarantined(n.url),
   );
-  const seenUrls = new Set(configured.map((n) => n.url));
-  const verified: LavalinkNodeConfig[] = [...configured];
+  const primaryNodes = configured.filter((n) => n.name === 'lavalink-primary');
+  const fallbackNodes = configured.filter((n) => n.name !== 'lavalink-primary');
+
+  if (!autoDiscover) {
+    return configured;
+  }
+
+  const seenUrls = new Set<string>();
+  const autoNodes: LavalinkNodeConfig[] = [];
 
   try {
     const dirRes = await fetch('https://lavalink-list-api.pages.dev/nodes.json', {
       signal: AbortSignal.timeout(3000),
     });
-    if (!dirRes.ok) {
-      return verified;
-    }
+    if (dirRes.ok) {
+      const rawJson = (await dirRes.json()) as
+        | PublicLavalinkNodeEntry[]
+        | { nodes?: PublicLavalinkNodeEntry[] };
+      const entries = Array.isArray(rawJson)
+        ? rawJson
+        : Array.isArray(rawJson?.nodes)
+          ? rawJson.nodes
+          : [];
 
-    const rawJson = (await dirRes.json()) as
-      | PublicLavalinkNodeEntry[]
-      | { nodes?: PublicLavalinkNodeEntry[] };
-    const entries = Array.isArray(rawJson)
-      ? rawJson
-      : Array.isArray(rawJson?.nodes)
-        ? rawJson.nodes
-        : [];
+      const candidates = entries
+        .filter((n) => {
+          const ver = String(n.version ?? '').toLowerCase();
+          const port = Number(n.port);
+          return (
+            (ver === 'v4' || ver.startsWith('4')) &&
+            Boolean(n.host) &&
+            Boolean(n.password) &&
+            Number.isFinite(port) &&
+            port > 0
+          );
+        })
+        .sort((a, b) => {
+          const aPref = PREFERRED_LAVALINK_PORTS.has(Number(a.port)) ? 0 : 1;
+          const bPref = PREFERRED_LAVALINK_PORTS.has(Number(b.port)) ? 0 : 1;
+          return aPref - bPref;
+        })
+        .slice(0, 12);
 
-    const candidates = entries
-      .filter((n) => {
-        const ver = String(n.version ?? '').toLowerCase();
-        const port = Number(n.port);
-        return (
-          (ver === 'v4' || ver.startsWith('4')) &&
-          Boolean(n.host) &&
-          Boolean(n.password) &&
-          Number.isFinite(port) &&
-          port > 0
-        );
-      })
-      .sort((a, b) => {
-        const aPref = PREFERRED_LAVALINK_PORTS.has(Number(a.port)) ? 0 : 1;
-        const bPref = PREFERRED_LAVALINK_PORTS.has(Number(b.port)) ? 0 : 1;
-        return aPref - bPref;
-      })
-      .slice(0, 12);
+      const probeResults = await Promise.all(
+        candidates.map(async (c): Promise<LavalinkNodeConfig | null> => {
+          const host = String(c.host).trim();
+          const port = Number(c.port);
+          const auth = String(c.password);
+          const secure = Boolean(c.secure);
+          const url = `${host}:${port}`;
+          const autoName = `lavalink-auto-${host}`;
+          if (
+            seenUrls.has(url) ||
+            isLavalinkNodeQuarantined(url) ||
+            isLavalinkNodeQuarantined(autoName)
+          ) {
+            return null;
+          }
 
-    const probeResults = await Promise.all(
-      candidates.map(async (c): Promise<LavalinkNodeConfig | null> => {
-        const host = String(c.host).trim();
-        const port = Number(c.port);
-        const auth = String(c.password);
-        const secure = Boolean(c.secure);
-        const url = `${host}:${port}`;
-        const autoName = `lavalink-auto-${host}`;
-        if (
-          seenUrls.has(url) ||
-          isLavalinkNodeQuarantined(url) ||
-          isLavalinkNodeQuarantined(autoName)
-        ) {
-          return null;
-        }
+          const protocol = secure ? 'https' : 'http';
+          try {
+            const probe = await fetch(`${protocol}://${url}/version`, {
+              headers: { Authorization: auth },
+              signal: AbortSignal.timeout(2500),
+            });
+            if (!probe.ok) return null;
+            const versionText = (await probe.text()).trim();
+            if (!versionText.startsWith('4')) return null;
+            return { name: autoName, url, auth, secure };
+          } catch {
+            return null;
+          }
+        }),
+      );
 
-        const protocol = secure ? 'https' : 'http';
-        try {
-          const probe = await fetch(`${protocol}://${url}/version`, {
-            headers: { Authorization: auth },
-            signal: AbortSignal.timeout(2500),
-          });
-          if (!probe.ok) return null;
-          const versionText = (await probe.text()).trim();
-          if (!versionText.startsWith('4')) return null;
-          return { name: autoName, url, auth, secure };
-        } catch {
-          return null;
-        }
-      }),
-    );
-
-    let added = 0;
-    for (const node of probeResults) {
-      if (!node || seenUrls.has(node.url)) continue;
-      seenUrls.add(node.url);
-      verified.push(node);
-      added++;
-      if (added >= 4) break;
+      for (const node of probeResults) {
+        if (!node || seenUrls.has(node.url)) continue;
+        seenUrls.add(node.url);
+        autoNodes.push(node);
+        if (autoNodes.length >= 4) break;
+      }
     }
   } catch (err) {
     logger.warn('[MUSIC] Public Lavalink node discovery failed', {
@@ -308,7 +313,19 @@ export async function discoverHealthyLavalinkNodes(primaryConfig?: {
     });
   }
 
-  return verified;
+  if (autoNodes.length > 0) {
+    const merged = [...autoNodes];
+    for (const fb of fallbackNodes) {
+      if (!seenUrls.has(fb.url)) {
+        seenUrls.add(fb.url);
+        merged.push(fb);
+      }
+    }
+    return merged;
+  }
+
+  // Only use static lavalink-primary as last-resort fallback if auto-discovery returned zero healthy nodes
+  return [...fallbackNodes, ...primaryNodes];
 }
 
 export function buildLavalinkNodeOptions(config: {
@@ -371,6 +388,19 @@ export type WorkerAllocationResult =
   | { status: 'ok'; worker: MusicWorkerSlot }
   | { status: 'ALL_WORKERS_BUSY'; busyVoiceChannels: string[] };
 
+export function hasConnectedShoukakuNode(worker: MusicWorkerSlot): boolean {
+  const nodesMap = worker.kazagumo?.shoukaku?.nodes;
+  if (nodesMap && typeof nodesMap.values === 'function') {
+    for (const node of nodesMap.values()) {
+      if ((node as { state?: number }).state === 1) {
+        return true;
+      }
+    }
+    return false;
+  }
+  return worker.lavalinkConnected;
+}
+
 export function allocateWorkerFromPool(
   workers: MusicWorkerSlot[],
   guildId: string,
@@ -384,7 +414,8 @@ export function allocateWorkerFromPool(
     return { status: 'ok', worker: existing };
   }
 
-  // 2. Pick first idle worker in this guild, preferring dedicated companion bots before Primary Bot
+  // 2. Pick first idle worker in this guild, preferring workers with a CONNECTED Shoukaku node,
+  //    then dedicated companion bots before Primary Bot.
   const idleCandidates = workers
     .filter(
       (w) =>
@@ -392,7 +423,12 @@ export function allocateWorkerFromPool(
         !w.activeVoiceChannelId &&
         Boolean(w.client.guilds?.cache?.has(guildId)),
     )
-    .sort((a, b) => Number(a.isPrimary) - Number(b.isPrimary));
+    .sort((a, b) => {
+      const aConn = hasConnectedShoukakuNode(a) ? 0 : 1;
+      const bConn = hasConnectedShoukakuNode(b) ? 0 : 1;
+      if (aConn !== bConn) return aConn - bConn;
+      return Number(a.isPrimary) - Number(b.isPrimary);
+    });
 
   const chosen = idleCandidates[0];
   if (chosen) {
@@ -743,6 +779,10 @@ export class MusicService {
       details: { code?: number; reason?: string; errorMessage?: string },
     ) => {
       if (!shouldQuarantineLavalinkEvent(details)) return;
+      if (this.failoverInFlight.has(slot.id) || isLavalinkNodeQuarantined(name)) {
+        return;
+      }
+
       quarantineLavalinkNode(name);
       const nodeUrl = this.nodeUrlByName.get(name);
       if (nodeUrl) quarantineLavalinkNode(nodeUrl);
@@ -753,14 +793,6 @@ export class MusicService {
         reason: details.reason,
         error: details.errorMessage,
       });
-
-      try {
-        if (typeof kazagumo.shoukaku.removeNode === 'function') {
-          kazagumo.shoukaku.removeNode(name, 'Quarantined due to 4000/429 rate-limit');
-        }
-      } catch {
-        // ignore if already removed
-      }
 
       void this.failoverWorkerNode(slot, name);
     };
@@ -1077,25 +1109,53 @@ export class MusicService {
     }
 
     const { worker } = alloc;
-    if (!worker.kazagumo || !worker.lavalinkConnected) {
+    if (!worker.kazagumo) {
       worker.activeGuildId = null;
       worker.activeVoiceChannelId = null;
       await this.sendTempNotice(
         message.channel,
-        '↻ Music node is reconnecting to Lavalink. Please try again in a few seconds.',
+        '↻ Music node is initializing. Please try again in a few seconds.',
       );
       return true;
     }
 
+    if (!hasConnectedShoukakuNode(worker)) {
+      await this.failoverWorkerNode(worker, worker.connectedNode ?? 'lavalink-primary');
+      if (!hasConnectedShoukakuNode(worker)) {
+        worker.activeGuildId = null;
+        worker.activeVoiceChannelId = null;
+        await this.sendTempNotice(
+          message.channel,
+          '↻ Music node is reconnecting to Lavalink. Please try again in a few seconds.',
+        );
+        return true;
+      }
+    }
+
     let player = worker.kazagumo.getPlayer(message.guildId);
     if (!player) {
-      player = await worker.kazagumo.createPlayer({
-        guildId: message.guildId,
-        voiceId: vc.id,
-        textId: message.channelId,
-        deaf: true,
-        volume: cfg.defaultVolume,
-      });
+      try {
+        player = await worker.kazagumo.createPlayer({
+          guildId: message.guildId,
+          voiceId: vc.id,
+          textId: message.channelId,
+          deaf: true,
+          volume: cfg.defaultVolume,
+        });
+      } catch (err) {
+        logger.warn('[MUSIC] Failed to create player', {
+          workerId: worker.id,
+          guildId: message.guildId,
+          error: err instanceof Error ? err.message : String(err),
+        });
+        worker.activeGuildId = null;
+        worker.activeVoiceChannelId = null;
+        await this.sendTempNotice(
+          message.channel,
+          '↻ No connected Lavalink node available right now. Switching nodes — please try again in a few seconds.',
+        );
+        return true;
+      }
     }
 
     const isUrl = /^https?:\/\//i.test(rawQuery);
@@ -1427,21 +1487,45 @@ export class MusicService {
           !isLavalinkNodeQuarantined(n.name) &&
           !isLavalinkNodeQuarantined(n.url),
       );
-      const nextNode =
+      let nextNode =
         candidates.find((n) => !usedNodeNames.has(n.name)) ?? candidates[0] ?? null;
 
-      if (!nextNode) {
-        slot.lastError = `No healthy unquarantined Lavalink nodes available after ${failedNodeName} failed`;
-        return null;
+      // Ensure shoukaku.nodes is never left empty: fall back to configured static nodes if discovery yielded nothing
+      if (!nextNode && this.lastConfig) {
+        const staticFallbacks = buildLavalinkNodeOptions(this.lastConfig);
+        nextNode =
+          staticFallbacks.find((n) => n.name !== failedNodeName) ?? staticFallbacks[0] ?? null;
       }
 
-      if (!slot.kazagumo.shoukaku.nodes.has(nextNode.name)) {
+      if (nextNode && !slot.kazagumo.shoukaku.nodes.has(nextNode.name)) {
         this.nodeUrlByName.set(nextNode.name, nextNode.url);
         slot.kazagumo.shoukaku.addNode(nextNode);
         logger.info(`[MUSIC] Failed over ${slot.id} to alternate Lavalink node`, {
           previousNode: failedNodeName,
           nextNode: nextNode.name,
         });
+      }
+
+      // Only remove the failing node after another node exists in Shoukaku so nodes.size is never 0
+      if (
+        failedNodeName &&
+        slot.kazagumo.shoukaku.nodes.has(failedNodeName) &&
+        slot.kazagumo.shoukaku.nodes.size > 1
+      ) {
+        try {
+          if (typeof slot.kazagumo.shoukaku.removeNode === 'function') {
+            slot.kazagumo.shoukaku.removeNode(
+              failedNodeName,
+              'Quarantined due to 4000/429 rate-limit',
+            );
+          }
+        } catch {
+          // ignore if already removed
+        }
+      }
+
+      if (!nextNode) {
+        slot.lastError = `No healthy unquarantined Lavalink nodes available after ${failedNodeName} failed`;
       }
       return nextNode;
     } finally {

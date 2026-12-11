@@ -164,6 +164,12 @@ export const configSchema = z
       (val) => (val === '' || val === undefined ? undefined : val),
       z.string().optional(),
     ),
+    LAVALINK_AUTO_DISCOVER: z
+      .preprocess(
+        (val) => (val === undefined || val === '' ? true : String(val).toLowerCase() !== 'false'),
+        z.boolean(),
+      )
+      .default(true),
     MUSIC_WORKER_TOKENS: z.preprocess(
       (val) => (val === '' || val === undefined ? undefined : val),
       z.string().optional(),
