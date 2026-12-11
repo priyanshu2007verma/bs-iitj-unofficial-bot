@@ -11,6 +11,7 @@ export type TabId =
   | 'temp-voice'
   | 'tickets'
   | 'music'
+  | 'proxy'
   | 'messages'
   | 'modules'
   | 'roles'

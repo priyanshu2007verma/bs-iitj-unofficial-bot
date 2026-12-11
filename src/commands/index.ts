@@ -50,6 +50,7 @@ import { cipherCommand, cipherDefinition } from './cipher.js';
 import { modCommand, modDefinition } from './mod.js';
 import { stickyCommand, stickyDefinition } from './sticky.js';
 import { reactionroleCommand, reactionroleDefinition } from './reactionrole.js';
+import { proxyCommand, proxyDefinition } from './proxy.js';
 import { moderationCommands, moderationDefinitions } from './moderation/index.js';
 
 export * from './types.js';
@@ -169,6 +170,7 @@ export const commands: Command[] = [
   modCommand,
   stickyCommand,
   reactionroleCommand,
+  proxyCommand,
   ...moderationCommands,
 ];
 
@@ -222,6 +224,7 @@ export const baseCommandDefinitions: CommandDefinition[] = [
   modDefinition,
   stickyDefinition,
   reactionroleDefinition,
+  proxyDefinition,
   ...moderationDefinitions,
 ];
 

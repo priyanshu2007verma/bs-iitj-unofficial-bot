@@ -10,6 +10,7 @@ import {
   Mic,
   Music,
   Pin,
+  Scale,
   Shield,
   Sliders,
   Terminal,
@@ -33,6 +34,7 @@ import { ModulesPage } from './pages/ModulesPage';
 import { MusicPage } from './pages/MusicPage';
 import { OverviewPage } from './pages/OverviewPage';
 import { PersonalPage } from './pages/PersonalPage';
+import { ProxyPage } from './pages/ProxyPage';
 import { ResourcesPage } from './pages/ResourcesPage';
 import { RolesPage } from './pages/RolesPage';
 import { ServerLogsPage } from './pages/ServerLogsPage';
@@ -99,6 +101,11 @@ const PAGE_META: Record<TabId, { group: string; title: string; subtitle: string 
     group: 'Automation',
     title: 'Music System',
     subtitle: 'Diva-style single-channel requests with multi-bot voice worker pool',
+  },
+  proxy: {
+    group: 'Community',
+    title: 'Proxy & Appeals',
+    subtitle: 'Manage proxy board routing, reliability scores, and no-show appeals',
   },
   messages: {
     group: 'Automation',
@@ -305,6 +312,13 @@ export default function App() {
         badge: overview?.pendingReviews ? String(overview.pendingReviews) : undefined,
         visible: Boolean(user?.isStaff),
       },
+      {
+        id: 'proxy',
+        label: 'Proxy & Appeals',
+        group: 'COMMUNITY',
+        icon: Scale,
+        visible: Boolean(user?.isStaff),
+      },
       { id: 'me', label: 'Bucks & Cipher', group: 'PERSONAL', icon: User, visible: true },
       { id: 'leaderboard', label: 'Leaderboard', group: 'PERSONAL', icon: Trophy, visible: true },
     ],
@@ -388,6 +402,9 @@ export default function App() {
           {activeTab === 'roles' && user.isFounder && <RolesPage onToast={pushToast} />}
           {activeTab === 'members' && isControlAdmin && <MembersPage onToast={pushToast} />}
           {activeTab === 'resources' && user.isStaff && <ResourcesPage onToast={pushToast} />}
+          {activeTab === 'proxy' && user.isStaff && (
+            <ProxyPage isControlAdmin={isControlAdmin} onToast={pushToast} />
+          )}
           {activeTab === 'me' && <PersonalPage onToast={pushToast} />}
           {activeTab === 'leaderboard' && <LeaderboardPage />}
         </main>

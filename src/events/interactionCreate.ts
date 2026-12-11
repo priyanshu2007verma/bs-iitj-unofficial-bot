@@ -24,6 +24,7 @@ import {
   MembershipCampaignService,
 } from '../membership-campaign/index.js';
 import { GamesService, getActiveGamesService } from '../games/index.js';
+import { ProxyService } from '../proxy/index.js';
 import {
   CIPHER_MODAL_ID,
   handleCipherButtonInteraction,
@@ -511,6 +512,12 @@ export function registerInteractionCreateEvent(client: Client): void {
         if (interaction.customId.startsWith('game:')) {
           const gamesService = getActiveGamesService() ?? new GamesService();
           await gamesService.handleButtonInteraction(interaction);
+          return;
+        }
+
+        // Handle Appeal-Based Proxy System interactive buttons (proxy:*)
+        if (interaction.customId.startsWith('proxy:')) {
+          await new ProxyService().handleButtonInteraction(interaction);
           return;
         }
 

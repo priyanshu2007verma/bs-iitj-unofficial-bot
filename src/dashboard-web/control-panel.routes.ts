@@ -53,6 +53,12 @@ import {
   ReactionRoleRepository,
 } from '../reaction-roles/index.js';
 import {
+  ProxyAppealReviewSchema,
+  ProxyConfigUpdateSchema,
+  ProxyRepository,
+  ProxyService,
+} from '../proxy/index.js';
+import {
   ControlPanelRepository,
   type CustomMessagePayload,
 } from './control-panel.repository.js';
@@ -2187,6 +2193,118 @@ export async function handleControlPanelRoutes(params: {
     });
 
     sendJson(res, 200, { ok: deleted });
+    return true;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Appeal-Based Proxy System API
+  // ---------------------------------------------------------------------------
+  if (pathname === '/api/proxy' && method === 'GET') {
+    if (!auth.isStaff) {
+      sendJson(res, 403, { error: 'Forbidden: Staff role required.' });
+      return true;
+    }
+
+    const proxyRepo = new ProxyRepository(pool);
+    const [config, requests, appeals, stats, channels] = await Promise.all([
+      proxyRepo.getConfig(guildId),
+      proxyRepo.listRequests(guildId, 50),
+      proxyRepo.listAppeals(guildId, 50),
+      proxyRepo.listStats(guildId, 50),
+      Promise.resolve(
+        (() => {
+          const g = client.guilds.cache.get(guildId);
+          return g
+            ? Array.from(g.channels.cache.values())
+                .filter((c) => c.type === ChannelType.GuildText || c.type === ChannelType.GuildAnnouncement)
+                .map((c) => ({ id: c.id, name: c.name }))
+                .sort((a, b) => a.name.localeCompare(b.name))
+            : [];
+        })(),
+      ),
+    ]);
+
+    sendJson(res, 200, { config, requests, appeals, stats, channels });
+    return true;
+  }
+
+  if (pathname === '/api/proxy/config' && method === 'PUT') {
+    if (!isControlPanelAdmin(auth.tier)) {
+      sendJson(res, 403, { error: 'Forbidden: Founder or Ops Lead role required.' });
+      return true;
+    }
+
+    const raw = await readJsonBody(req);
+    const parsed = ProxyConfigUpdateSchema.safeParse(raw);
+    if (!parsed.success) {
+      sendJson(res, 400, {
+        error: parsed.error.errors[0]?.message ?? 'Invalid proxy config payload.',
+      });
+      return true;
+    }
+
+    const guild = client.guilds.cache.get(guildId);
+    const proxyRepo = new ProxyRepository(pool);
+    const config = await proxyRepo.upsertConfig(
+      { guildId, ...parsed.data },
+      guild?.name,
+    );
+
+    await repo.recordAuditLog({
+      guildId,
+      actorId: auth.session.userId,
+      actorTag,
+      action: 'PROXY_CONFIG_UPDATED',
+      target: 'proxy_guild_config',
+      details: parsed.data,
+    });
+
+    sendJson(res, 200, { config });
+    return true;
+  }
+
+  const proxyAppealReviewMatch = pathname.match(/^\/api\/proxy\/appeals\/(\d+)\/review$/);
+  if (proxyAppealReviewMatch && method === 'POST') {
+    if (!auth.isStaff) {
+      sendJson(res, 403, { error: 'Forbidden: Staff role required.' });
+      return true;
+    }
+
+    const appealId = Number.parseInt(proxyAppealReviewMatch[1]!, 10);
+    const raw = await readJsonBody(req);
+    const parsed = ProxyAppealReviewSchema.safeParse(raw);
+    if (!parsed.success) {
+      sendJson(res, 400, {
+        error: parsed.error.errors[0]?.message ?? 'Invalid appeal review payload.',
+      });
+      return true;
+    }
+
+    try {
+      const proxyService = new ProxyService(new ProxyRepository(pool));
+      const { appeal } = await proxyService.reviewAppeal({
+        guildId,
+        appealId,
+        decision: parsed.data.decision,
+        reviewerId: auth.session.userId,
+        reviewNote: parsed.data.reviewNote ?? null,
+      });
+
+      await repo.recordAuditLog({
+        guildId,
+        actorId: auth.session.userId,
+        actorTag,
+        action: `PROXY_APPEAL_${parsed.data.decision.toUpperCase()}`,
+        target: String(appealId),
+        details: { requestId: appeal.requestId, appellantId: appeal.appellantId },
+      });
+
+      sendJson(res, 200, { appeal });
+    } catch (err) {
+      sendJson(res, 400, {
+        error: err instanceof Error ? err.message : 'Failed to review appeal.',
+      });
+    }
     return true;
   }
 
