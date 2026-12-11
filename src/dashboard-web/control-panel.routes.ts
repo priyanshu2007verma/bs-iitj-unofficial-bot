@@ -12,7 +12,7 @@ import {
 import type pg from 'pg';
 import { z } from 'zod';
 import { encodeCipher, decodeCipher } from '../cipher/index.js';
-import { getCommandDefinitions } from '../commands/index.js';
+import { getCommandDefinitions, syncApplicationCommands } from '../commands/index.js';
 import { EconomyRepository } from '../economy/repositories/economy.repository.js';
 import { EconomyService } from '../economy/services/economy.service.js';
 import { GamesService, getActiveGamesService } from '../games/index.js';
@@ -409,6 +409,36 @@ export async function handleControlPanelRoutes(params: {
     });
 
     sendJson(res, 200, { commands, roles, channels });
+    return true;
+  }
+
+  if (pathname === '/api/commands/sync' && method === 'POST') {
+    if (!isControlPanelAdmin(auth.tier)) {
+      sendJson(res, 403, { error: 'Forbidden: Founder or Ops Lead role required.' });
+      return true;
+    }
+
+    try {
+      const result = await syncApplicationCommands({
+        applicationId: client.user?.id,
+        guildId,
+      });
+
+      await repo.recordAuditLog({
+        guildId,
+        actorId: auth.session.userId,
+        actorTag,
+        action: 'SLASH_COMMANDS_SYNCED',
+        target: result.scope,
+        details: { syncedCount: result.syncedCount, guildId: result.guildId },
+      });
+
+      sendJson(res, 200, { ok: true, ...result });
+    } catch (err) {
+      sendJson(res, 502, {
+        error: err instanceof Error ? err.message : 'Failed to sync slash commands with Discord.',
+      });
+    }
     return true;
   }
 

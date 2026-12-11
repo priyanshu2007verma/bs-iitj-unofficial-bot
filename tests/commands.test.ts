@@ -2,7 +2,12 @@ import { describe, it, expect, vi } from 'vitest';
 import { type ChatInputCommandInteraction, MessageFlags } from 'discord.js';
 import { pingDefinition, handlePing } from '../src/commands/ping.js';
 import { helpDefinition, handleHelp } from '../src/commands/help.js';
-import { commandMap, commandDefinitions } from '../src/commands/index.js';
+import {
+  commandMap,
+  commandDefinitions,
+  safeSyncApplicationCommandsOnStartup,
+  syncApplicationCommands,
+} from '../src/commands/index.js';
 
 describe('Slash Commands', () => {
   describe('Command Definitions', () => {
@@ -250,6 +255,59 @@ describe('Slash Commands', () => {
       expect(allText).not.toContain('Supabase');
       expect(allText).not.toContain('announcements');
       expect(allText).not.toContain('AI');
+    });
+  });
+
+  describe('Slash Command Auto-Sync', () => {
+    it('syncApplicationCommands registers all commands including /reactionrole and /proxy', async () => {
+      const putMock = vi.fn().mockImplementation(async (_route: string, opts: { body: unknown[] }) => {
+        return opts.body;
+      });
+
+      const res = await syncApplicationCommands({
+        applicationId: '1558854087108464670',
+        botToken: 'test-token',
+        guildId: '1538571109430075432',
+        config: {} as never,
+        restClient: { put: putMock },
+      });
+
+      expect(putMock).toHaveBeenCalledTimes(1);
+      expect(res.scope).toBe('guild');
+      expect(res.guildId).toBe('1538571109430075432');
+      expect(res.syncedCount).toBe(commandDefinitions.length);
+      expect(res.commandNames).toContain('reactionrole');
+      expect(res.commandNames).toContain('proxy');
+    });
+
+    it('syncApplicationCommands targets global route when guildId is omitted', async () => {
+      const putMock = vi.fn().mockResolvedValue([{ name: 'ping' }]);
+      const res = await syncApplicationCommands({
+        applicationId: '1558854087108464670',
+        botToken: 'test-token',
+        guildId: '',
+        config: {} as never,
+        restClient: { put: putMock },
+      });
+
+      expect(putMock).toHaveBeenCalledWith(
+        expect.stringContaining('/applications/1558854087108464670/commands'),
+        expect.objectContaining({ body: expect.any(Array) }),
+      );
+      expect(res.scope).toBe('global');
+    });
+
+    it('safeSyncApplicationCommandsOnStartup catches REST errors without crashing startup', async () => {
+      const putMock = vi.fn().mockRejectedValue(new Error('429 Too Many Requests'));
+      const result = await safeSyncApplicationCommandsOnStartup({
+        applicationId: '1558854087108464670',
+        botToken: 'test-token',
+        guildId: '1538571109430075432',
+        config: {} as never,
+        restClient: { put: putMock },
+      });
+
+      expect(result).toBeNull();
     });
   });
 });

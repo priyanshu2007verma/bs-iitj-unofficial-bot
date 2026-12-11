@@ -54,6 +54,7 @@ import { proxyCommand, proxyDefinition } from './proxy.js';
 import { moderationCommands, moderationDefinitions } from './moderation/index.js';
 
 export * from './types.js';
+export * from './sync.js';
 export * from './ping.js';
 export * from './help.js';
 export * from './subjects.js';

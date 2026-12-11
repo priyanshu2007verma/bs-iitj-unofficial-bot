@@ -2,6 +2,7 @@ import { Client, Events } from 'discord.js';
 import { GuildConfigRepository } from '../database/repositories/guild-config.repository.js';
 import { isPoolInitialized } from '../database/pool.js';
 import { TempVoiceService } from '../temp-voice/index.js';
+import { safeSyncApplicationCommandsOnStartup } from '../commands/sync.js';
 import { logger } from '../shared/logger.js';
 
 export async function runStartupGuildDiagnostics(
@@ -72,6 +73,12 @@ export function registerReadyEvent(
     if (guildConfigRepo && devGuildId) {
       await runStartupGuildDiagnostics(guildConfigRepo, devGuildId);
     }
+
+    // Non-blocking startup command sync so newly deployed commands register automatically
+    void safeSyncApplicationCommandsOnStartup({
+      applicationId: readyClient.user.id,
+      guildId: devGuildId || process.env.DISCORD_GUILD_ID || undefined,
+    });
 
     if (isPoolInitialized()) {
       await new TempVoiceService().cleanupOrphanTempChannels(readyClient);

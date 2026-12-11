@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Clock, Hash, Search, Settings2, Shield } from 'lucide-react';
+import { Clock, Hash, RefreshCw, Search, Settings2, Shield } from 'lucide-react';
 import { SlideOverDrawer } from '../components/SlideOverDrawer';
 import type { CommandItem, GuildChannelBrief, GuildRoleBrief, ToastItem } from '../types';
 
@@ -18,6 +18,7 @@ export function CommandsPage({
   const [editingCmd, setEditingCmd] = useState<CommandItem | null>(null);
   const [draftRule, setDraftRule] = useState<CommandItem['rule'] | null>(null);
   const [saving, setSaving] = useState(false);
+  const [syncing, setSyncing] = useState(false);
 
   useEffect(() => {
     if (initialSearch) setQuery(initialSearch);
@@ -68,6 +69,37 @@ export function CommandsPage({
     }
   };
 
+  const handleSyncCommands = async () => {
+    setSyncing(true);
+    try {
+      const res = await fetch('/api/commands/sync', {
+        method: 'POST',
+        credentials: 'include',
+      });
+      const data = (await res.json()) as {
+        syncedCount?: number;
+        scope?: string;
+        error?: string;
+      };
+      if (!res.ok) {
+        onToast({
+          type: 'error',
+          title: 'Slash Command Sync Failed',
+          description: data.error ?? 'Check Discord API connectivity and bot token.',
+        });
+        return;
+      }
+      onToast({
+        type: 'success',
+        title: `Synced ${data.syncedCount ?? commands.length} Slash Commands`,
+        description: `Registered (${data.scope ?? 'guild'}) with Discord REST API.`,
+      });
+      await load();
+    } finally {
+      setSyncing(false);
+    }
+  };
+
   const categories = ['ALL', ...Array.from(new Set(commands.map((c) => c.category)))];
   const filtered = commands.filter((c) => {
     const matchesCat = category === 'ALL' || c.category === category;
@@ -104,14 +136,25 @@ export function CommandsPage({
           })}
         </div>
 
-        <div className="relative w-full sm:w-64">
-          <Search className="h-3.5 w-3.5 text-[#71717A] absolute left-3 top-2.5" />
-          <input
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder="Filter commands..."
-            className="obsidian-input w-full rounded-lg pl-8 pr-3 py-1.5 text-xs"
-          />
+        <div className="flex items-center gap-2.5 w-full sm:w-auto">
+          <div className="relative flex-1 sm:w-64">
+            <Search className="h-3.5 w-3.5 text-[#71717A] absolute left-3 top-2.5" />
+            <input
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Filter commands..."
+              className="obsidian-input w-full rounded-lg pl-8 pr-3 py-1.5 text-xs"
+            />
+          </div>
+          <button
+            type="button"
+            disabled={syncing}
+            onClick={() => void handleSyncCommands()}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-[#5865F2] hover:bg-[#4752C4] disabled:opacity-60 px-3 py-1.5 text-xs font-semibold text-white transition shrink-0"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${syncing ? 'animate-spin' : ''}`} />
+            {syncing ? 'Syncing...' : 'Sync Slash Commands'}
+          </button>
         </div>
       </div>
 
