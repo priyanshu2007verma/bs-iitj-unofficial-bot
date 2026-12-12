@@ -4,6 +4,7 @@
 [![TypeScript](https://img.shields.io/badge/TypeScript-Strict-blue.svg)](https://www.typescriptlang.org/)
 [![discord.js](https://img.shields.io/badge/discord.js-v14-5865F2.svg)](https://discord.js.org/)
 [![PostgreSQL](https://img.shields.io/badge/PostgreSQL-Supabase-336791.svg)](https://supabase.com/)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
 Production-ready Discord bot foundation and Academic Resource Hub for the BS IITJ community.
 
@@ -29,6 +30,15 @@ Production-ready Discord bot foundation and Academic Resource Hub for the BS IIT
   - Staff commands: `/resource-add` and `/resource-remove` (soft deactivation preserving auditability).
   - Centralized staff permission policy checking Guild Owner, Administrator, Manage Server, or staff role.
   - Idempotent seed script (`npm run db:seed`) to populate canonical Semester 1 subjects safely.
+- **Multi-Bot Lavalink v4 Audio Engine (`src/music/`)**
+  - Diva-style single `#music-requests` text channel routing multiple simultaneous voice sessions across a pool of companion workers (`KAIRO` & `VESPER` with custom standby/now-playing banner cards).
+  - Automatic Lavalink v4 node discovery, distinct worker node assignment, and staggered worker initialization (`2500` ms).
+  - Conservative Shoukaku reconnect backoff (`reconnectTries: 2`, `reconnectInterval: 15000`, `restTimeout: 15000`), 10-minute node quarantine on `4000` / `429` / `proxy-close`, and pre-playback on-demand failover to prevent `No node found` errors.
+- **Discord OAuth2 Web Dashboard (`dashboard/` & `src/dashboard-web/`)**
+  - Obsidian-themed React + Vite + Tailwind control center authenticated via Discord OAuth2 (`founder`, `management`, `moderator`, `night_mod`, `student` tiers).
+  - Live management for role hierarchy, unified Button/Reaction/Dropdown role panels (`src/reaction-roles/`), moderation & auto-mod, server audit logs, welcome/goodbye embeds, sticky messages, temp voice, support tickets, music pool controls, and one-click slash command syncing (`src/commands/sync.ts`).
+- **Appeal-Based Proxy & Reliability System (`src/proxy/` & `database/migrations/`)**
+  - Interactive proxy request board (`/proxy request`) with atomic claiming, completion/no-show tracking, daily IST limits, reliability scoring (`proxy_member_stats`), and staff-reviewed appeals (`/proxy appeal`, `proxy_appeals`) that restore deducted reliability points upon approval.
 
 ---
 
@@ -36,10 +46,18 @@ Production-ready Discord bot foundation and Academic Resource Hub for the BS IIT
 
 ```
 bs-iitj-unofficial-bot/
+├── assets/banners/                        # Custom Kairo & Vesper standby music banners
+├── dashboard/                             # React + Vite + Tailwind Discord OAuth2 web dashboard
+│   └── src/
+│       ├── components/                    # Sidebar, TopBar, CommandPalette, SlideOverDrawer
+│       └── pages/                         # Role Hierarchy, Music, Proxy, Moderation, Tickets, etc.
 ├── database/
 │   └── migrations/
 │       ├── 001_initial_schema.sql         # Initial schema: guilds & guild_config
-│       └── 002_academic_resource_hub.sql  # Schema: subjects & resources tables
+│       ├── 002_academic_resource_hub.sql  # Schema: subjects & resources tables
+│       ├── ...                            # Economy, Games, Moderation, Tickets, Temp Voice, Music
+│       ├── 032_unified_reaction_roles.sql # Unified button/reaction/dropdown role panels
+│       └── 033_appeal_proxy_system.sql    # Proxy requests, member reliability stats & appeals
 ├── scripts/
 │   ├── migrate.ts                         # Dedicated database migration runner
 │   ├── register-commands.ts               # Slash command deployment script
@@ -58,14 +76,18 @@ bs-iitj-unofficial-bot/
 │   │   ├── help.ts                        # /help command
 │   │   ├── index.ts                       # Command registry
 │   │   ├── ping.ts                        # /ping command
+│   │   ├── proxy.ts                       # /proxy request, stats, appeal & config
+│   │   ├── reactionrole.ts                # /reactionrole command
 │   │   ├── resource-add.ts                # /resource-add staff command
 │   │   ├── resource-remove.ts             # /resource-remove staff command
 │   │   ├── resources.ts                   # /resources student command
 │   │   ├── search.ts                      # /search student command
 │   │   ├── subjects.ts                    # /subjects student command
+│   │   ├── sync.ts                        # Startup & dashboard slash command sync helper
 │   │   └── types.ts                       # Command interfaces
 │   ├── config/
 │   │   └── index.ts                       # Environment validation
+│   ├── dashboard-web/                     # OAuth2 auth, RBAC guards & control-panel REST API
 │   ├── database/
 │   │   ├── index.ts                       # Database exports
 │   │   ├── migrator.ts                    # Deterministic migration engine
@@ -75,7 +97,10 @@ bs-iitj-unofficial-bot/
 │   ├── events/
 │   │   ├── index.ts                       # Event aggregator
 │   │   ├── interactionCreate.ts           # Command, select menu & button dispatcher
-│   │   └── ready.ts                       # Client ready handler
+│   │   └── ready.ts                       # Client ready handler & non-blocking command sync
+│   ├── music/                             # Multi-bot Lavalink v4 pool, quarantine & player cards
+│   ├── proxy/                             # Appeal-based proxy repository & service
+│   ├── reaction-roles/                    # Unified self-role & hierarchy safety engine
 │   ├── shared/
 │   │   ├── logger.ts                      # Pino structured logger with redaction
 │   │   └── permissions.ts                 # Centralized staff authorization policy
@@ -207,3 +232,9 @@ npm run register:commands
   ```bash
   npm run build
   ```
+
+---
+
+## License
+
+This project is licensed under the [MIT License](LICENSE).
