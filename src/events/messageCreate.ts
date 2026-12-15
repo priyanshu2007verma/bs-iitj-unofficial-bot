@@ -7,6 +7,7 @@ import { getActiveMusicService } from '../music/index.js';
 import { AuditLogService, StickyService } from '../server-ops/index.js';
 import { SocialsService } from '../socials/index.js';
 import { ProjectsService } from '../projects/index.js';
+import { LevelsService } from '../levels/index.js';
 import {
   getActiveAiConversationService,
   AiConversationService,
@@ -194,6 +195,7 @@ export function registerMessageCreateEvent(
   const sticky = new StickyService();
   const socials = new SocialsService();
   const projects = new ProjectsService();
+  const levels = new LevelsService();
 
   client.on(Events.MessageCreate, async (message: Message) => {
     try {
@@ -215,6 +217,8 @@ export function registerMessageCreateEvent(
         await sticky.handleMessage(message);
         await socials.handleChannelMessageForSticky(message, client);
         await projects.handleChannelMessageForSticky(message, client);
+        await levels.handleChatMessage(message, client);
+        await levels.handleChannelMessageForSticky(message, client);
       }
       await handleMessageCreate(message, client, aiServiceOverride);
     } catch (err) {

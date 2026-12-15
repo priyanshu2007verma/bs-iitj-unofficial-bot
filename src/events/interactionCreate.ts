@@ -14,7 +14,7 @@ import { ResourceSubmissionRepository } from '../academic/repositories/resource-
 import { parseDashboardCustomId } from '../academic/types.js';
 import { parseStudentDashboardCustomId } from '../dashboard/types.js';
 import { StudentDashboardService } from '../dashboard/services/student-dashboard.service.js';
-import { LEADERBOARD_REFRESH_BUTTON_ID, LeaderboardPanelService } from '../economy/index.js';
+import { LevelsService } from '../levels/index.js';
 import {
   parseMembershipVerificationCustomId,
   parseCampaignLaunchCustomId,
@@ -514,10 +514,9 @@ export function registerInteractionCreateEvent(client: Client): void {
           return;
         }
 
-        // Handle persistent Bucks Leaderboard refresh button
-        if (interaction.customId === LEADERBOARD_REFRESH_BUTTON_ID) {
-          const leaderboardService = new LeaderboardPanelService();
-          await leaderboardService.handleRefreshButton(interaction);
+        // Handle Unified XP & Level Leaderboard Panel buttons (levels:*)
+        if (interaction.customId.startsWith('levels:')) {
+          await new LevelsService().handleButtonInteraction(interaction);
           return;
         }
 

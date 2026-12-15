@@ -21,12 +21,12 @@ import {
   setActiveSchedulerWorker,
   getActiveSchedulerWorker,
 } from '../scheduling/worker.js';
-import {
-  LeaderboardPanelService,
-  setActiveLeaderboardPanelService,
-  getActiveLeaderboardPanelService,
-} from '../economy/services/leaderboard-panel.service.js';
 import { getActivePunishmentService } from '../punishment/index.js';
+import {
+  LevelsService,
+  getActiveLevelsService,
+  setActiveLevelsService,
+} from '../levels/index.js';
 import {
   MembershipCampaignRepository,
   MembershipCampaignService,
@@ -111,14 +111,13 @@ export function setupGracefulShutdown(client: Client): void {
         activeWorker = null;
       }
 
-      // 2b. Stop Bucks leaderboard auto-refresher
-      const activeLeaderboardService = getActiveLeaderboardPanelService();
-      if (activeLeaderboardService) {
-        activeLeaderboardService.stopAutoRefresh();
-        setActiveLeaderboardPanelService(null);
+      // 2b. Stop Voice XP Loop & Voice Punishment timers
+      const activeLevels = getActiveLevelsService();
+      if (activeLevels) {
+        activeLevels.stopVoiceXpLoop();
+        setActiveLevelsService(null);
       }
 
-      // 2c. Stop Voice Punishment timers & sweeper
       try {
         const punishmentService = getActivePunishmentService();
         punishmentService.stopAllTimers();
@@ -286,10 +285,10 @@ export async function startBot(config: Config): Promise<Client> {
       setActiveSchedulerWorker(activeWorker);
       activeWorker.start();
 
-      // Start Bucks Leaderboard panel auto-refresher (every 5 minutes)
-      const leaderboardPanelService = new LeaderboardPanelService();
-      leaderboardPanelService.startAutoRefresh(client);
-      setActiveLeaderboardPanelService(leaderboardPanelService);
+      // Start Unified Voice XP tracker
+      const levelsService = new LevelsService();
+      levelsService.startVoiceXpLoop(client);
+      setActiveLevelsService(levelsService);
 
       // Recover active voice punishments on startup and start expiration sweeper
       try {

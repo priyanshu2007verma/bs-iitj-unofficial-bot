@@ -70,6 +70,11 @@ import {
   ProjectsService,
 } from '../projects/index.js';
 import {
+  GuildXpConfigUpdateSchema,
+  LevelsRepository,
+  LevelsService,
+} from '../levels/index.js';
+import {
   ControlPanelRepository,
   type CustomMessagePayload,
 } from './control-panel.repository.js';
@@ -2742,6 +2747,188 @@ export async function handleControlPanelRoutes(params: {
       details: { deleted },
     });
     sendJson(res, 200, { ok: deleted });
+    return true;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Unified XP & Level Progression API
+  // ---------------------------------------------------------------------------
+  if (pathname === '/api/levels' && method === 'GET') {
+    if (!auth.isStaff) {
+      sendJson(res, 403, { error: 'Forbidden: Staff role required.' });
+      return true;
+    }
+
+    const levelsRepo = new LevelsRepository(pool);
+    const guild = client.guilds.cache.get(guildId);
+    const [config, leaderboardData, roleRewards] = await Promise.all([
+      levelsRepo.getConfig(guildId),
+      levelsRepo.listLeaderboard(guildId, 1, 25),
+      levelsRepo.listRoleRewards(guildId),
+    ]);
+
+    const channels = guild
+      ? Array.from(guild.channels.cache.values())
+          .filter(
+            (c) =>
+              c.type === ChannelType.GuildText || c.type === ChannelType.GuildAnnouncement,
+          )
+          .map((c) => ({ id: c.id, name: c.name }))
+          .sort((a, b) => a.name.localeCompare(b.name))
+      : [];
+
+    const roles = guild
+      ? Array.from(guild.roles.cache.values())
+          .filter((r) => r.id !== guild.id)
+          .sort((a, b) => b.position - a.position)
+          .map((r) => ({ id: r.id, name: r.name, colorHex: r.hexColor }))
+      : [];
+
+    sendJson(res, 200, {
+      config,
+      leaderboard: leaderboardData.entries,
+      totalMembers: leaderboardData.totalMembers,
+      roleRewards,
+      channels,
+      roles,
+    });
+    return true;
+  }
+
+  if (pathname === '/api/levels/config' && method === 'PUT') {
+    if (!isControlPanelAdmin(auth.tier)) {
+      sendJson(res, 403, { error: 'Forbidden: Founder or Ops Lead role required.' });
+      return true;
+    }
+
+    const raw = await readJsonBody(req);
+    const parsed = GuildXpConfigUpdateSchema.safeParse(raw);
+    if (!parsed.success) {
+      sendJson(res, 400, {
+        error: parsed.error.errors[0]?.message ?? 'Invalid XP config payload.',
+      });
+      return true;
+    }
+
+    const guild = client.guilds.cache.get(guildId);
+    const levelsRepo = new LevelsRepository(pool);
+    const config = await levelsRepo.upsertConfig(
+      { guildId, ...parsed.data },
+      guild?.name,
+    );
+
+    await repo.recordAuditLog({
+      guildId,
+      actorId: auth.session.userId,
+      actorTag,
+      action: 'XP_CONFIG_UPDATED',
+      target: 'guild_xp_config',
+      details: parsed.data,
+    });
+
+    sendJson(res, 200, { config });
+    return true;
+  }
+
+  if (pathname === '/api/levels/role-rewards' && method === 'POST') {
+    if (!isControlPanelAdmin(auth.tier)) {
+      sendJson(res, 403, { error: 'Forbidden: Founder or Ops Lead role required.' });
+      return true;
+    }
+
+    const raw = (await readJsonBody(req)) as {
+      level?: number;
+      roleId?: string;
+      label?: string;
+    };
+    const level = Number(raw?.level);
+    const roleId = String(raw?.roleId ?? '').trim();
+    if (!Number.isFinite(level) || level < 1 || level > 200 || !/^\d{17,20}$/.test(roleId)) {
+      sendJson(res, 400, { error: 'Valid level (1-200) and Discord roleId are required.' });
+      return true;
+    }
+
+    const levelsRepo = new LevelsRepository(pool);
+    const reward = await levelsRepo.upsertRoleReward(guildId, level, roleId, raw?.label ?? null);
+    sendJson(res, 200, { reward });
+    return true;
+  }
+
+  const levelRewardDelMatch = pathname.match(/^\/api\/levels\/role-rewards\/(\d+)$/);
+  if (levelRewardDelMatch && method === 'DELETE') {
+    if (!isControlPanelAdmin(auth.tier)) {
+      sendJson(res, 403, { error: 'Forbidden: Founder or Ops Lead role required.' });
+      return true;
+    }
+
+    const level = Number.parseInt(levelRewardDelMatch[1]!, 10);
+    const deleted = await new LevelsRepository(pool).deleteRoleReward(guildId, level);
+    sendJson(res, 200, { ok: deleted });
+    return true;
+  }
+
+  if (pathname === '/api/levels/adjust' && method === 'POST') {
+    if (!isControlPanelAdmin(auth.tier)) {
+      sendJson(res, 403, { error: 'Forbidden: Founder or Ops Lead role required.' });
+      return true;
+    }
+
+    const raw = (await readJsonBody(req)) as {
+      userId?: string;
+      operation?: 'grant' | 'set' | 'reset';
+      amount?: number;
+    };
+    const userId = String(raw?.userId ?? '').trim();
+    const op = raw?.operation;
+    const amount = Number(raw?.amount ?? 0);
+    if (!/^\d{17,20}$/.test(userId) || !['grant', 'set', 'reset'].includes(String(op))) {
+      sendJson(res, 400, { error: 'Valid userId and operation (grant/set/reset) are required.' });
+      return true;
+    }
+
+    const levelsRepo = new LevelsRepository(pool);
+    if (op === 'reset') {
+      await levelsRepo.resetMemberXp(guildId, userId);
+    } else if (op === 'set') {
+      await levelsRepo.setMemberXp(guildId, userId, Math.max(0, amount));
+    } else {
+      await new LevelsService(levelsRepo).awardXp(client, {
+        guildId,
+        userId,
+        amount: Math.floor(amount),
+        source: 'bounty',
+      });
+    }
+
+    await repo.recordAuditLog({
+      guildId,
+      actorId: auth.session.userId,
+      actorTag,
+      action: `XP_${String(op).toUpperCase()}`,
+      target: userId,
+      details: { amount },
+    });
+
+    sendJson(res, 200, { ok: true });
+    return true;
+  }
+
+  if (pathname === '/api/levels/refresh-panel' && method === 'POST') {
+    if (!auth.isStaff) {
+      sendJson(res, 403, { error: 'Forbidden: Staff role required.' });
+      return true;
+    }
+
+    const guild = client.guilds.cache.get(guildId);
+    if (!guild) {
+      sendJson(res, 404, { error: 'Guild not found in bot cache.' });
+      return true;
+    }
+
+    const resPanel = await new LevelsService(
+      new LevelsRepository(pool),
+    ).repostStickyLeaderboardAtBottom(guild);
+    sendJson(res, 200, { ok: resPanel.updated });
     return true;
   }
 

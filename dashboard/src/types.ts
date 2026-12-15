@@ -15,6 +15,7 @@ export type TabId =
   | 'learning'
   | 'socials'
   | 'projects'
+  | 'levels'
   | 'messages'
   | 'modules'
   | 'roles'

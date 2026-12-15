@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Activity,
+  Award,
   BookOpen,
   FileText,
   Gavel,
@@ -31,6 +32,7 @@ import { ConsolePage } from './pages/ConsolePage';
 import { LandingPage } from './pages/LandingPage';
 import { LearningPage } from './pages/LearningPage';
 import { LeaderboardPage } from './pages/LeaderboardPage';
+import { LevelsPage } from './pages/LevelsPage';
 import { MembersPage } from './pages/MembersPage';
 import { MessagesPage } from './pages/MessagesPage';
 import { ModerationPage } from './pages/ModerationPage';
@@ -127,6 +129,11 @@ const PAGE_META: Record<TabId, { group: string; title: string; subtitle: string 
     group: 'Community',
     title: 'Project Showcase',
     subtitle: 'Configure builder bounties, cooldowns, moderation, and sticky showcase launcher',
+  },
+  levels: {
+    group: 'Community',
+    title: 'XP & Levels',
+    subtitle: 'Configure passive XP rates, milestone role rewards, and the live XP leaderboard',
   },
   messages: {
     group: 'Automation',
@@ -361,6 +368,13 @@ export default function App() {
         icon: Rocket,
         visible: Boolean(user?.isStaff),
       },
+      {
+        id: 'levels',
+        label: 'XP & Levels',
+        group: 'COMMUNITY',
+        icon: Award,
+        visible: Boolean(user?.isStaff),
+      },
       { id: 'me', label: 'Bucks & Cipher', group: 'PERSONAL', icon: User, visible: true },
       { id: 'leaderboard', label: 'Leaderboard', group: 'PERSONAL', icon: Trophy, visible: true },
     ],
@@ -455,6 +469,9 @@ export default function App() {
           )}
           {activeTab === 'projects' && user.isStaff && (
             <ProjectsPage isControlAdmin={isControlAdmin} onToast={pushToast} />
+          )}
+          {activeTab === 'levels' && user.isStaff && (
+            <LevelsPage isControlAdmin={isControlAdmin} onToast={pushToast} />
           )}
           {activeTab === 'me' && <PersonalPage onToast={pushToast} />}
           {activeTab === 'leaderboard' && <LeaderboardPage />}

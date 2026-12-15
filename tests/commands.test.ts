@@ -59,7 +59,6 @@ describe('Slash Commands', () => {
       expect(commandMap.has('use')).toBe(true);
       expect(commandMap.has('bucks-history')).toBe(true);
       expect(commandMap.has('bucks-admin')).toBe(true);
-      expect(commandMap.has('bucks-leaderboard')).toBe(true);
       expect(commandMap.has('punish')).toBe(true);
       expect(commandMap.has('punish-status')).toBe(true);
       expect(commandMap.has('punish-stop')).toBe(true);
@@ -77,10 +76,12 @@ describe('Slash Commands', () => {
       expect(commandMap.has('learn')).toBe(true);
       expect(commandMap.has('socials')).toBe(true);
       expect(commandMap.has('projects')).toBe(true);
+      expect(commandMap.has('rank')).toBe(true);
+      expect(commandMap.has('xp')).toBe(true);
       expect(commandMap.has('warn')).toBe(true);
       expect(commandMap.has('nuke')).toBe(true);
       expect(commandMap.has('temprole')).toBe(true);
-      expect(commandDefinitions).toHaveLength(79);
+      expect(commandDefinitions).toHaveLength(80);
       expect(commandDefinitions.map((c) => c.name)).toEqual([
         'ping',
         'help',
@@ -117,7 +118,6 @@ describe('Slash Commands', () => {
         'use',
         'bucks-history',
         'bucks-admin',
-        'bucks-leaderboard',
         'punish',
         'punish-status',
         'punish-stop',
@@ -135,6 +135,8 @@ describe('Slash Commands', () => {
         'learn',
         'socials',
         'projects',
+        'rank',
+        'xp',
         'warn',
         'warnings',
         'delwarn',

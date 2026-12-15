@@ -315,6 +315,16 @@ export class LearningRepository {
              updated_at = NOW();`,
           [params.guildId, params.userId, params.xpReward],
         );
+        await client.query(
+          `INSERT INTO member_xp_levels (guild_id, user_id, total_xp, level, bounty_xp, updated_at)
+           VALUES ($1, $2, $3, FLOOR(SQRT($3::numeric / 100.0))::int, $3, NOW())
+           ON CONFLICT (guild_id, user_id) DO UPDATE SET
+             total_xp = member_xp_levels.total_xp + $3,
+             bounty_xp = member_xp_levels.bounty_xp + $3,
+             level = FLOOR(SQRT((member_xp_levels.total_xp + $3)::numeric / 100.0))::int,
+             updated_at = NOW();`,
+          [params.guildId, params.userId, params.xpReward],
+        );
       }
 
       await client.query('COMMIT');
@@ -336,6 +346,16 @@ export class LearningRepository {
          total_xp = learning_member_xp.total_xp + $3,
          updated_at = NOW()
        RETURNING total_xp;`,
+      [guildId, userId, xpAmount],
+    );
+    await this.pool.query(
+      `INSERT INTO member_xp_levels (guild_id, user_id, total_xp, level, bounty_xp, updated_at)
+       VALUES ($1, $2, $3, FLOOR(SQRT($3::numeric / 100.0))::int, $3, NOW())
+       ON CONFLICT (guild_id, user_id) DO UPDATE SET
+         total_xp = member_xp_levels.total_xp + $3,
+         bounty_xp = member_xp_levels.bounty_xp + $3,
+         level = FLOOR(SQRT((member_xp_levels.total_xp + $3)::numeric / 100.0))::int,
+         updated_at = NOW();`,
       [guildId, userId, xpAmount],
     );
     return Number(res.rows[0]?.total_xp ?? xpAmount);

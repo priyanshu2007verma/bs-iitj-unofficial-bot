@@ -36,7 +36,6 @@ import { inventoryCommand, inventoryDefinition } from './inventory.js';
 import { useCommand, useDefinition } from './use.js';
 import { bucksHistoryCommand, bucksHistoryDefinition } from './bucks-history.js';
 import { bucksAdminCommand, bucksAdminDefinition } from './bucks-admin.js';
-import { bucksLeaderboardCommand, bucksLeaderboardDefinition } from './bucks-leaderboard.js';
 import { punishCommand, punishDefinition } from './punish.js';
 import { punishStatusCommand, punishStatusDefinition } from './punish-status.js';
 import { punishStopCommand, punishStopDefinition } from './punish-stop.js';
@@ -54,6 +53,7 @@ import { proxyCommand, proxyDefinition } from './proxy.js';
 import { learnCommand, learnDefinition } from './learn.js';
 import { socialsCommand, socialsDefinition } from './socials.js';
 import { projectsCommand, projectsDefinition } from './projects.js';
+import { rankCommand, rankDefinition, xpCommand, xpDefinition } from './levels.js';
 import { moderationCommands, moderationDefinitions } from './moderation/index.js';
 
 export * from './types.js';
@@ -160,7 +160,6 @@ export const commands: Command[] = [
   useCommand,
   bucksHistoryCommand,
   bucksAdminCommand,
-  bucksLeaderboardCommand,
   punishCommand,
   punishStatusCommand,
   punishStopCommand,
@@ -178,6 +177,8 @@ export const commands: Command[] = [
   learnCommand,
   socialsCommand,
   projectsCommand,
+  rankCommand,
+  xpCommand,
   ...moderationCommands,
 ];
 
@@ -217,7 +218,6 @@ export const baseCommandDefinitions: CommandDefinition[] = [
   useDefinition,
   bucksHistoryDefinition,
   bucksAdminDefinition,
-  bucksLeaderboardDefinition,
   punishDefinition,
   punishStatusDefinition,
   punishStopDefinition,
@@ -235,6 +235,8 @@ export const baseCommandDefinitions: CommandDefinition[] = [
   learnDefinition,
   socialsDefinition,
   projectsDefinition,
+  rankDefinition,
+  xpDefinition,
   ...moderationDefinitions,
 ];
 
