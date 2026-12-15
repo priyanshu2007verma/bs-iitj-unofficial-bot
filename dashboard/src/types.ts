@@ -13,6 +13,7 @@ export type TabId =
   | 'music'
   | 'proxy'
   | 'learning'
+  | 'socials'
   | 'messages'
   | 'modules'
   | 'roles'

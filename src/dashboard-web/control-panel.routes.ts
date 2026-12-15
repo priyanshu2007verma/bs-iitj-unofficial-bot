@@ -63,6 +63,7 @@ import {
   LearningRepository,
   LearningService,
 } from '../learning/index.js';
+import { SocialsRepository, SocialsService } from '../socials/index.js';
 import {
   ControlPanelRepository,
   type CustomMessagePayload,
@@ -2487,6 +2488,73 @@ export async function handleControlPanelRoutes(params: {
     });
 
     sendJson(res, 200, { ok: reset });
+    return true;
+  }
+
+  // ---------------------------------------------------------------------------
+  // GitHub & LinkedIn Directory API
+  // ---------------------------------------------------------------------------
+  if (pathname === '/api/socials' && method === 'GET') {
+    if (!auth.isStaff) {
+      sendJson(res, 403, { error: 'Forbidden: Staff role required.' });
+      return true;
+    }
+
+    const socialsRepo = new SocialsRepository(pool);
+    const [profiles, panelConfig] = await Promise.all([
+      socialsRepo.listProfiles(guildId),
+      socialsRepo.getPanelConfig(guildId),
+    ]);
+
+    sendJson(res, 200, { profiles, panelConfig });
+    return true;
+  }
+
+  const socialsDeleteMatch = pathname.match(/^\/api\/socials\/(\d{17,20})$/);
+  if (socialsDeleteMatch && method === 'DELETE') {
+    if (!isControlPanelAdmin(auth.tier)) {
+      sendJson(res, 403, { error: 'Forbidden: Founder or Ops Lead role required.' });
+      return true;
+    }
+
+    const userId = socialsDeleteMatch[1]!;
+    const socialsRepo = new SocialsRepository(pool);
+    const removed = await socialsRepo.removePlatform(guildId, userId, 'both');
+
+    const guild = client.guilds.cache.get(guildId);
+    if (guild && removed) {
+      await new SocialsService(socialsRepo).refreshLivePanels(guild).catch(() => {});
+    }
+
+    await repo.recordAuditLog({
+      guildId,
+      actorId: auth.session.userId,
+      actorTag,
+      action: 'SOCIAL_PROFILE_REMOVED',
+      target: userId,
+      details: { removed },
+    });
+
+    sendJson(res, 200, { ok: removed });
+    return true;
+  }
+
+  if (pathname === '/api/socials/refresh' && method === 'POST') {
+    if (!auth.isStaff) {
+      sendJson(res, 403, { error: 'Forbidden: Staff role required.' });
+      return true;
+    }
+
+    const guild = client.guilds.cache.get(guildId);
+    if (!guild) {
+      sendJson(res, 404, { error: 'Guild not found in bot cache.' });
+      return true;
+    }
+
+    const resRefresh = await new SocialsService(new SocialsRepository(pool)).refreshLivePanels(
+      guild,
+    );
+    sendJson(res, 200, { ok: resRefresh.refreshed });
     return true;
   }
 

@@ -4,6 +4,7 @@ import {
   BookOpen,
   FileText,
   Gavel,
+  Globe,
   GraduationCap,
   Layers,
   LifeBuoy,
@@ -40,6 +41,7 @@ import { ProxyPage } from './pages/ProxyPage';
 import { ResourcesPage } from './pages/ResourcesPage';
 import { RolesPage } from './pages/RolesPage';
 import { ServerLogsPage } from './pages/ServerLogsPage';
+import { SocialsPage } from './pages/SocialsPage';
 import { StickyPage } from './pages/StickyPage';
 import { TempVoicePage } from './pages/TempVoicePage';
 import { TicketsPage } from './pages/TicketsPage';
@@ -113,6 +115,11 @@ const PAGE_META: Record<TabId, { group: string; title: string; subtitle: string 
     group: 'Community',
     title: 'Learning Tracks',
     subtitle: 'Publish video learning modules with 16:9 previews, timed checks, and XP/B$ rewards',
+  },
+  socials: {
+    group: 'Community',
+    title: 'Socials Directory',
+    subtitle: 'Manage linked GitHub & LinkedIn profiles and refresh live Discord directory panels',
   },
   messages: {
     group: 'Automation',
@@ -333,6 +340,13 @@ export default function App() {
         icon: GraduationCap,
         visible: Boolean(user?.isStaff),
       },
+      {
+        id: 'socials',
+        label: 'Socials Directory',
+        group: 'COMMUNITY',
+        icon: Globe,
+        visible: Boolean(user?.isStaff),
+      },
       { id: 'me', label: 'Bucks & Cipher', group: 'PERSONAL', icon: User, visible: true },
       { id: 'leaderboard', label: 'Leaderboard', group: 'PERSONAL', icon: Trophy, visible: true },
     ],
@@ -421,6 +435,9 @@ export default function App() {
           )}
           {activeTab === 'learning' && user.isStaff && (
             <LearningPage isControlAdmin={isControlAdmin} onToast={pushToast} />
+          )}
+          {activeTab === 'socials' && user.isStaff && (
+            <SocialsPage isControlAdmin={isControlAdmin} onToast={pushToast} />
           )}
           {activeTab === 'me' && <PersonalPage onToast={pushToast} />}
           {activeTab === 'leaderboard' && <LeaderboardPage />}

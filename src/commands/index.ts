@@ -52,6 +52,7 @@ import { stickyCommand, stickyDefinition } from './sticky.js';
 import { reactionroleCommand, reactionroleDefinition } from './reactionrole.js';
 import { proxyCommand, proxyDefinition } from './proxy.js';
 import { learnCommand, learnDefinition } from './learn.js';
+import { socialsCommand, socialsDefinition } from './socials.js';
 import { moderationCommands, moderationDefinitions } from './moderation/index.js';
 
 export * from './types.js';
@@ -174,6 +175,7 @@ export const commands: Command[] = [
   reactionroleCommand,
   proxyCommand,
   learnCommand,
+  socialsCommand,
   ...moderationCommands,
 ];
 
@@ -229,6 +231,7 @@ export const baseCommandDefinitions: CommandDefinition[] = [
   reactionroleDefinition,
   proxyDefinition,
   learnDefinition,
+  socialsDefinition,
   ...moderationDefinitions,
 ];
 
