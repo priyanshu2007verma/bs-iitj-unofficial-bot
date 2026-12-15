@@ -4,6 +4,7 @@ import {
   BookOpen,
   FileText,
   Gavel,
+  GraduationCap,
   Layers,
   LifeBuoy,
   MessageSquarePlus,
@@ -26,6 +27,7 @@ import { TopBar } from './components/TopBar';
 import { CommandsPage } from './pages/CommandsPage';
 import { ConsolePage } from './pages/ConsolePage';
 import { LandingPage } from './pages/LandingPage';
+import { LearningPage } from './pages/LearningPage';
 import { LeaderboardPage } from './pages/LeaderboardPage';
 import { MembersPage } from './pages/MembersPage';
 import { MessagesPage } from './pages/MessagesPage';
@@ -106,6 +108,11 @@ const PAGE_META: Record<TabId, { group: string; title: string; subtitle: string 
     group: 'Community',
     title: 'Proxy & Appeals',
     subtitle: 'Manage proxy board routing, reliability scores, and no-show appeals',
+  },
+  learning: {
+    group: 'Community',
+    title: 'Learning Tracks',
+    subtitle: 'Publish video learning modules with 16:9 previews, timed checks, and XP/B$ rewards',
   },
   messages: {
     group: 'Automation',
@@ -319,6 +326,13 @@ export default function App() {
         icon: Scale,
         visible: Boolean(user?.isStaff),
       },
+      {
+        id: 'learning',
+        label: 'Learning Tracks',
+        group: 'COMMUNITY',
+        icon: GraduationCap,
+        visible: Boolean(user?.isStaff),
+      },
       { id: 'me', label: 'Bucks & Cipher', group: 'PERSONAL', icon: User, visible: true },
       { id: 'leaderboard', label: 'Leaderboard', group: 'PERSONAL', icon: Trophy, visible: true },
     ],
@@ -404,6 +418,9 @@ export default function App() {
           {activeTab === 'resources' && user.isStaff && <ResourcesPage onToast={pushToast} />}
           {activeTab === 'proxy' && user.isStaff && (
             <ProxyPage isControlAdmin={isControlAdmin} onToast={pushToast} />
+          )}
+          {activeTab === 'learning' && user.isStaff && (
+            <LearningPage isControlAdmin={isControlAdmin} onToast={pushToast} />
           )}
           {activeTab === 'me' && <PersonalPage onToast={pushToast} />}
           {activeTab === 'leaderboard' && <LeaderboardPage />}

@@ -59,6 +59,11 @@ import {
   ProxyService,
 } from '../proxy/index.js';
 import {
+  LearningModuleCreateSchema,
+  LearningRepository,
+  LearningService,
+} from '../learning/index.js';
+import {
   ControlPanelRepository,
   type CustomMessagePayload,
 } from './control-panel.repository.js';
@@ -2335,6 +2340,153 @@ export async function handleControlPanelRoutes(params: {
         error: err instanceof Error ? err.message : 'Failed to review appeal.',
       });
     }
+    return true;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Video Learning Modules API
+  // ---------------------------------------------------------------------------
+  if (pathname === '/api/learning/modules' && method === 'GET') {
+    if (!auth.isStaff) {
+      sendJson(res, 403, { error: 'Forbidden: Staff role required.' });
+      return true;
+    }
+
+    const learningRepo = new LearningRepository(pool);
+    const guild = client.guilds.cache.get(guildId);
+    const modules = await learningRepo.listModulesWithStats(guildId);
+
+    const channels = guild
+      ? Array.from(guild.channels.cache.values())
+          .filter(
+            (c) =>
+              c.type === ChannelType.GuildText || c.type === ChannelType.GuildAnnouncement,
+          )
+          .map((c) => ({ id: c.id, name: c.name }))
+          .sort((a, b) => a.name.localeCompare(b.name))
+      : [];
+
+    const roles = guild
+      ? Array.from(guild.roles.cache.values())
+          .filter((r) => r.id !== guild.id)
+          .sort((a, b) => b.position - a.position)
+          .map((r) => ({ id: r.id, name: r.name, colorHex: r.hexColor }))
+      : [];
+
+    sendJson(res, 200, { modules, channels, roles });
+    return true;
+  }
+
+  if (pathname === '/api/learning/modules' && method === 'POST') {
+    if (!isControlPanelAdmin(auth.tier)) {
+      sendJson(res, 403, { error: 'Forbidden: Founder or Ops Lead role required.' });
+      return true;
+    }
+
+    const raw = await readJsonBody(req);
+    const parsed = LearningModuleCreateSchema.safeParse(raw);
+    if (!parsed.success) {
+      sendJson(res, 400, {
+        error: parsed.error.errors[0]?.message ?? 'Invalid learning module payload.',
+      });
+      return true;
+    }
+
+    const guild = client.guilds.cache.get(guildId);
+    const learningRepo = new LearningRepository(pool);
+    const learningService = new LearningService(learningRepo);
+
+    const mod = await learningService.publishModule({
+      guildId,
+      guildName: guild?.name,
+      channelId: parsed.data.channelId,
+      title: parsed.data.title,
+      description: parsed.data.description,
+      videoUrl: parsed.data.videoUrl,
+      thumbnailUrl: parsed.data.thumbnailUrl ?? null,
+      trackTag: parsed.data.trackTag,
+      requirementType: parsed.data.requirementType,
+      targetRoleId: parsed.data.targetRoleId ?? null,
+      xpReward: parsed.data.xpReward,
+      bucksReward: parsed.data.bucksReward,
+      timeLimitSeconds: parsed.data.timeLimitSeconds,
+      questions: parsed.data.questions,
+      createdBy: auth.session.userId,
+    });
+
+    if (guild) {
+      const ch = await guild.channels.fetch(mod.channelId).catch(() => null);
+      if (ch && 'send' in ch) {
+        await learningService
+          .postModuleToChannel(ch as unknown as TextBasedChannel, mod)
+          .catch(() => {});
+      }
+    }
+
+    await repo.recordAuditLog({
+      guildId,
+      actorId: auth.session.userId,
+      actorTag,
+      action: 'LEARNING_MODULE_PUBLISHED',
+      target: String(mod.id),
+      details: { title: mod.title, trackTag: mod.trackTag },
+    });
+
+    sendJson(res, 200, { module: mod });
+    return true;
+  }
+
+  const learningDeleteMatch = pathname.match(/^\/api\/learning\/modules\/(\d+)$/);
+  if (learningDeleteMatch && method === 'DELETE') {
+    if (!isControlPanelAdmin(auth.tier)) {
+      sendJson(res, 403, { error: 'Forbidden: Founder or Ops Lead role required.' });
+      return true;
+    }
+
+    const moduleId = Number.parseInt(learningDeleteMatch[1]!, 10);
+    const learningRepo = new LearningRepository(pool);
+    const deleted = await learningRepo.deleteModule(guildId, moduleId);
+
+    await repo.recordAuditLog({
+      guildId,
+      actorId: auth.session.userId,
+      actorTag,
+      action: 'LEARNING_MODULE_DELETED',
+      target: String(moduleId),
+      details: { deleted },
+    });
+
+    sendJson(res, 200, { ok: deleted });
+    return true;
+  }
+
+  if (pathname === '/api/learning/reset-attempt' && method === 'POST') {
+    if (!auth.isStaff) {
+      sendJson(res, 403, { error: 'Forbidden: Staff role required.' });
+      return true;
+    }
+
+    const raw = (await readJsonBody(req)) as { moduleId?: number; userId?: string };
+    const moduleId = Number(raw?.moduleId);
+    const userId = String(raw?.userId ?? '').trim();
+    if (!Number.isFinite(moduleId) || moduleId <= 0 || !/^\d{17,20}$/.test(userId)) {
+      sendJson(res, 400, { error: 'Valid moduleId and Discord userId are required.' });
+      return true;
+    }
+
+    const learningRepo = new LearningRepository(pool);
+    const reset = await learningRepo.resetAttempt(guildId, moduleId, userId);
+
+    await repo.recordAuditLog({
+      guildId,
+      actorId: auth.session.userId,
+      actorTag,
+      action: 'LEARNING_ATTEMPT_RESET',
+      target: `${moduleId}:${userId}`,
+      details: { reset },
+    });
+
+    sendJson(res, 200, { ok: reset });
     return true;
   }
 

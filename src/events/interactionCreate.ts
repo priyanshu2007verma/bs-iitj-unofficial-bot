@@ -25,6 +25,7 @@ import {
 } from '../membership-campaign/index.js';
 import { GamesService, getActiveGamesService } from '../games/index.js';
 import { ProxyService } from '../proxy/index.js';
+import { LearningService } from '../learning/index.js';
 import {
   CIPHER_MODAL_ID,
   handleCipherButtonInteraction,
@@ -518,6 +519,12 @@ export function registerInteractionCreateEvent(client: Client): void {
         // Handle Appeal-Based Proxy System interactive buttons (proxy:*)
         if (interaction.customId.startsWith('proxy:')) {
           await new ProxyService().handleButtonInteraction(interaction);
+          return;
+        }
+
+        // Handle Video Learning Module buttons (learn:*)
+        if (interaction.customId.startsWith('learn:')) {
+          await new LearningService().handleButtonInteraction(interaction);
           return;
         }
 

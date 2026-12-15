@@ -12,6 +12,7 @@ export type TabId =
   | 'tickets'
   | 'music'
   | 'proxy'
+  | 'learning'
   | 'messages'
   | 'modules'
   | 'roles'
