@@ -53,6 +53,7 @@ import { reactionroleCommand, reactionroleDefinition } from './reactionrole.js';
 import { proxyCommand, proxyDefinition } from './proxy.js';
 import { learnCommand, learnDefinition } from './learn.js';
 import { socialsCommand, socialsDefinition } from './socials.js';
+import { projectsCommand, projectsDefinition } from './projects.js';
 import { moderationCommands, moderationDefinitions } from './moderation/index.js';
 
 export * from './types.js';
@@ -176,6 +177,7 @@ export const commands: Command[] = [
   proxyCommand,
   learnCommand,
   socialsCommand,
+  projectsCommand,
   ...moderationCommands,
 ];
 
@@ -232,6 +234,7 @@ export const baseCommandDefinitions: CommandDefinition[] = [
   proxyDefinition,
   learnDefinition,
   socialsDefinition,
+  projectsDefinition,
   ...moderationDefinitions,
 ];
 

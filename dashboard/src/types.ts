@@ -14,6 +14,7 @@ export type TabId =
   | 'proxy'
   | 'learning'
   | 'socials'
+  | 'projects'
   | 'messages'
   | 'modules'
   | 'roles'

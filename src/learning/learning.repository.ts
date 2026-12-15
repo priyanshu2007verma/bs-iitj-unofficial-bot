@@ -327,6 +327,20 @@ export class LearningRepository {
     }
   }
 
+  async addMemberXp(guildId: string, userId: string, xpAmount: number): Promise<number> {
+    if (xpAmount <= 0) return 0;
+    const res = await this.pool.query<{ total_xp: number }>(
+      `INSERT INTO learning_member_xp (guild_id, user_id, total_xp, updated_at)
+       VALUES ($1, $2, $3, NOW())
+       ON CONFLICT (guild_id, user_id) DO UPDATE SET
+         total_xp = learning_member_xp.total_xp + $3,
+         updated_at = NOW()
+       RETURNING total_xp;`,
+      [guildId, userId, xpAmount],
+    );
+    return Number(res.rows[0]?.total_xp ?? xpAmount);
+  }
+
   async resetAttempt(guildId: string, moduleId: number, userId: string): Promise<boolean> {
     const res = await this.pool.query(
       `DELETE FROM learning_module_attempts

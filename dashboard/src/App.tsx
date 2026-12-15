@@ -12,6 +12,7 @@ import {
   Mic,
   Music,
   Pin,
+  Rocket,
   Scale,
   Shield,
   Sliders,
@@ -37,6 +38,7 @@ import { ModulesPage } from './pages/ModulesPage';
 import { MusicPage } from './pages/MusicPage';
 import { OverviewPage } from './pages/OverviewPage';
 import { PersonalPage } from './pages/PersonalPage';
+import { ProjectsPage } from './pages/ProjectsPage';
 import { ProxyPage } from './pages/ProxyPage';
 import { ResourcesPage } from './pages/ResourcesPage';
 import { RolesPage } from './pages/RolesPage';
@@ -120,6 +122,11 @@ const PAGE_META: Record<TabId, { group: string; title: string; subtitle: string 
     group: 'Community',
     title: 'Socials Directory',
     subtitle: 'Manage linked GitHub & LinkedIn profiles and refresh live Discord directory panels',
+  },
+  projects: {
+    group: 'Community',
+    title: 'Project Showcase',
+    subtitle: 'Configure builder bounties, cooldowns, moderation, and sticky showcase launcher',
   },
   messages: {
     group: 'Automation',
@@ -347,6 +354,13 @@ export default function App() {
         icon: Globe,
         visible: Boolean(user?.isStaff),
       },
+      {
+        id: 'projects',
+        label: 'Project Showcase',
+        group: 'COMMUNITY',
+        icon: Rocket,
+        visible: Boolean(user?.isStaff),
+      },
       { id: 'me', label: 'Bucks & Cipher', group: 'PERSONAL', icon: User, visible: true },
       { id: 'leaderboard', label: 'Leaderboard', group: 'PERSONAL', icon: Trophy, visible: true },
     ],
@@ -438,6 +452,9 @@ export default function App() {
           )}
           {activeTab === 'socials' && user.isStaff && (
             <SocialsPage isControlAdmin={isControlAdmin} onToast={pushToast} />
+          )}
+          {activeTab === 'projects' && user.isStaff && (
+            <ProjectsPage isControlAdmin={isControlAdmin} onToast={pushToast} />
           )}
           {activeTab === 'me' && <PersonalPage onToast={pushToast} />}
           {activeTab === 'leaderboard' && <LeaderboardPage />}

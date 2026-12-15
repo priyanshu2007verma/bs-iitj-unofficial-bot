@@ -76,10 +76,11 @@ describe('Slash Commands', () => {
       expect(commandMap.has('proxy')).toBe(true);
       expect(commandMap.has('learn')).toBe(true);
       expect(commandMap.has('socials')).toBe(true);
+      expect(commandMap.has('projects')).toBe(true);
       expect(commandMap.has('warn')).toBe(true);
       expect(commandMap.has('nuke')).toBe(true);
       expect(commandMap.has('temprole')).toBe(true);
-      expect(commandDefinitions).toHaveLength(78);
+      expect(commandDefinitions).toHaveLength(79);
       expect(commandDefinitions.map((c) => c.name)).toEqual([
         'ping',
         'help',
@@ -133,6 +134,7 @@ describe('Slash Commands', () => {
         'proxy',
         'learn',
         'socials',
+        'projects',
         'warn',
         'warnings',
         'delwarn',

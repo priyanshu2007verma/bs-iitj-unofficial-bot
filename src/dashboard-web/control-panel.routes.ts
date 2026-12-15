@@ -65,6 +65,11 @@ import {
 } from '../learning/index.js';
 import { SocialsRepository, SocialsService } from '../socials/index.js';
 import {
+  ProjectShowcaseConfigUpdateSchema,
+  ProjectsRepository,
+  ProjectsService,
+} from '../projects/index.js';
+import {
   ControlPanelRepository,
   type CustomMessagePayload,
 } from './control-panel.repository.js';
@@ -2606,6 +2611,137 @@ export async function handleControlPanelRoutes(params: {
     const enrichedCount = await service.enrichAllProfiles(guildId).catch(() => 0);
     const resRefresh = await service.refreshLivePanels(guild);
     sendJson(res, 200, { ok: resRefresh.refreshed, enrichedCount });
+    return true;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Project Showcase & Builder Bounty API
+  // ---------------------------------------------------------------------------
+  if (pathname === '/api/projects' && method === 'GET') {
+    if (!auth.isStaff) {
+      sendJson(res, 403, { error: 'Forbidden: Staff role required.' });
+      return true;
+    }
+
+    const projectsRepo = new ProjectsRepository(pool);
+    const guild = client.guilds.cache.get(guildId);
+    const [config, projects] = await Promise.all([
+      projectsRepo.getConfig(guildId),
+      projectsRepo.listProjects(guildId, 50),
+    ]);
+
+    const channels = guild
+      ? Array.from(guild.channels.cache.values())
+          .filter(
+            (c) =>
+              c.type === ChannelType.GuildText || c.type === ChannelType.GuildAnnouncement,
+          )
+          .map((c) => ({ id: c.id, name: c.name }))
+          .sort((a, b) => a.name.localeCompare(b.name))
+      : [];
+
+    sendJson(res, 200, { config, projects, channels });
+    return true;
+  }
+
+  if (pathname === '/api/projects/config' && method === 'PUT') {
+    if (!isControlPanelAdmin(auth.tier)) {
+      sendJson(res, 403, { error: 'Forbidden: Founder or Ops Lead role required.' });
+      return true;
+    }
+
+    const raw = await readJsonBody(req);
+    const parsed = ProjectShowcaseConfigUpdateSchema.safeParse(raw);
+    if (!parsed.success) {
+      sendJson(res, 400, {
+        error: parsed.error.errors[0]?.message ?? 'Invalid project showcase config payload.',
+      });
+      return true;
+    }
+
+    const guild = client.guilds.cache.get(guildId);
+    const projectsRepo = new ProjectsRepository(pool);
+    try {
+      const config = await projectsRepo.upsertConfig(
+        { guildId, ...parsed.data },
+        guild?.name,
+      );
+      if (guild && config.stickyLauncher) {
+        await new ProjectsService(projectsRepo)
+          .repostStickyLauncherAtBottom(guild)
+          .catch(() => {});
+      }
+      await repo.recordAuditLog({
+        guildId,
+        actorId: auth.session.userId,
+        actorTag,
+        action: 'PROJECT_SHOWCASE_CONFIG_UPDATED',
+        target: 'guild_project_showcase_config',
+        details: parsed.data,
+      });
+      sendJson(res, 200, { config });
+    } catch (err) {
+      sendJson(res, 400, {
+        error: err instanceof Error ? err.message : 'Failed to save showcase config.',
+      });
+    }
+    return true;
+  }
+
+  const projectApproveMatch = pathname.match(/^\/api\/projects\/(\d+)\/approve$/);
+  if (projectApproveMatch && method === 'POST') {
+    if (!auth.isStaff) {
+      sendJson(res, 403, { error: 'Forbidden: Staff role required.' });
+      return true;
+    }
+
+    const projectId = Number.parseInt(projectApproveMatch[1]!, 10);
+    const guild = client.guilds.cache.get(guildId);
+    if (!guild) {
+      sendJson(res, 404, { error: 'Guild not found in bot cache.' });
+      return true;
+    }
+
+    try {
+      const { project, bountyGranted } = await new ProjectsService(
+        new ProjectsRepository(pool),
+      ).approveProject(guild, projectId);
+      await repo.recordAuditLog({
+        guildId,
+        actorId: auth.session.userId,
+        actorTag,
+        action: 'PROJECT_SHOWCASE_APPROVED',
+        target: String(projectId),
+        details: { bountyGranted },
+      });
+      sendJson(res, 200, { project, bountyGranted });
+    } catch (err) {
+      sendJson(res, 400, {
+        error: err instanceof Error ? err.message : 'Failed to approve project.',
+      });
+    }
+    return true;
+  }
+
+  const projectDeleteMatch = pathname.match(/^\/api\/projects\/(\d+)$/);
+  if (projectDeleteMatch && method === 'DELETE') {
+    if (!isControlPanelAdmin(auth.tier)) {
+      sendJson(res, 403, { error: 'Forbidden: Founder or Ops Lead role required.' });
+      return true;
+    }
+
+    const projectId = Number.parseInt(projectDeleteMatch[1]!, 10);
+    const projectsRepo = new ProjectsRepository(pool);
+    const deleted = await projectsRepo.deleteProject(guildId, projectId);
+    await repo.recordAuditLog({
+      guildId,
+      actorId: auth.session.userId,
+      actorTag,
+      action: 'PROJECT_SHOWCASE_DELETED',
+      target: String(projectId),
+      details: { deleted },
+    });
+    sendJson(res, 200, { ok: deleted });
     return true;
   }
 

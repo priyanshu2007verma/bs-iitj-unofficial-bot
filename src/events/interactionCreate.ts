@@ -27,6 +27,7 @@ import { GamesService, getActiveGamesService } from '../games/index.js';
 import { ProxyService } from '../proxy/index.js';
 import { LearningService } from '../learning/index.js';
 import { SocialsService } from '../socials/index.js';
+import { ProjectsService } from '../projects/index.js';
 import {
   CIPHER_MODAL_ID,
   handleCipherButtonInteraction,
@@ -382,6 +383,11 @@ export function registerInteractionCreateEvent(client: Client): void {
           return;
         }
 
+        if (interaction.customId.startsWith('projects:modal:')) {
+          await new ProjectsService().handleModalSubmit(interaction);
+          return;
+        }
+
         if (interaction.customId.startsWith('rhub_modal_search:')) {
           const query = interaction.fields.getTextInputValue('search_query').trim();
           const parts = interaction.customId.split(':');
@@ -537,6 +543,12 @@ export function registerInteractionCreateEvent(client: Client): void {
         // Handle GitHub & LinkedIn Directory Panel buttons (socials:*)
         if (interaction.customId.startsWith('socials:')) {
           await new SocialsService().handleButtonInteraction(interaction);
+          return;
+        }
+
+        // Handle Project Showcase buttons (projects:*)
+        if (interaction.customId.startsWith('projects:')) {
+          await new ProjectsService().handleButtonInteraction(interaction);
           return;
         }
 
