@@ -3,8 +3,10 @@ import {
   ButtonBuilder,
   ButtonInteraction,
   ButtonStyle,
+  Client,
   EmbedBuilder,
   Guild,
+  Message,
   MessageFlags,
   ModalBuilder,
   ModalSubmitInteraction,
@@ -301,6 +303,9 @@ export function buildNewBuilderSpotlightEmbed(profile: MemberSocialProfile): Emb
   return embed;
 }
 
+const stickyDebounceTimers = new Map<string, NodeJS.Timeout>();
+const repostInFlight = new Set<string>();
+
 export class SocialsService {
   private readonly repo: SocialsRepository;
 
@@ -395,8 +400,6 @@ export class SocialsService {
       params.guild.name,
     );
 
-    await this.refreshLivePanels(params.guild);
-
     if (isNewGitHub || isNewLinkedIn) {
       const panelCfg = await this.repo.getPanelConfig(params.guild.id);
       if (panelCfg?.targetRoleId && panelCfg.announceNewLinks) {
@@ -412,6 +415,8 @@ export class SocialsService {
         }
       }
     }
+
+    await this.refreshLivePanels(params.guild);
 
     return profile;
   }
@@ -438,9 +443,125 @@ export class SocialsService {
     return updated;
   }
 
+  scheduleStickyReposition(clientOrGuild: Client | Guild, guildId: string, delayMs = 2500): void {
+    const existingTimer = stickyDebounceTimers.get(guildId);
+    if (existingTimer) {
+      clearTimeout(existingTimer);
+    }
+    const timer = setTimeout(() => {
+      stickyDebounceTimers.delete(guildId);
+      void this.repostStickyPanelsAtBottom(clientOrGuild, guildId).catch((err) => {
+        logger.warn('[SOCIALS] Scheduled sticky panel reposition failed', {
+          guildId,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      });
+    }, delayMs);
+    if (typeof timer.unref === 'function') {
+      timer.unref();
+    }
+    stickyDebounceTimers.set(guildId, timer);
+  }
+
+  async repostStickyPanelsAtBottom(
+    clientOrGuild: Client | Guild,
+    guildIdArg?: string,
+  ): Promise<{ reposted: boolean; githubMessageId?: string; linkedinMessageId?: string }> {
+    const guild: Guild | undefined =
+      'channels' in clientOrGuild && 'id' in clientOrGuild && !('guilds' in clientOrGuild)
+        ? (clientOrGuild as Guild)
+        : guildIdArg
+          ? (clientOrGuild as Client).guilds.cache.get(guildIdArg)
+          : undefined;
+
+    if (!guild) return { reposted: false };
+    if (repostInFlight.has(guild.id)) return { reposted: false };
+
+    const panelCfg = await this.repo.getPanelConfig(guild.id, true);
+    if (!panelCfg) return { reposted: false };
+
+    repostInFlight.add(guild.id);
+    try {
+      const channel = await guild.channels.fetch(panelCfg.channelId).catch(() => null);
+      if (!channel || !('send' in channel) || typeof channel.send !== 'function') {
+        return { reposted: false };
+      }
+      const textChannel = channel as unknown as TextBasedChannel & {
+        send: (data: unknown) => Promise<{ id: string }>;
+      };
+
+      // Delete old panels gracefully (ignoring 10008 Unknown Message)
+      for (const oldId of [panelCfg.githubMessageId, panelCfg.linkedinMessageId]) {
+        if (!oldId) continue;
+        const oldMsg = await textChannel.messages?.fetch(oldId).catch(() => null);
+        if (oldMsg && typeof oldMsg.delete === 'function') {
+          await oldMsg.delete().catch(() => {});
+        }
+      }
+
+      const profiles = await this.repo.listProfiles(guild.id);
+      const gh = buildGitHubDirectoryEmbed(profiles, 1, panelCfg);
+      const li = buildLinkedInDirectoryEmbed(profiles, 1, panelCfg);
+
+      const newGhMsg = await textChannel.send({
+        embeds: [gh.embed],
+        components: buildDirectoryPanelComponents('github', gh.page, gh.totalPages),
+      });
+      const newLiMsg = await textChannel.send({
+        embeds: [li.embed],
+        components: buildDirectoryPanelComponents('linkedin', li.page, li.totalPages),
+      });
+
+      await this.repo.upsertPanelConfig(
+        {
+          guildId: guild.id,
+          channelId: panelCfg.channelId,
+          githubMessageId: newGhMsg.id,
+          linkedinMessageId: newLiMsg.id,
+          targetRoleId: panelCfg.targetRoleId,
+          announceNewLinks: panelCfg.announceNewLinks,
+          stickyBottom: panelCfg.stickyBottom,
+        },
+        guild.name,
+      );
+
+      return {
+        reposted: true,
+        githubMessageId: newGhMsg.id,
+        linkedinMessageId: newLiMsg.id,
+      };
+    } finally {
+      repostInFlight.delete(guild.id);
+    }
+  }
+
+  async handleChannelMessageForSticky(message: Message, client: Client): Promise<void> {
+    if (!message.guildId || !message.guild) return;
+    const panelCfg = await this.repo.getPanelConfig(message.guildId);
+    if (!panelCfg || !panelCfg.stickyBottom || panelCfg.channelId !== message.channelId) {
+      return;
+    }
+    if (
+      message.id === panelCfg.githubMessageId ||
+      message.id === panelCfg.linkedinMessageId
+    ) {
+      return;
+    }
+    // Ignore messages authored by our own bot when it's posting directory panels
+    if (message.author?.id === client.user?.id && message.embeds?.[0]?.title?.includes('DIRECTORY')) {
+      return;
+    }
+    this.scheduleStickyReposition(client, message.guildId);
+  }
+
   async refreshLivePanels(guild: Guild): Promise<{ refreshed: boolean }> {
     const panelCfg = await this.repo.getPanelConfig(guild.id);
     if (!panelCfg) return { refreshed: false };
+
+    if (panelCfg.stickyBottom) {
+      const res = await this.repostStickyPanelsAtBottom(guild);
+      return { refreshed: res.reposted };
+    }
 
     const channel = await guild.channels.fetch(panelCfg.channelId).catch(() => null);
     if (!channel || !('messages' in channel)) {

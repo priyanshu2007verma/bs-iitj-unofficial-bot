@@ -26,6 +26,7 @@ interface RawPanelRow {
   linkedin_message_id: string | null;
   target_role_id: string | null;
   announce_new_links: boolean;
+  sticky_bottom?: boolean;
   updated_at: string | Date;
 }
 
@@ -62,9 +63,16 @@ function mapPanel(row: RawPanelRow): GuildSocialDirectoryPanel {
     linkedinMessageId: row.linkedin_message_id,
     targetRoleId: row.target_role_id ?? null,
     announceNewLinks: row.announce_new_links !== false,
+    stickyBottom: row.sticky_bottom !== false,
     updatedAt: new Date(row.updated_at),
   };
 }
+
+const panelConfigCache = new Map<
+  string,
+  { expiresAt: number; value: GuildSocialDirectoryPanel | null }
+>();
+const PANEL_CACHE_TTL_MS = 30_000;
 
 export class SocialsRepository {
   private readonly pool: pg.Pool;
@@ -246,12 +254,25 @@ export class SocialsRepository {
     return true;
   }
 
-  async getPanelConfig(guildId: string): Promise<GuildSocialDirectoryPanel | null> {
+  async getPanelConfig(
+    guildId: string,
+    bypassCache = false,
+  ): Promise<GuildSocialDirectoryPanel | null> {
+    const now = Date.now();
+    if (!bypassCache) {
+      const cached = panelConfigCache.get(guildId);
+      if (cached && cached.expiresAt > now) {
+        return cached.value;
+      }
+    }
+
     const res = await this.pool.query<RawPanelRow>(
       `SELECT * FROM guild_social_directory_panels WHERE guild_id = $1;`,
       [guildId],
     );
-    return res.rows[0] ? mapPanel(res.rows[0]) : null;
+    const value = res.rows[0] ? mapPanel(res.rows[0]) : null;
+    panelConfigCache.set(guildId, { expiresAt: now + PANEL_CACHE_TTL_MS, value });
+    return value;
   }
 
   async upsertPanelConfig(
@@ -262,11 +283,12 @@ export class SocialsRepository {
       linkedinMessageId?: string | null;
       targetRoleId?: string | null;
       announceNewLinks?: boolean;
+      stickyBottom?: boolean;
     },
     guildName?: string,
   ): Promise<GuildSocialDirectoryPanel> {
     await this.ensureGuildRow(input.guildId, guildName);
-    const existing = await this.getPanelConfig(input.guildId);
+    const existing = await this.getPanelConfig(input.guildId, true);
     const channelId = input.channelId ?? existing?.channelId;
     if (!channelId) {
       throw new Error('Directory channel_id is required when deploying panels for the first time.');
@@ -275,14 +297,15 @@ export class SocialsRepository {
     const res = await this.pool.query<RawPanelRow>(
       `INSERT INTO guild_social_directory_panels (
          guild_id, channel_id, github_message_id, linkedin_message_id,
-         target_role_id, announce_new_links, updated_at
-       ) VALUES ($1, $2, $3, $4, $5, $6, NOW())
+         target_role_id, announce_new_links, sticky_bottom, updated_at
+       ) VALUES ($1, $2, $3, $4, $5, $6, $7, NOW())
        ON CONFLICT (guild_id) DO UPDATE SET
          channel_id = EXCLUDED.channel_id,
          github_message_id = EXCLUDED.github_message_id,
          linkedin_message_id = EXCLUDED.linkedin_message_id,
          target_role_id = EXCLUDED.target_role_id,
          announce_new_links = EXCLUDED.announce_new_links,
+         sticky_bottom = EXCLUDED.sticky_bottom,
          updated_at = NOW()
        RETURNING *;`,
       [
@@ -300,8 +323,16 @@ export class SocialsRepository {
         input.announceNewLinks !== undefined
           ? input.announceNewLinks
           : (existing?.announceNewLinks ?? true),
+        input.stickyBottom !== undefined
+          ? input.stickyBottom
+          : (existing?.stickyBottom ?? true),
       ],
     );
-    return mapPanel(res.rows[0]!);
+    const mapped = mapPanel(res.rows[0]!);
+    panelConfigCache.set(input.guildId, {
+      expiresAt: Date.now() + PANEL_CACHE_TTL_MS,
+      value: mapped,
+    });
+    return mapped;
   }
 }

@@ -41,6 +41,7 @@ function makePanelConfig(overrides?: Partial<GuildSocialDirectoryPanel>): GuildS
     linkedinMessageId: 'msg-li',
     targetRoleId: '777777777777777777',
     announceNewLinks: true,
+    stickyBottom: true,
     updatedAt: new Date(),
     ...overrides,
   };
@@ -159,10 +160,24 @@ describe('Dual GitHub & LinkedIn Directory System', () => {
     ]);
   });
 
-  it('pings target role on new profile link and does not re-ping on profile edits', async () => {
-    const channelSend = vi.fn().mockResolvedValue(undefined);
-    const ghEdit = vi.fn().mockResolvedValue(undefined);
-    const liEdit = vi.fn().mockResolvedValue(undefined);
+  it('pings target role first, then deletes and reposts sticky panels at the bottom (and coalesces debounced bursts)', async () => {
+    const callOrder: string[] = [];
+    let sendSeq = 0;
+    const channelSend = vi.fn(async (payload: { content?: string; embeds?: Array<{ data?: { title?: string } }> }) => {
+      sendSeq++;
+      if (payload.content) {
+        callOrder.push('send:spotlight');
+      } else {
+        callOrder.push(`send:${payload.embeds?.[0]?.data?.title ?? sendSeq}`);
+      }
+      return { id: `new-msg-${sendSeq}` };
+    });
+    const ghDelete = vi.fn(async () => {
+      callOrder.push('delete:msg-gh');
+    });
+    const liDelete = vi.fn(async () => {
+      callOrder.push('delete:msg-li');
+    });
 
     vi.stubGlobal(
       'fetch',
@@ -179,12 +194,14 @@ describe('Dual GitHub & LinkedIn Directory System', () => {
     );
 
     const profile = makeProfile(1);
+    const upsertPanelConfig = vi.fn().mockResolvedValue(makePanelConfig());
     const fakeRepo = {
       upsertProfile: vi
         .fn()
         .mockResolvedValueOnce({ profile, isNewGitHub: true, isNewLinkedIn: false })
         .mockResolvedValueOnce({ profile, isNewGitHub: false, isNewLinkedIn: false }),
-      getPanelConfig: vi.fn().mockResolvedValue(makePanelConfig()),
+      getPanelConfig: vi.fn().mockResolvedValue(makePanelConfig({ stickyBottom: true })),
+      upsertPanelConfig,
       listProfiles: vi.fn().mockResolvedValue([profile]),
     } as unknown as SocialsRepository;
 
@@ -197,8 +214,8 @@ describe('Dual GitHub & LinkedIn Directory System', () => {
           send: channelSend,
           messages: {
             fetch: vi.fn(async (id: string) => {
-              if (id === 'msg-gh') return { id: 'msg-gh', edit: ghEdit };
-              if (id === 'msg-li') return { id: 'msg-li', edit: liEdit };
+              if (id === 'msg-gh') return { id: 'msg-gh', delete: ghDelete };
+              if (id === 'msg-li') return { id: 'msg-li', delete: liDelete };
               return null;
             }),
           },
@@ -208,29 +225,47 @@ describe('Dual GitHub & LinkedIn Directory System', () => {
 
     const service = new SocialsService(fakeRepo);
 
-    // 1. First-time GitHub link -> posts spotlight ping mentioning targetRoleId
+    // 1. First-time GitHub link -> posts spotlight FIRST, then deletes old panels and reposts both at bottom
     await service.saveProfileAndRefresh({
       guild: fakeGuild as never,
       userId: profile.userId,
       githubInput: 'builder-1',
     });
-    expect(channelSend).toHaveBeenCalledTimes(1);
-    expect(channelSend).toHaveBeenCalledWith(
+
+    expect(callOrder).toEqual([
+      'send:spotlight',
+      'delete:msg-gh',
+      'delete:msg-li',
+      'send:◈ GITHUB BUILDERS DIRECTORY',
+      'send:◈ LINKEDIN NETWORK DIRECTORY',
+    ]);
+    expect(upsertPanelConfig).toHaveBeenCalledWith(
       expect.objectContaining({
-        content: '<@&777777777777777777>',
-        allowedMentions: { roles: ['777777777777777777'] },
+        githubMessageId: 'new-msg-2',
+        linkedinMessageId: 'new-msg-3',
       }),
+      'IITJ BS',
     );
 
-    // 2. Subsequent edit -> refreshes panels without re-pinging the role
+    // 2. Subsequent edit -> reposts sticky panels without re-pinging spotlight
     await service.saveProfileAndRefresh({
       guild: fakeGuild as never,
       userId: profile.userId,
       githubInput: 'builder-1',
     });
-    expect(channelSend).toHaveBeenCalledTimes(1);
-    expect(ghEdit).toHaveBeenCalledTimes(2);
-    expect(liEdit).toHaveBeenCalledTimes(2);
+    expect(channelSend.mock.calls.filter((c) => Boolean(c[0]?.content))).toHaveLength(1);
+
+    // 3. Debounced burst coalesces into a single reposition
+    vi.useFakeTimers();
+    const repostSpy = vi
+      .spyOn(service, 'repostStickyPanelsAtBottom')
+      .mockResolvedValue({ reposted: true });
+    service.scheduleStickyReposition(fakeGuild as never, '100', 2500);
+    service.scheduleStickyReposition(fakeGuild as never, '100', 2500);
+    service.scheduleStickyReposition(fakeGuild as never, '100', 2500);
+    await vi.advanceTimersByTimeAsync(2500);
+    expect(repostSpy).toHaveBeenCalledTimes(1);
+    vi.useRealTimers();
 
     vi.unstubAllGlobals();
   });

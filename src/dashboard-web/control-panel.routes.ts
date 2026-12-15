@@ -2527,16 +2527,18 @@ export async function handleControlPanelRoutes(params: {
     const raw = (await readJsonBody(req)) as {
       targetRoleId?: string | null;
       announceNewLinks?: boolean;
+      stickyBottom?: boolean;
     };
     const targetRoleId =
       raw?.targetRoleId && /^\d{17,20}$/.test(raw.targetRoleId) ? raw.targetRoleId : null;
     const announceNewLinks = raw?.announceNewLinks !== false;
+    const stickyBottom = raw?.stickyBottom !== false;
 
     const guild = client.guilds.cache.get(guildId);
     const socialsRepo = new SocialsRepository(pool);
     try {
       const panelConfig = await socialsRepo.upsertPanelConfig(
-        { guildId, targetRoleId, announceNewLinks },
+        { guildId, targetRoleId, announceNewLinks, stickyBottom },
         guild?.name,
       );
       if (guild) {
@@ -2548,7 +2550,7 @@ export async function handleControlPanelRoutes(params: {
         actorTag,
         action: 'SOCIAL_DIRECTORY_CONFIG_UPDATED',
         target: 'guild_social_directory_panels',
-        details: { targetRoleId, announceNewLinks },
+        details: { targetRoleId, announceNewLinks, stickyBottom },
       });
       sendJson(res, 200, { panelConfig });
     } catch (err) {

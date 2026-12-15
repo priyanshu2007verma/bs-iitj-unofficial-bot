@@ -22,6 +22,7 @@ export interface GuildSocialDirectoryPanel {
   linkedinMessageId: string | null;
   targetRoleId: string | null;
   announceNewLinks: boolean;
+  stickyBottom: boolean;
   updatedAt: Date;
 }
 

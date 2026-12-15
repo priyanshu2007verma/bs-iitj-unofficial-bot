@@ -77,12 +77,18 @@ export const socialsDefinition: CommandDefinition = new SlashCommandBuilder()
           .setName('announce_new_links')
           .setDescription('Post a spotlight ping when a member adds a new profile (default true)')
           .setRequired(false),
+      )
+      .addBooleanOption((opt) =>
+        opt
+          .setName('sticky_bottom')
+          .setDescription('Keep directory panels pinned at the bottom of the channel (default true)')
+          .setRequired(false),
       ),
   )
   .addSubcommand((sub) =>
     sub
       .setName('config')
-      .setDescription('Update target role and spotlight announcement settings for directory panels')
+      .setDescription('Update target role, spotlight, and sticky settings for directory panels')
       .addRoleOption((opt) =>
         opt
           .setName('target_role')
@@ -93,6 +99,12 @@ export const socialsDefinition: CommandDefinition = new SlashCommandBuilder()
         opt
           .setName('announce_new_links')
           .setDescription('Post a spotlight ping when a member adds a new profile')
+          .setRequired(false),
+      )
+      .addBooleanOption((opt) =>
+        opt
+          .setName('sticky_bottom')
+          .setDescription('Keep directory panels sticky at the bottom of the channel')
           .setRequired(false),
       ),
   )
@@ -209,12 +221,14 @@ export const handleSocials: CommandHandler = async (
   if (sub === 'config') {
     const targetRole = interaction.options.getRole('target_role');
     const announceNewLinks = interaction.options.getBoolean('announce_new_links') ?? undefined;
+    const stickyBottom = interaction.options.getBoolean('sticky_bottom') ?? undefined;
 
     const updated = await repo.upsertPanelConfig(
       {
         guildId: interaction.guildId,
         targetRoleId: targetRole ? targetRole.id : undefined,
         announceNewLinks,
+        stickyBottom,
       },
       interaction.guild.name,
     );
@@ -222,7 +236,9 @@ export const handleSocials: CommandHandler = async (
     await interaction.editReply(
       `◈ Updated directory config — Target Role: ${
         updated.targetRoleId ? `<@&${updated.targetRoleId}>` : '*All Members*'
-      } · New-Link Spotlight: \`${updated.announceNewLinks ? 'ON' : 'OFF'}\`.`,
+      } · New-Link Spotlight: \`${updated.announceNewLinks ? 'ON' : 'OFF'}\` · Sticky Bottom: \`${
+        updated.stickyBottom ? 'ON' : 'OFF'
+      }\`.`,
     );
     return;
   }

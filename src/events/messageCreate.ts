@@ -5,6 +5,7 @@ import { isAuthorizedStaff } from '../shared/permissions.js';
 import { AutoModService } from '../moderation/index.js';
 import { getActiveMusicService } from '../music/index.js';
 import { AuditLogService, StickyService } from '../server-ops/index.js';
+import { SocialsService } from '../socials/index.js';
 import {
   getActiveAiConversationService,
   AiConversationService,
@@ -190,6 +191,7 @@ export function registerMessageCreateEvent(
   const autoMod = new AutoModService();
   const auditLog = new AuditLogService();
   const sticky = new StickyService();
+  const socials = new SocialsService();
 
   client.on(Events.MessageCreate, async (message: Message) => {
     try {
@@ -209,6 +211,7 @@ export function registerMessageCreateEvent(
           return;
         }
         await sticky.handleMessage(message);
+        await socials.handleChannelMessageForSticky(message, client);
       }
       await handleMessageCreate(message, client, aiServiceOverride);
     } catch (err) {

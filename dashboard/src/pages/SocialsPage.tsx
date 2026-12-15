@@ -22,6 +22,7 @@ interface SocialPanelConfig {
   linkedinMessageId: string | null;
   targetRoleId: string | null;
   announceNewLinks: boolean;
+  stickyBottom?: boolean;
 }
 
 export function SocialsPage({
@@ -36,6 +37,7 @@ export function SocialsPage({
   const [roles, setRoles] = useState<GuildRoleBrief[]>([]);
   const [targetRoleId, setTargetRoleId] = useState('');
   const [announceNewLinks, setAnnounceNewLinks] = useState(true);
+  const [stickyBottom, setStickyBottom] = useState(true);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
 
@@ -55,6 +57,7 @@ export function SocialsPage({
       if (data.panelConfig) {
         setTargetRoleId(data.panelConfig.targetRoleId ?? '');
         setAnnounceNewLinks(data.panelConfig.announceNewLinks !== false);
+        setStickyBottom(data.panelConfig.stickyBottom !== false);
       }
     } finally {
       setLoading(false);
@@ -75,6 +78,7 @@ export function SocialsPage({
         body: JSON.stringify({
           targetRoleId: targetRoleId || null,
           announceNewLinks,
+          stickyBottom,
         }),
       });
       const data = (await res.json()) as { panelConfig?: SocialPanelConfig; error?: string };
@@ -194,6 +198,14 @@ export function SocialsPage({
               onChange={(e) => setAnnounceNewLinks(e.target.checked)}
             />
             Announce &amp; Ping Role on New Profile
+          </label>
+          <label className="flex items-center gap-2 text-xs text-[#E4E4E7] pb-2 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={stickyBottom}
+              onChange={(e) => setStickyBottom(e.target.checked)}
+            />
+            Sticky Panels at Channel Bottom
           </label>
           <button
             disabled={busy}
