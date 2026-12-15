@@ -90,10 +90,24 @@ describe('Aesthetic Video Learning & Timed Verification System', () => {
   it('renders minimalist studio embed with 16:9 image and action buttons', () => {
     const mod = makeModule();
     const embed = buildLearningModuleEmbed(mod);
-    expect(embed.data.title).toContain('◈ TypeScript Strict Mode Deep Dive');
+    expect(embed.data.author?.name).toBe('MANDATORY · MODULE #01');
+    expect(embed.data.title).toBe('TYPESCRIPT STRICT MODE DEEP DIVE');
+    expect(embed.data.color).toBe(0xf59e0b);
+    expect(embed.data.fields?.map((f) => f.name)).toEqual([
+      '▸ TRACK & ACCESS',
+      '◉ VERIFICATION',
+      '◈ BOUNTY',
+    ]);
+    expect(embed.data.footer?.text).toBe(
+      '◈ 1 ATTEMPT ONLY · COMPLETE VIDEO BEFORE STARTING CHECK',
+    );
     expect(embed.data.image?.url).toBe(
       'https://img.youtube.com/vi/dQw4w9WgXcQ/maxresdefault.jpg',
     );
+
+    const optionalEmbed = buildLearningModuleEmbed(makeModule({ requirementType: 'optional' }));
+    expect(optionalEmbed.data.color).toBe(0x00e5ff);
+    expect(optionalEmbed.data.author?.name).toBe('OPTIONAL TRACK · MODULE #01');
 
     const row = buildLearningModuleComponents(mod)[0]!.toJSON();
     expect(row.components.map((c) => c.label)).toEqual([

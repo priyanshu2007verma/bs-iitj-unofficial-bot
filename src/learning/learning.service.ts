@@ -74,43 +74,41 @@ export async function resolveVideoThumbnail(
 
 export function buildLearningModuleEmbed(mod: LearningModule): EmbedBuilder {
   const isMandatory = mod.requirementType === 'mandatory';
+  const requirementLabel = isMandatory ? 'Mandatory' : 'Optional Track';
+  const brief =
+    mod.description?.trim() ||
+    'Watch the full session below, then pass the one-time timed check to claim your bounty.';
+  const accessValue = mod.targetRoleId ? `<@&${mod.targetRoleId}>` : 'All Members';
+
   const embed = new EmbedBuilder()
-    .setTitle(`◈ ${mod.title.slice(0, 220)}`)
+    .setAuthor({
+      name: `${requirementLabel.toUpperCase()} · MODULE #${String(mod.id).padStart(2, '0')}`,
+    })
+    .setTitle(mod.title.slice(0, 220).toUpperCase())
     .setURL(mod.videoUrl)
-    .setColor(isMandatory ? 0xf59e0b : 0x5865f2)
-    .setDescription(
-      mod.description?.trim() ||
-        'Watch the linked video carefully, then complete the one-time timed verification check below.',
-    )
+    .setColor(isMandatory ? 0xf59e0b : 0x00e5ff)
+    .setDescription(`> ${brief}`)
     .addFields(
       {
-        name: '▸ Track & Mode',
-        value: `\`${mod.trackTag}\`  •  **${isMandatory ? 'Mandatory' : 'Optional'}**`,
+        name: '▸ TRACK & ACCESS',
+        value: `\`${mod.trackTag.toUpperCase()}\`\n${accessValue}`,
         inline: true,
       },
       {
-        name: '◉ Timed Check',
-        value: `**${mod.timeLimitSeconds}s** (${mod.questions.length} Qs • 1 Attempt)`,
+        name: '◉ VERIFICATION',
+        value: `\`${mod.timeLimitSeconds}s · ${mod.questions.length} Qs\`\nSingle Attempt`,
         inline: true,
       },
       {
-        name: '◈ Bounty',
-        value: `**+${mod.xpReward} XP**  •  **+${mod.bucksReward} B$**`,
+        name: '◈ BOUNTY',
+        value: `\`+${mod.xpReward} XP · +${mod.bucksReward} B$\`\nInstant Credit`,
         inline: true,
       },
     )
     .setFooter({
-      text: `Module #${mod.id}  •  One-time verification — watch before clicking Mark Completed`,
+      text: '◈ 1 ATTEMPT ONLY · COMPLETE VIDEO BEFORE STARTING CHECK',
     })
     .setTimestamp(mod.createdAt);
-
-  if (mod.targetRoleId) {
-    embed.addFields({
-      name: '▸ Target Role',
-      value: `<@&${mod.targetRoleId}>`,
-      inline: true,
-    });
-  }
 
   if (mod.thumbnailUrl && /^https?:\/\//i.test(mod.thumbnailUrl)) {
     embed.setImage(mod.thumbnailUrl);
