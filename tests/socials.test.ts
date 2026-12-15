@@ -3,10 +3,13 @@ import {
   buildDirectoryPanelComponents,
   buildGitHubDirectoryEmbed,
   buildLinkedInDirectoryEmbed,
+  buildMyProfileCardEmbed,
+  fetchGitHubProfileMetadata,
   normalizeGitHubInput,
   normalizeLinkedInInput,
   SocialsRepository,
   SocialsService,
+  type GuildSocialDirectoryPanel,
   type MemberSocialProfile,
 } from '../src/socials/index.js';
 
@@ -16,9 +19,28 @@ function makeProfile(idx: number, overrides?: Partial<MemberSocialProfile>): Mem
     userId: String(100000000000000000n + BigInt(idx)),
     githubUsername: `builder-${idx}`,
     githubUrl: `https://github.com/builder-${idx}`,
+    githubAvatarUrl: `https://avatars.githubusercontent.com/u/${idx}?v=4`,
+    githubName: `Builder ${idx}`,
+    githubBio: 'Building distributed systems',
+    githubPublicRepos: 18,
+    githubFollowers: 42,
+    lastEnrichedAt: new Date(),
     linkedinSlug: `student-${idx}`,
     linkedinUrl: `https://www.linkedin.com/in/student-${idx}`,
     headline: 'TypeScript · AI',
+    updatedAt: new Date(),
+    ...overrides,
+  };
+}
+
+function makePanelConfig(overrides?: Partial<GuildSocialDirectoryPanel>): GuildSocialDirectoryPanel {
+  return {
+    guildId: '100',
+    channelId: '200',
+    githubMessageId: 'msg-gh',
+    linkedinMessageId: 'msg-li',
+    targetRoleId: '777777777777777777',
+    announceNewLinks: true,
     updatedAt: new Date(),
     ...overrides,
   };
@@ -62,55 +84,117 @@ describe('Dual GitHub & LinkedIn Directory System', () => {
     );
   });
 
-  it('builds dual minimalist studio embeds and paginates beyond 25 entries', () => {
-    const profiles = Array.from({ length: 28 }, (_, i) => makeProfile(i + 1));
+  it('enriches GitHub profile metadata and degrades gracefully on rate limit or timeout', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => ({
+        ok: true,
+        json: async () => ({
+          avatar_url: 'https://avatars.githubusercontent.com/u/1?v=4',
+          name: 'Priyanshu Verma',
+          bio: 'BS IITJ Student',
+          public_repos: 24,
+          followers: 55,
+        }),
+      })),
+    );
 
-    const ghP1 = buildGitHubDirectoryEmbed(profiles, 1);
+    const meta = await fetchGitHubProfileMetadata('priyanshu2007verma');
+    expect(meta).not.toBeNull();
+    expect(meta?.avatarUrl).toBe('https://avatars.githubusercontent.com/u/1?v=4');
+    expect(meta?.publicRepos).toBe(24);
+    expect(meta?.followers).toBe(55);
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => ({ ok: false, status: 403 })),
+    );
+    expect(await fetchGitHubProfileMetadata('priyanshu2007verma')).toBeNull();
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => {
+        throw new Error('Request timed out');
+      }),
+    );
+    expect(await fetchGitHubProfileMetadata('priyanshu2007verma')).toBeNull();
+
+    vi.unstubAllGlobals();
+  });
+
+  it('builds upgraded studio embeds with telemetry headers, DP thumbnail, target role, and profile card', () => {
+    const profiles = Array.from({ length: 28 }, (_, i) => makeProfile(i + 1));
+    const panelCfg = makePanelConfig();
+
+    const ghP1 = buildGitHubDirectoryEmbed(profiles, 1, panelCfg);
+    expect(ghP1.embed.data.author?.name).toBe('NETWORK REGISTRY · GITHUB');
     expect(ghP1.embed.data.title).toBe('◈ GITHUB BUILDERS DIRECTORY');
     expect(ghP1.embed.data.color).toBe(0x00e5ff);
-    expect(ghP1.embed.data.author?.name).toBe('BUILDERS ROSTER · 28 INDEXED');
+    expect(ghP1.embed.data.thumbnail?.url).toBe('https://avatars.githubusercontent.com/u/1?v=4');
+    expect(ghP1.embed.data.fields?.map((f) => f.name)).toEqual([
+      '◉ INDEXED',
+      '▸ TARGET ROLE',
+      '◈ STATS',
+    ]);
+    expect(ghP1.embed.data.fields?.[1]?.value).toBe('<@&777777777777777777>');
+    expect(ghP1.embed.data.description).toContain('`18 repos · 42 followers`');
     expect(ghP1.page).toBe(1);
     expect(ghP1.totalPages).toBe(2);
 
-    const ghP2 = buildGitHubDirectoryEmbed(profiles, 2);
-    expect(ghP2.page).toBe(2);
-    expect(ghP2.embed.data.description).toContain('builder-28');
-    expect(ghP2.embed.data.footer?.text).toContain('PAGE 2/2');
-
-    const liP1 = buildLinkedInDirectoryEmbed(profiles, 1);
+    const liP1 = buildLinkedInDirectoryEmbed(profiles, 1, panelCfg);
+    expect(liP1.embed.data.author?.name).toBe('NETWORK REGISTRY · LINKEDIN');
     expect(liP1.embed.data.title).toBe('◈ LINKEDIN NETWORK DIRECTORY');
     expect(liP1.embed.data.color).toBe(0x3b82f6);
-    expect(liP1.embed.data.author?.name).toBe('PROFESSIONAL NETWORK · 28 INDEXED');
+
+    const card = buildMyProfileCardEmbed('builder', profiles[0]!);
+    expect(card.data.thumbnail?.url).toBe('https://avatars.githubusercontent.com/u/1?v=4');
+    expect(card.data.fields?.map((f) => f.name)).toEqual(['◉ REPOS', '▸ FOLLOWERS', '◈ LINKS']);
 
     const row = buildDirectoryPanelComponents('github', 1, 2)[0]!.toJSON();
     expect(row.components.map((c) => c.custom_id)).toEqual([
       'socials:open_github_modal',
       'socials:my_card',
+      'socials:page:github:0',
       'socials:page:github:2',
-      'socials:page:github:2', // Wait: prev disabled is socials:page:github:0
-    ].slice(0, 2).concat(['socials:page:github:0', 'socials:page:github:2']));
+    ]);
   });
 
-  it('refreshes both live panel messages in-place without posting duplicates', async () => {
+  it('pings target role on new profile link and does not re-ping on profile edits', async () => {
+    const channelSend = vi.fn().mockResolvedValue(undefined);
     const ghEdit = vi.fn().mockResolvedValue(undefined);
     const liEdit = vi.fn().mockResolvedValue(undefined);
 
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => ({
+        ok: true,
+        json: async () => ({
+          avatar_url: 'https://avatars.githubusercontent.com/u/1?v=4',
+          name: 'Builder 1',
+          bio: 'Bio',
+          public_repos: 12,
+          followers: 10,
+        }),
+      })),
+    );
+
+    const profile = makeProfile(1);
     const fakeRepo = {
-      getPanelConfig: vi.fn().mockResolvedValue({
-        guildId: '100',
-        channelId: '200',
-        githubMessageId: 'msg-gh',
-        linkedinMessageId: 'msg-li',
-        updatedAt: new Date(),
-      }),
-      listProfiles: vi.fn().mockResolvedValue([makeProfile(1)]),
+      upsertProfile: vi
+        .fn()
+        .mockResolvedValueOnce({ profile, isNewGitHub: true, isNewLinkedIn: false })
+        .mockResolvedValueOnce({ profile, isNewGitHub: false, isNewLinkedIn: false }),
+      getPanelConfig: vi.fn().mockResolvedValue(makePanelConfig()),
+      listProfiles: vi.fn().mockResolvedValue([profile]),
     } as unknown as SocialsRepository;
 
     const fakeGuild = {
       id: '100',
+      name: 'IITJ BS',
       channels: {
         fetch: vi.fn().mockResolvedValue({
           id: '200',
+          send: channelSend,
           messages: {
             fetch: vi.fn(async (id: string) => {
               if (id === 'msg-gh') return { id: 'msg-gh', edit: ghEdit };
@@ -123,9 +207,31 @@ describe('Dual GitHub & LinkedIn Directory System', () => {
     };
 
     const service = new SocialsService(fakeRepo);
-    const res = await service.refreshLivePanels(fakeGuild as never);
-    expect(res.refreshed).toBe(true);
-    expect(ghEdit).toHaveBeenCalledTimes(1);
-    expect(liEdit).toHaveBeenCalledTimes(1);
+
+    // 1. First-time GitHub link -> posts spotlight ping mentioning targetRoleId
+    await service.saveProfileAndRefresh({
+      guild: fakeGuild as never,
+      userId: profile.userId,
+      githubInput: 'builder-1',
+    });
+    expect(channelSend).toHaveBeenCalledTimes(1);
+    expect(channelSend).toHaveBeenCalledWith(
+      expect.objectContaining({
+        content: '<@&777777777777777777>',
+        allowedMentions: { roles: ['777777777777777777'] },
+      }),
+    );
+
+    // 2. Subsequent edit -> refreshes panels without re-pinging the role
+    await service.saveProfileAndRefresh({
+      guild: fakeGuild as never,
+      userId: profile.userId,
+      githubInput: 'builder-1',
+    });
+    expect(channelSend).toHaveBeenCalledTimes(1);
+    expect(ghEdit).toHaveBeenCalledTimes(2);
+    expect(liEdit).toHaveBeenCalledTimes(2);
+
+    vi.unstubAllGlobals();
   });
 });

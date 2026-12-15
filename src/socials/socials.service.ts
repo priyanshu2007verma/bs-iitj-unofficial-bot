@@ -18,9 +18,51 @@ import {
   normalizeGitHubInput,
   normalizeLinkedInInput,
   SOCIALS_PAGE_SIZE,
+  type GitHubEnrichmentMetadata,
+  type GuildSocialDirectoryPanel,
   type MemberSocialProfile,
   type SocialPlatform,
 } from './types.js';
+
+export async function fetchGitHubProfileMetadata(
+  username: string,
+): Promise<GitHubEnrichmentMetadata | null> {
+  const headers: Record<string, string> = {
+    'User-Agent': 'ChiefMeow-IITJ-Bot',
+    Accept: 'application/vnd.github+json',
+  };
+  const token = process.env.GITHUB_TOKEN?.trim();
+  if (token) {
+    headers.Authorization = `Bearer ${token}`;
+  }
+
+  try {
+    const res = await fetch(`https://api.github.com/users/${encodeURIComponent(username)}`, {
+      headers,
+      signal: AbortSignal.timeout(5000),
+    });
+    if (!res.ok) return null;
+
+    const json = (await res.json()) as {
+      avatar_url?: string | null;
+      name?: string | null;
+      bio?: string | null;
+      public_repos?: number | null;
+      followers?: number | null;
+    };
+
+    return {
+      avatarUrl: typeof json.avatar_url === 'string' ? json.avatar_url : null,
+      name: typeof json.name === 'string' && json.name.trim() ? json.name.trim().slice(0, 120) : null,
+      bio: typeof json.bio === 'string' && json.bio.trim() ? json.bio.trim().slice(0, 500) : null,
+      publicRepos: typeof json.public_repos === 'number' ? json.public_repos : null,
+      followers: typeof json.followers === 'number' ? json.followers : null,
+      enrichedAt: new Date(),
+    };
+  } catch {
+    return null;
+  }
+}
 
 export function paginateSocialProfiles(
   profiles: MemberSocialProfile[],
@@ -52,6 +94,7 @@ export function paginateSocialProfiles(
 export function buildGitHubDirectoryEmbed(
   profiles: MemberSocialProfile[],
   requestedPage = 1,
+  panelConfig?: GuildSocialDirectoryPanel | null,
 ): { embed: EmbedBuilder; page: number; totalPages: number } {
   const { items, totalIndexed, page, totalPages } = paginateSocialProfiles(
     profiles,
@@ -59,23 +102,47 @@ export function buildGitHubDirectoryEmbed(
     requestedPage,
   );
 
+  const githubProfiles = profiles.filter((p) => Boolean(p.githubUsername && p.githubUrl));
+  const totalRepos = githubProfiles.reduce(
+    (sum, p) => sum + (p.githubPublicRepos ?? 0),
+    0,
+  );
+  const latestWithAvatar = githubProfiles.find((p) => Boolean(p.githubAvatarUrl));
+
   const lines =
     items.length > 0
       ? items.map((p) => {
-          const stack = p.headline ? ` · \`${p.headline.slice(0, 60)}\`` : '';
-          return `▸ <@${p.userId}> — [@${p.githubUsername}](${p.githubUrl})${stack}`;
+          const telemetry =
+            p.githubPublicRepos !== null
+              ? ` · \`${p.githubPublicRepos} repos · ${p.githubFollowers ?? 0} followers\``
+              : '';
+          const stack = p.headline ? ` · \`${p.headline.slice(0, 50)}\`` : '';
+          return `▸ <@${p.userId}> · [@${p.githubUsername}](${p.githubUrl})${telemetry}${stack}`;
         })
-      : ['*No GitHub profiles linked yet. Click **▸ Link GitHub** below to join the roster.*'];
+      : ['*No GitHub profiles linked yet. Click **▸ Link / Update GitHub** below to join.*'];
 
   const embed = new EmbedBuilder()
-    .setAuthor({ name: `BUILDERS ROSTER · ${totalIndexed} INDEXED` })
+    .setAuthor({ name: 'NETWORK REGISTRY · GITHUB' })
     .setTitle('◈ GITHUB BUILDERS DIRECTORY')
     .setColor(0x00e5ff)
     .setDescription(lines.join('\n'))
+    .addFields(
+      { name: '◉ INDEXED', value: `\`${totalIndexed} Builders\``, inline: true },
+      {
+        name: '▸ TARGET ROLE',
+        value: panelConfig?.targetRoleId ? `<@&${panelConfig.targetRoleId}>` : 'All Members',
+        inline: true,
+      },
+      { name: '◈ STATS', value: `\`${totalRepos} Total Repos\``, inline: true },
+    )
     .setFooter({
       text: `◈ PAGE ${page}/${totalPages} · CLICK BELOW OR RUN /socials TO LINK`,
     })
     .setTimestamp();
+
+  if (latestWithAvatar?.githubAvatarUrl) {
+    embed.setThumbnail(latestWithAvatar.githubAvatarUrl);
+  }
 
   return { embed, page, totalPages };
 }
@@ -83,6 +150,7 @@ export function buildGitHubDirectoryEmbed(
 export function buildLinkedInDirectoryEmbed(
   profiles: MemberSocialProfile[],
   requestedPage = 1,
+  panelConfig?: GuildSocialDirectoryPanel | null,
 ): { embed: EmbedBuilder; page: number; totalPages: number } {
   const { items, totalIndexed, page, totalPages } = paginateSocialProfiles(
     profiles,
@@ -90,19 +158,32 @@ export function buildLinkedInDirectoryEmbed(
     requestedPage,
   );
 
+  const dualLinkedCount = profiles.filter(
+    (p) => Boolean(p.githubUrl && p.linkedinUrl),
+  ).length;
+
   const lines =
     items.length > 0
       ? items.map((p) => {
-          const track = p.headline ? ` · \`${p.headline.slice(0, 60)}\`` : '';
-          return `▸ <@${p.userId}> — [/in/${p.linkedinSlug}](${p.linkedinUrl})${track}`;
+          const track = p.headline ? ` · \`${p.headline.slice(0, 55)}\`` : '';
+          return `▸ <@${p.userId}> · [/in/${p.linkedinSlug}](${p.linkedinUrl})${track}`;
         })
-      : ['*No LinkedIn profiles linked yet. Click **▸ Link LinkedIn** below to join the network.*'];
+      : ['*No LinkedIn profiles linked yet. Click **▸ Link / Update LinkedIn** below to join.*'];
 
   const embed = new EmbedBuilder()
-    .setAuthor({ name: `PROFESSIONAL NETWORK · ${totalIndexed} INDEXED` })
+    .setAuthor({ name: 'NETWORK REGISTRY · LINKEDIN' })
     .setTitle('◈ LINKEDIN NETWORK DIRECTORY')
     .setColor(0x3b82f6)
     .setDescription(lines.join('\n'))
+    .addFields(
+      { name: '◉ INDEXED', value: `\`${totalIndexed} Profiles\``, inline: true },
+      {
+        name: '▸ TARGET ROLE',
+        value: panelConfig?.targetRoleId ? `<@&${panelConfig.targetRoleId}>` : 'All Members',
+        inline: true,
+      },
+      { name: '◈ STATS', value: `\`${dualLinkedCount} Dual-Linked\``, inline: true },
+    )
     .setFooter({
       text: `◈ PAGE ${page}/${totalPages} · CLICK BELOW OR RUN /socials TO LINK`,
     })
@@ -125,7 +206,7 @@ export function buildDirectoryPanelComponents(
       .setStyle(ButtonStyle.Primary),
     new ButtonBuilder()
       .setCustomId('socials:my_card')
-      .setLabel('◉ My Card')
+      .setLabel('◉ My Profile Card')
       .setStyle(ButtonStyle.Secondary),
   ];
 
@@ -147,34 +228,76 @@ export function buildDirectoryPanelComponents(
   return [new ActionRowBuilder<ButtonBuilder>().addComponents(...buttons)];
 }
 
-export function buildMySocialCardEmbed(
+export function buildMyProfileCardEmbed(
   username: string,
   profile: MemberSocialProfile | null,
 ): EmbedBuilder {
+  const displayName = profile?.githubName || username;
+  const linkParts: string[] = [];
+  if (profile?.githubUrl) linkParts.push(`[@${profile.githubUsername}](${profile.githubUrl})`);
+  if (profile?.linkedinUrl) linkParts.push(`[/in/${profile.linkedinSlug}](${profile.linkedinUrl})`);
+
+  const brief =
+    profile?.headline || profile?.githubBio || 'No bio or headline linked yet.';
+
   const embed = new EmbedBuilder()
-    .setTitle(`◈ Social Profile  •  ${username}`)
-    .setColor(0x5865f2)
+    .setAuthor({ name: 'BUILDER TELEMETRY · PROFILE CARD' })
+    .setTitle(`◈ ${displayName.toUpperCase()}`)
+    .setColor(0x00e5ff)
+    .setDescription(`> ${brief.slice(0, 300)}`)
     .addFields(
       {
-        name: '▸ GitHub',
-        value: profile?.githubUrl
-          ? `[@${profile.githubUsername}](${profile.githubUrl})`
-          : '*Not linked*',
+        name: '◉ REPOS',
+        value: `\`${profile?.githubPublicRepos ?? 0}\``,
         inline: true,
       },
       {
-        name: '▸ LinkedIn',
-        value: profile?.linkedinUrl
-          ? `[/in/${profile.linkedinSlug}](${profile.linkedinUrl})`
-          : '*Not linked*',
+        name: '▸ FOLLOWERS',
+        value: `\`${profile?.githubFollowers ?? 0}\``,
         inline: true,
       },
       {
-        name: '◉ Headline / Stack',
-        value: profile?.headline ? `\`${profile.headline}\`` : '*Not set*',
-        inline: false,
+        name: '◈ LINKS',
+        value: linkParts.length > 0 ? linkParts.join(' · ') : '*None linked*',
+        inline: true,
       },
     );
+
+  if (profile?.githubAvatarUrl) {
+    embed.setThumbnail(profile.githubAvatarUrl);
+  }
+
+  return embed;
+}
+
+export const buildMySocialCardEmbed = buildMyProfileCardEmbed;
+
+export function buildNewBuilderSpotlightEmbed(profile: MemberSocialProfile): EmbedBuilder {
+  const links: string[] = [];
+  if (profile.githubUrl) links.push(`GitHub: [@${profile.githubUsername}](${profile.githubUrl})`);
+  if (profile.linkedinUrl) links.push(`LinkedIn: [/in/${profile.linkedinSlug}](${profile.linkedinUrl})`);
+
+  const embed = new EmbedBuilder()
+    .setAuthor({ name: 'NETWORK REGISTRY · NEW ENTRY' })
+    .setTitle('◈ NEW BUILDER INDEXED')
+    .setColor(0x10b981)
+    .setDescription(
+      `▸ <@${profile.userId}> joined the directory\n` +
+        (profile.headline ? `> \`${profile.headline}\`\n\n` : '\n') +
+        links.join('  •  '),
+    )
+    .setTimestamp();
+
+  if (profile.githubAvatarUrl) {
+    embed.setThumbnail(profile.githubAvatarUrl);
+  }
+  if (profile.githubPublicRepos !== null) {
+    embed.addFields(
+      { name: '◉ REPOS', value: `\`${profile.githubPublicRepos}\``, inline: true },
+      { name: '▸ FOLLOWERS', value: `\`${profile.githubFollowers ?? 0}\``, inline: true },
+    );
+  }
+
   return embed;
 }
 
@@ -185,7 +308,11 @@ export class SocialsService {
     this.repo = repo;
   }
 
-  async deployPanels(guild: Guild, channel: TextBasedChannel): Promise<{
+  async deployPanels(
+    guild: Guild,
+    channel: TextBasedChannel,
+    options?: { targetRoleId?: string | null; announceNewLinks?: boolean },
+  ): Promise<{
     githubMessageId: string;
     linkedinMessageId: string;
   }> {
@@ -193,9 +320,26 @@ export class SocialsService {
       throw new Error('Target channel does not support sending messages.');
     }
 
+    const existingCfg = await this.repo.getPanelConfig(guild.id);
+    const panelCfg = await this.repo.upsertPanelConfig(
+      {
+        guildId: guild.id,
+        channelId: (channel as { id: string }).id,
+        targetRoleId:
+          options?.targetRoleId !== undefined
+            ? options.targetRoleId
+            : (existingCfg?.targetRoleId ?? null),
+        announceNewLinks:
+          options?.announceNewLinks !== undefined
+            ? options.announceNewLinks
+            : (existingCfg?.announceNewLinks ?? true),
+      },
+      guild.name,
+    );
+
     const profiles = await this.repo.listProfiles(guild.id);
-    const gh = buildGitHubDirectoryEmbed(profiles, 1);
-    const li = buildLinkedInDirectoryEmbed(profiles, 1);
+    const gh = buildGitHubDirectoryEmbed(profiles, 1, panelCfg);
+    const li = buildLinkedInDirectoryEmbed(profiles, 1, panelCfg);
 
     const ghMsg = await channel.send({
       embeds: [gh.embed],
@@ -212,11 +356,86 @@ export class SocialsService {
         channelId: (channel as { id: string }).id,
         githubMessageId: ghMsg.id,
         linkedinMessageId: liMsg.id,
+        targetRoleId: panelCfg.targetRoleId,
+        announceNewLinks: panelCfg.announceNewLinks,
       },
       guild.name,
     );
 
     return { githubMessageId: ghMsg.id, linkedinMessageId: liMsg.id };
+  }
+
+  async saveProfileAndRefresh(params: {
+    guild: Guild;
+    userId: string;
+    githubInput?: string | null;
+    linkedinInput?: string | null;
+    headline?: string | null;
+  }): Promise<MemberSocialProfile> {
+    const gh = params.githubInput ? normalizeGitHubInput(params.githubInput) : undefined;
+    const li = params.linkedinInput ? normalizeLinkedInInput(params.linkedinInput) : undefined;
+    const meta = gh ? await fetchGitHubProfileMetadata(gh.username) : null;
+
+    const { profile, isNewGitHub, isNewLinkedIn } = await this.repo.upsertProfile(
+      {
+        guildId: params.guild.id,
+        userId: params.userId,
+        githubUsername: gh?.username,
+        githubUrl: gh?.url,
+        githubAvatarUrl: meta ? meta.avatarUrl : undefined,
+        githubName: meta ? meta.name : undefined,
+        githubBio: meta ? meta.bio : undefined,
+        githubPublicRepos: meta ? meta.publicRepos : undefined,
+        githubFollowers: meta ? meta.followers : undefined,
+        lastEnrichedAt: meta ? meta.enrichedAt : undefined,
+        linkedinSlug: li?.slug,
+        linkedinUrl: li?.url,
+        headline: params.headline,
+      },
+      params.guild.name,
+    );
+
+    await this.refreshLivePanels(params.guild);
+
+    if (isNewGitHub || isNewLinkedIn) {
+      const panelCfg = await this.repo.getPanelConfig(params.guild.id);
+      if (panelCfg?.targetRoleId && panelCfg.announceNewLinks) {
+        const ch = await params.guild.channels.fetch(panelCfg.channelId).catch(() => null);
+        if (ch && 'send' in ch && typeof ch.send === 'function') {
+          await (ch as unknown as { send: (d: unknown) => Promise<unknown> })
+            .send({
+              content: `<@&${panelCfg.targetRoleId}>`,
+              embeds: [buildNewBuilderSpotlightEmbed(profile)],
+              allowedMentions: { roles: [panelCfg.targetRoleId] },
+            })
+            .catch(() => {});
+        }
+      }
+    }
+
+    return profile;
+  }
+
+  async enrichAllProfiles(guildId: string): Promise<number> {
+    const profiles = await this.repo.listProfiles(guildId);
+    let updated = 0;
+    for (const p of profiles) {
+      if (!p.githubUsername) continue;
+      const meta = await fetchGitHubProfileMetadata(p.githubUsername);
+      if (!meta) continue;
+      await this.repo.upsertProfile({
+        guildId,
+        userId: p.userId,
+        githubAvatarUrl: meta.avatarUrl,
+        githubName: meta.name,
+        githubBio: meta.bio,
+        githubPublicRepos: meta.publicRepos,
+        githubFollowers: meta.followers,
+        lastEnrichedAt: meta.enrichedAt,
+      });
+      updated++;
+    }
+    return updated;
   }
 
   async refreshLivePanels(guild: Guild): Promise<{ refreshed: boolean }> {
@@ -229,8 +448,8 @@ export class SocialsService {
     }
 
     const profiles = await this.repo.listProfiles(guild.id);
-    const gh = buildGitHubDirectoryEmbed(profiles, 1);
-    const li = buildLinkedInDirectoryEmbed(profiles, 1);
+    const gh = buildGitHubDirectoryEmbed(profiles, 1, panelCfg);
+    const li = buildLinkedInDirectoryEmbed(profiles, 1, panelCfg);
 
     const msgs = (channel as unknown as TextBasedChannel).messages;
 
@@ -329,7 +548,7 @@ export class SocialsService {
     if (interaction.customId === 'socials:my_card') {
       const profile = await this.repo.getProfile(interaction.guildId, interaction.user.id);
       await interaction.reply({
-        embeds: [buildMySocialCardEmbed(interaction.user.username, profile)],
+        embeds: [buildMyProfileCardEmbed(interaction.user.username, profile)],
         flags: MessageFlags.Ephemeral,
       });
       return;
@@ -339,11 +558,14 @@ export class SocialsService {
       const parts = interaction.customId.split(':');
       const platform = parts[2] as SocialPlatform;
       const requestedPage = Number.parseInt(parts[3] ?? '1', 10) || 1;
-      const profiles = await this.repo.listProfiles(interaction.guildId);
+      const [profiles, panelCfg] = await Promise.all([
+        this.repo.listProfiles(interaction.guildId),
+        this.repo.getPanelConfig(interaction.guildId),
+      ]);
       const rendered =
         platform === 'github'
-          ? buildGitHubDirectoryEmbed(profiles, requestedPage)
-          : buildLinkedInDirectoryEmbed(profiles, requestedPage);
+          ? buildGitHubDirectoryEmbed(profiles, requestedPage, panelCfg)
+          : buildLinkedInDirectoryEmbed(profiles, requestedPage, panelCfg);
 
       await interaction.update({
         embeds: [rendered.embed],
@@ -362,37 +584,31 @@ export class SocialsService {
 
     if (interaction.customId === 'socials:modal:github') {
       const rawGh = interaction.fields.getTextInputValue('github_input');
-      const gh = normalizeGitHubInput(rawGh);
-      await this.repo.upsertProfile(
-        {
-          guildId: interaction.guildId,
-          userId: interaction.user.id,
-          githubUsername: gh.username,
-          githubUrl: gh.url,
-          headline,
-        },
-        interaction.guild.name,
-      );
-      await this.refreshLivePanels(interaction.guild);
-      await interaction.editReply(`◈ Linked GitHub: [@${gh.username}](${gh.url})`);
+      const saved = await this.saveProfileAndRefresh({
+        guild: interaction.guild,
+        userId: interaction.user.id,
+        githubInput: rawGh,
+        headline,
+      });
+      await interaction.editReply({
+        content: `◈ Linked GitHub: [@${saved.githubUsername}](${saved.githubUrl})`,
+        embeds: [buildMyProfileCardEmbed(interaction.user.username, saved)],
+      });
       return;
     }
 
     if (interaction.customId === 'socials:modal:linkedin') {
       const rawLi = interaction.fields.getTextInputValue('linkedin_input');
-      const li = normalizeLinkedInInput(rawLi);
-      await this.repo.upsertProfile(
-        {
-          guildId: interaction.guildId,
-          userId: interaction.user.id,
-          linkedinSlug: li.slug,
-          linkedinUrl: li.url,
-          headline,
-        },
-        interaction.guild.name,
-      );
-      await this.refreshLivePanels(interaction.guild);
-      await interaction.editReply(`◈ Linked LinkedIn: [/in/${li.slug}](${li.url})`);
+      const saved = await this.saveProfileAndRefresh({
+        guild: interaction.guild,
+        userId: interaction.user.id,
+        linkedinInput: rawLi,
+        headline,
+      });
+      await interaction.editReply({
+        content: `◈ Linked LinkedIn: [/in/${saved.linkedinSlug}](${saved.linkedinUrl})`,
+        embeds: [buildMyProfileCardEmbed(interaction.user.username, saved)],
+      });
     }
   }
 }

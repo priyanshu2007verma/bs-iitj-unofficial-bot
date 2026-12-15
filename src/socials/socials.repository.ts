@@ -7,6 +7,12 @@ interface RawProfileRow {
   user_id: string;
   github_username: string | null;
   github_url: string | null;
+  github_avatar_url: string | null;
+  github_name: string | null;
+  github_bio: string | null;
+  github_public_repos: number | null;
+  github_followers: number | null;
+  last_enriched_at: string | Date | null;
   linkedin_slug: string | null;
   linkedin_url: string | null;
   headline: string | null;
@@ -18,6 +24,8 @@ interface RawPanelRow {
   channel_id: string;
   github_message_id: string | null;
   linkedin_message_id: string | null;
+  target_role_id: string | null;
+  announce_new_links: boolean;
   updated_at: string | Date;
 }
 
@@ -27,6 +35,18 @@ function mapProfile(row: RawProfileRow): MemberSocialProfile {
     userId: row.user_id,
     githubUsername: row.github_username,
     githubUrl: row.github_url,
+    githubAvatarUrl: row.github_avatar_url ?? null,
+    githubName: row.github_name ?? null,
+    githubBio: row.github_bio ?? null,
+    githubPublicRepos:
+      row.github_public_repos !== null && row.github_public_repos !== undefined
+        ? Number(row.github_public_repos)
+        : null,
+    githubFollowers:
+      row.github_followers !== null && row.github_followers !== undefined
+        ? Number(row.github_followers)
+        : null,
+    lastEnrichedAt: row.last_enriched_at ? new Date(row.last_enriched_at) : null,
     linkedinSlug: row.linkedin_slug,
     linkedinUrl: row.linkedin_url,
     headline: row.headline,
@@ -40,6 +60,8 @@ function mapPanel(row: RawPanelRow): GuildSocialDirectoryPanel {
     channelId: row.channel_id,
     githubMessageId: row.github_message_id,
     linkedinMessageId: row.linkedin_message_id,
+    targetRoleId: row.target_role_id ?? null,
+    announceNewLinks: row.announce_new_links !== false,
     updatedAt: new Date(row.updated_at),
   };
 }
@@ -84,12 +106,18 @@ export class SocialsRepository {
       userId: string;
       githubUsername?: string | null;
       githubUrl?: string | null;
+      githubAvatarUrl?: string | null;
+      githubName?: string | null;
+      githubBio?: string | null;
+      githubPublicRepos?: number | null;
+      githubFollowers?: number | null;
+      lastEnrichedAt?: Date | null;
       linkedinSlug?: string | null;
       linkedinUrl?: string | null;
       headline?: string | null;
     },
     guildName?: string,
-  ): Promise<MemberSocialProfile> {
+  ): Promise<{ profile: MemberSocialProfile; isNewGitHub: boolean; isNewLinkedIn: boolean }> {
     await this.ensureGuildRow(input.guildId, guildName);
     const existing = await this.getProfile(input.guildId, input.userId);
 
@@ -99,6 +127,26 @@ export class SocialsRepository {
         : (existing?.githubUsername ?? null);
     const nextGithubUrl =
       input.githubUrl !== undefined ? input.githubUrl : (existing?.githubUrl ?? null);
+    const nextGithubAvatar =
+      input.githubAvatarUrl !== undefined
+        ? input.githubAvatarUrl
+        : (existing?.githubAvatarUrl ?? null);
+    const nextGithubName =
+      input.githubName !== undefined ? input.githubName : (existing?.githubName ?? null);
+    const nextGithubBio =
+      input.githubBio !== undefined ? input.githubBio : (existing?.githubBio ?? null);
+    const nextGithubRepos =
+      input.githubPublicRepos !== undefined
+        ? input.githubPublicRepos
+        : (existing?.githubPublicRepos ?? null);
+    const nextGithubFollowers =
+      input.githubFollowers !== undefined
+        ? input.githubFollowers
+        : (existing?.githubFollowers ?? null);
+    const nextLastEnriched =
+      input.lastEnrichedAt !== undefined
+        ? input.lastEnrichedAt
+        : (existing?.lastEnrichedAt ?? null);
     const nextLinkedinSlug =
       input.linkedinSlug !== undefined ? input.linkedinSlug : (existing?.linkedinSlug ?? null);
     const nextLinkedinUrl =
@@ -106,13 +154,25 @@ export class SocialsRepository {
     const nextHeadline =
       input.headline !== undefined ? input.headline : (existing?.headline ?? null);
 
+    const isNewGitHub = Boolean(input.githubUrl) && !existing?.githubUrl;
+    const isNewLinkedIn = Boolean(input.linkedinUrl) && !existing?.linkedinUrl;
+
     const res = await this.pool.query<RawProfileRow>(
       `INSERT INTO member_social_profiles (
-         guild_id, user_id, github_username, github_url, linkedin_slug, linkedin_url, headline, updated_at
-       ) VALUES ($1, $2, $3, $4, $5, $6, $7, NOW())
+         guild_id, user_id,
+         github_username, github_url, github_avatar_url, github_name, github_bio,
+         github_public_repos, github_followers, last_enriched_at,
+         linkedin_slug, linkedin_url, headline, updated_at
+       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, NOW())
        ON CONFLICT (guild_id, user_id) DO UPDATE SET
          github_username = EXCLUDED.github_username,
          github_url = EXCLUDED.github_url,
+         github_avatar_url = EXCLUDED.github_avatar_url,
+         github_name = EXCLUDED.github_name,
+         github_bio = EXCLUDED.github_bio,
+         github_public_repos = EXCLUDED.github_public_repos,
+         github_followers = EXCLUDED.github_followers,
+         last_enriched_at = EXCLUDED.last_enriched_at,
          linkedin_slug = EXCLUDED.linkedin_slug,
          linkedin_url = EXCLUDED.linkedin_url,
          headline = EXCLUDED.headline,
@@ -123,13 +183,23 @@ export class SocialsRepository {
         input.userId,
         nextGithubUser,
         nextGithubUrl,
+        nextGithubAvatar,
+        nextGithubName,
+        nextGithubBio,
+        nextGithubRepos,
+        nextGithubFollowers,
+        nextLastEnriched,
         nextLinkedinSlug,
         nextLinkedinUrl,
         nextHeadline,
       ],
     );
 
-    return mapProfile(res.rows[0]!);
+    return {
+      profile: mapProfile(res.rows[0]!),
+      isNewGitHub,
+      isNewLinkedIn,
+    };
   }
 
   async removePlatform(
@@ -164,6 +234,12 @@ export class SocialsRepository {
       userId,
       githubUsername: target === 'github' ? null : undefined,
       githubUrl: target === 'github' ? null : undefined,
+      githubAvatarUrl: target === 'github' ? null : undefined,
+      githubName: target === 'github' ? null : undefined,
+      githubBio: target === 'github' ? null : undefined,
+      githubPublicRepos: target === 'github' ? null : undefined,
+      githubFollowers: target === 'github' ? null : undefined,
+      lastEnrichedAt: target === 'github' ? null : undefined,
       linkedinSlug: target === 'linkedin' ? null : undefined,
       linkedinUrl: target === 'linkedin' ? null : undefined,
     });
@@ -181,24 +257,50 @@ export class SocialsRepository {
   async upsertPanelConfig(
     input: {
       guildId: string;
-      channelId: string;
-      githubMessageId: string | null;
-      linkedinMessageId: string | null;
+      channelId?: string;
+      githubMessageId?: string | null;
+      linkedinMessageId?: string | null;
+      targetRoleId?: string | null;
+      announceNewLinks?: boolean;
     },
     guildName?: string,
   ): Promise<GuildSocialDirectoryPanel> {
     await this.ensureGuildRow(input.guildId, guildName);
+    const existing = await this.getPanelConfig(input.guildId);
+    const channelId = input.channelId ?? existing?.channelId;
+    if (!channelId) {
+      throw new Error('Directory channel_id is required when deploying panels for the first time.');
+    }
+
     const res = await this.pool.query<RawPanelRow>(
       `INSERT INTO guild_social_directory_panels (
-         guild_id, channel_id, github_message_id, linkedin_message_id, updated_at
-       ) VALUES ($1, $2, $3, $4, NOW())
+         guild_id, channel_id, github_message_id, linkedin_message_id,
+         target_role_id, announce_new_links, updated_at
+       ) VALUES ($1, $2, $3, $4, $5, $6, NOW())
        ON CONFLICT (guild_id) DO UPDATE SET
          channel_id = EXCLUDED.channel_id,
          github_message_id = EXCLUDED.github_message_id,
          linkedin_message_id = EXCLUDED.linkedin_message_id,
+         target_role_id = EXCLUDED.target_role_id,
+         announce_new_links = EXCLUDED.announce_new_links,
          updated_at = NOW()
        RETURNING *;`,
-      [input.guildId, input.channelId, input.githubMessageId, input.linkedinMessageId],
+      [
+        input.guildId,
+        channelId,
+        input.githubMessageId !== undefined
+          ? input.githubMessageId
+          : (existing?.githubMessageId ?? null),
+        input.linkedinMessageId !== undefined
+          ? input.linkedinMessageId
+          : (existing?.linkedinMessageId ?? null),
+        input.targetRoleId !== undefined
+          ? input.targetRoleId
+          : (existing?.targetRoleId ?? null),
+        input.announceNewLinks !== undefined
+          ? input.announceNewLinks
+          : (existing?.announceNewLinks ?? true),
+      ],
     );
     return mapPanel(res.rows[0]!);
   }

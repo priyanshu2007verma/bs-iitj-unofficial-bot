@@ -9,9 +9,7 @@ import type { Command, CommandDefinition, CommandHandler } from './types.js';
 import { GuildConfigRepository } from '../database/repositories/guild-config.repository.js';
 import { isManagementOrAbove } from '../shared/permissions.js';
 import {
-  buildMySocialCardEmbed,
-  normalizeGitHubInput,
-  normalizeLinkedInInput,
+  buildMyProfileCardEmbed,
   SocialsRepository,
   SocialsService,
 } from '../socials/index.js';
@@ -67,10 +65,39 @@ export const socialsDefinition: CommandDefinition = new SlashCommandBuilder()
           .setDescription('Target directory channel (e.g. #github-linkedin)')
           .addChannelTypes(ChannelType.GuildText, ChannelType.GuildAnnouncement)
           .setRequired(true),
+      )
+      .addRoleOption((opt) =>
+        opt
+          .setName('target_role')
+          .setDescription('Role displayed on panels & pinged when a new member links')
+          .setRequired(false),
+      )
+      .addBooleanOption((opt) =>
+        opt
+          .setName('announce_new_links')
+          .setDescription('Post a spotlight ping when a member adds a new profile (default true)')
+          .setRequired(false),
       ),
   )
   .addSubcommand((sub) =>
-    sub.setName('refresh').setDescription('Force-refresh the live directory panels in-place'),
+    sub
+      .setName('config')
+      .setDescription('Update target role and spotlight announcement settings for directory panels')
+      .addRoleOption((opt) =>
+        opt
+          .setName('target_role')
+          .setDescription('Role displayed on panels & pinged when a new member links')
+          .setRequired(false),
+      )
+      .addBooleanOption((opt) =>
+        opt
+          .setName('announce_new_links')
+          .setDescription('Post a spotlight ping when a member adds a new profile')
+          .setRequired(false),
+      ),
+  )
+  .addSubcommand((sub) =>
+    sub.setName('refresh').setDescription('Re-enrich GitHub stats and refresh live directory panels'),
   );
 
 export const handleSocials: CommandHandler = async (
@@ -102,27 +129,18 @@ export const handleSocials: CommandHandler = async (
       return;
     }
 
-    const gh = rawGh ? normalizeGitHubInput(rawGh) : undefined;
-    const li = rawLi ? normalizeLinkedInInput(rawLi) : undefined;
     const headline = headlineRaw !== null ? headlineRaw.trim().slice(0, 120) || null : undefined;
+    const saved = await service.saveProfileAndRefresh({
+      guild: interaction.guild,
+      userId: interaction.user.id,
+      githubInput: rawGh,
+      linkedinInput: rawLi,
+      headline,
+    });
 
-    const saved = await repo.upsertProfile(
-      {
-        guildId: interaction.guildId,
-        userId: interaction.user.id,
-        githubUsername: gh?.username,
-        githubUrl: gh?.url,
-        linkedinSlug: li?.slug,
-        linkedinUrl: li?.url,
-        headline,
-      },
-      interaction.guild.name,
-    );
-
-    await service.refreshLivePanels(interaction.guild);
     await interaction.editReply({
       content: '◈ Your social directory profile has been updated.',
-      embeds: [buildMySocialCardEmbed(interaction.user.username, saved)],
+      embeds: [buildMyProfileCardEmbed(interaction.user.username, saved)],
     });
     return;
   }
@@ -148,7 +166,7 @@ export const handleSocials: CommandHandler = async (
     const targetUser = interaction.options.getUser('member') ?? interaction.user;
     const profile = await repo.getProfile(interaction.guildId, targetUser.id);
     await interaction.editReply({
-      embeds: [buildMySocialCardEmbed(targetUser.username, profile)],
+      embeds: [buildMyProfileCardEmbed(targetUser.username, profile)],
     });
     return;
   }
@@ -157,12 +175,16 @@ export const handleSocials: CommandHandler = async (
     .getGuildConfig(interaction.guildId)
     .catch(() => null);
   if (!isManagementOrAbove(interaction, guildConfig)) {
-    await interaction.editReply('✕ Only Founder or Ops Lead can deploy or refresh directory panels.');
+    await interaction.editReply(
+      '✕ Only Founder or Ops Lead can deploy, configure, or refresh directory panels.',
+    );
     return;
   }
 
   if (sub === 'deploy-panels') {
     const channel = interaction.options.getChannel('channel', true);
+    const targetRole = interaction.options.getRole('target_role');
+    const announceNewLinks = interaction.options.getBoolean('announce_new_links') ?? undefined;
     const fetchedChannel = await interaction.guild.channels.fetch(channel.id).catch(() => null);
     if (!fetchedChannel || !('send' in fetchedChannel)) {
       await interaction.editReply('✕ Target channel must be a text channel.');
@@ -172,6 +194,10 @@ export const handleSocials: CommandHandler = async (
     const deployed = await service.deployPanels(
       interaction.guild,
       fetchedChannel as unknown as TextBasedChannel,
+      {
+        targetRoleId: targetRole ? targetRole.id : undefined,
+        announceNewLinks,
+      },
     );
     await interaction.editReply(
       `◈ Deployed Dual GitHub & LinkedIn Directory Panels in <#${channel.id}> (` +
@@ -180,11 +206,33 @@ export const handleSocials: CommandHandler = async (
     return;
   }
 
+  if (sub === 'config') {
+    const targetRole = interaction.options.getRole('target_role');
+    const announceNewLinks = interaction.options.getBoolean('announce_new_links') ?? undefined;
+
+    const updated = await repo.upsertPanelConfig(
+      {
+        guildId: interaction.guildId,
+        targetRoleId: targetRole ? targetRole.id : undefined,
+        announceNewLinks,
+      },
+      interaction.guild.name,
+    );
+    await service.refreshLivePanels(interaction.guild);
+    await interaction.editReply(
+      `◈ Updated directory config — Target Role: ${
+        updated.targetRoleId ? `<@&${updated.targetRoleId}>` : '*All Members*'
+      } · New-Link Spotlight: \`${updated.announceNewLinks ? 'ON' : 'OFF'}\`.`,
+    );
+    return;
+  }
+
   if (sub === 'refresh') {
+    const enrichedCount = await service.enrichAllProfiles(interaction.guildId);
     const res = await service.refreshLivePanels(interaction.guild);
     await interaction.editReply(
       res.refreshed
-        ? '◈ Refreshed live GitHub & LinkedIn directory panels in-place.'
+        ? `◈ Refreshed live GitHub & LinkedIn directory panels (${enrichedCount} GitHub profile(s) re-enriched).`
         : '■ No deployed directory panels found. Run `/socials deploy-panels` first.',
     );
   }

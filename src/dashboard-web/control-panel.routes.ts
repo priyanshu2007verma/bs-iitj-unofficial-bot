@@ -2501,12 +2501,61 @@ export async function handleControlPanelRoutes(params: {
     }
 
     const socialsRepo = new SocialsRepository(pool);
+    const guild = client.guilds.cache.get(guildId);
     const [profiles, panelConfig] = await Promise.all([
       socialsRepo.listProfiles(guildId),
       socialsRepo.getPanelConfig(guildId),
     ]);
 
-    sendJson(res, 200, { profiles, panelConfig });
+    const roles = guild
+      ? Array.from(guild.roles.cache.values())
+          .filter((r) => r.id !== guild.id)
+          .sort((a, b) => b.position - a.position)
+          .map((r) => ({ id: r.id, name: r.name, colorHex: r.hexColor }))
+      : [];
+
+    sendJson(res, 200, { profiles, panelConfig, roles });
+    return true;
+  }
+
+  if (pathname === '/api/socials/config' && method === 'PUT') {
+    if (!isControlPanelAdmin(auth.tier)) {
+      sendJson(res, 403, { error: 'Forbidden: Founder or Ops Lead role required.' });
+      return true;
+    }
+
+    const raw = (await readJsonBody(req)) as {
+      targetRoleId?: string | null;
+      announceNewLinks?: boolean;
+    };
+    const targetRoleId =
+      raw?.targetRoleId && /^\d{17,20}$/.test(raw.targetRoleId) ? raw.targetRoleId : null;
+    const announceNewLinks = raw?.announceNewLinks !== false;
+
+    const guild = client.guilds.cache.get(guildId);
+    const socialsRepo = new SocialsRepository(pool);
+    try {
+      const panelConfig = await socialsRepo.upsertPanelConfig(
+        { guildId, targetRoleId, announceNewLinks },
+        guild?.name,
+      );
+      if (guild) {
+        await new SocialsService(socialsRepo).refreshLivePanels(guild).catch(() => {});
+      }
+      await repo.recordAuditLog({
+        guildId,
+        actorId: auth.session.userId,
+        actorTag,
+        action: 'SOCIAL_DIRECTORY_CONFIG_UPDATED',
+        target: 'guild_social_directory_panels',
+        details: { targetRoleId, announceNewLinks },
+      });
+      sendJson(res, 200, { panelConfig });
+    } catch (err) {
+      sendJson(res, 400, {
+        error: err instanceof Error ? err.message : 'Failed to update socials config.',
+      });
+    }
     return true;
   }
 
@@ -2551,10 +2600,10 @@ export async function handleControlPanelRoutes(params: {
       return true;
     }
 
-    const resRefresh = await new SocialsService(new SocialsRepository(pool)).refreshLivePanels(
-      guild,
-    );
-    sendJson(res, 200, { ok: resRefresh.refreshed });
+    const service = new SocialsService(new SocialsRepository(pool));
+    const enrichedCount = await service.enrichAllProfiles(guildId).catch(() => 0);
+    const resRefresh = await service.refreshLivePanels(guild);
+    sendJson(res, 200, { ok: resRefresh.refreshed, enrichedCount });
     return true;
   }
 

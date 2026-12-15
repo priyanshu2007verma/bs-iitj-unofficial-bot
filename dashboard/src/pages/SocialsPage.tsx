@@ -1,11 +1,15 @@
 import { useCallback, useEffect, useState } from 'react';
-import { ExternalLink, Globe, RefreshCw, Trash2 } from 'lucide-react';
-import type { ToastItem } from '../types';
+import { ExternalLink, Globe, RefreshCw, Save, Trash2 } from 'lucide-react';
+import type { GuildRoleBrief, ToastItem } from '../types';
 
 interface SocialProfileItem {
   userId: string;
   githubUsername: string | null;
   githubUrl: string | null;
+  githubAvatarUrl: string | null;
+  githubName: string | null;
+  githubPublicRepos: number | null;
+  githubFollowers: number | null;
   linkedinSlug: string | null;
   linkedinUrl: string | null;
   headline: string | null;
@@ -16,6 +20,8 @@ interface SocialPanelConfig {
   channelId: string;
   githubMessageId: string | null;
   linkedinMessageId: string | null;
+  targetRoleId: string | null;
+  announceNewLinks: boolean;
 }
 
 export function SocialsPage({
@@ -27,6 +33,9 @@ export function SocialsPage({
 }) {
   const [profiles, setProfiles] = useState<SocialProfileItem[]>([]);
   const [panelConfig, setPanelConfig] = useState<SocialPanelConfig | null>(null);
+  const [roles, setRoles] = useState<GuildRoleBrief[]>([]);
+  const [targetRoleId, setTargetRoleId] = useState('');
+  const [announceNewLinks, setAnnounceNewLinks] = useState(true);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
 
@@ -38,9 +47,15 @@ export function SocialsPage({
       const data = (await res.json()) as {
         profiles: SocialProfileItem[];
         panelConfig: SocialPanelConfig | null;
+        roles: GuildRoleBrief[];
       };
       setProfiles(data.profiles ?? []);
       setPanelConfig(data.panelConfig ?? null);
+      setRoles(data.roles ?? []);
+      if (data.panelConfig) {
+        setTargetRoleId(data.panelConfig.targetRoleId ?? '');
+        setAnnounceNewLinks(data.panelConfig.announceNewLinks !== false);
+      }
     } finally {
       setLoading(false);
     }
@@ -50,6 +65,34 @@ export function SocialsPage({
     void loadData();
   }, [loadData]);
 
+  const handleSaveConfig = async () => {
+    setBusy(true);
+    try {
+      const res = await fetch('/api/socials/config', {
+        method: 'PUT',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          targetRoleId: targetRoleId || null,
+          announceNewLinks,
+        }),
+      });
+      const data = (await res.json()) as { panelConfig?: SocialPanelConfig; error?: string };
+      if (!res.ok) {
+        onToast({
+          type: 'error',
+          title: 'Failed to Update Config',
+          description: data.error ?? 'Deploy panels first with /socials deploy-panels.',
+        });
+        return;
+      }
+      if (data.panelConfig) setPanelConfig(data.panelConfig);
+      onToast({ type: 'success', title: 'Directory Config Updated' });
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const handleRefreshPanels = async () => {
     setBusy(true);
     try {
@@ -57,7 +100,7 @@ export function SocialsPage({
         method: 'POST',
         credentials: 'include',
       });
-      const data = (await res.json()) as { ok?: boolean; error?: string };
+      const data = (await res.json()) as { ok?: boolean; enrichedCount?: number; error?: string };
       if (!res.ok) {
         onToast({ type: 'error', title: 'Refresh Failed', description: data.error ?? 'Unknown error' });
         return;
@@ -65,7 +108,12 @@ export function SocialsPage({
       onToast({
         type: data.ok ? 'success' : 'info',
         title: data.ok ? 'Live Panels Refreshed' : 'No Panels Deployed Yet',
+        description:
+          typeof data.enrichedCount === 'number'
+            ? `Re-enriched ${data.enrichedCount} GitHub profile(s).`
+            : undefined,
       });
+      await loadData();
     } finally {
       setBusy(false);
     }
@@ -109,7 +157,7 @@ export function SocialsPage({
             onClick={() => void handleRefreshPanels()}
             className="inline-flex items-center gap-1.5 rounded-lg bg-[#5865F2] hover:bg-[#4752C4] px-3 py-1.5 text-xs font-semibold text-white"
           >
-            <RefreshCw className="h-3.5 w-3.5" /> Force Refresh Embeds
+            <RefreshCw className="h-3.5 w-3.5" /> Re-Enrich &amp; Refresh Embeds
           </button>
           <button
             onClick={() => void loadData()}
@@ -120,13 +168,51 @@ export function SocialsPage({
         </div>
       </div>
 
+      {isControlAdmin && panelConfig && (
+        <div className="obsidian-card rounded-xl p-5 flex flex-wrap items-end justify-between gap-4">
+          <div className="flex-1 min-w-[220px]">
+            <label className="block text-xs text-[#A1A1AA] mb-1">
+              Target Role (Shown on Panels &amp; Mentioned on New Entry)
+            </label>
+            <select
+              value={targetRoleId}
+              onChange={(e) => setTargetRoleId(e.target.value)}
+              className="obsidian-input w-full rounded-lg px-3 py-2 text-xs"
+            >
+              <option value="">All Members (No Role Ping)</option>
+              {roles.map((r) => (
+                <option key={r.id} value={r.id}>
+                  @{r.name}
+                </option>
+              ))}
+            </select>
+          </div>
+          <label className="flex items-center gap-2 text-xs text-[#E4E4E7] pb-2 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={announceNewLinks}
+              onChange={(e) => setAnnounceNewLinks(e.target.checked)}
+            />
+            Announce &amp; Ping Role on New Profile
+          </label>
+          <button
+            disabled={busy}
+            onClick={() => void handleSaveConfig()}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-[#18181C] border border-white/[0.12] hover:border-white/[0.24] px-4 py-2 text-xs font-semibold text-white"
+          >
+            <Save className="h-3.5 w-3.5" /> Save Directory Config
+          </button>
+        </div>
+      )}
+
       <div className="obsidian-card rounded-xl overflow-hidden">
         <div className="overflow-x-auto">
           <table className="w-full text-left border-collapse text-xs">
             <thead>
               <tr className="border-b border-white/[0.07] bg-[#09090B]/60 text-[11px] font-semibold uppercase tracking-wider text-[#71717A]">
-                <th className="py-3 px-4">Member ID</th>
+                <th className="py-3 px-4">Builder</th>
                 <th className="py-3 px-4">GitHub</th>
+                <th className="py-3 px-4">Telemetry</th>
                 <th className="py-3 px-4">LinkedIn</th>
                 <th className="py-3 px-4">Headline / Stack</th>
                 {isControlAdmin && <th className="py-3 px-4 text-right">Action</th>}
@@ -135,14 +221,34 @@ export function SocialsPage({
             <tbody className="divide-y divide-white/[0.05]">
               {profiles.length === 0 ? (
                 <tr>
-                  <td colSpan={5} className="py-6 px-4 text-center text-[#71717A]">
+                  <td colSpan={6} className="py-6 px-4 text-center text-[#71717A]">
                     No GitHub or LinkedIn profiles linked yet.
                   </td>
                 </tr>
               ) : (
                 profiles.map((p) => (
                   <tr key={p.userId} className="hover:bg-white/[0.02]">
-                    <td className="py-3 px-4 font-mono text-[#E4E4E7]">{p.userId}</td>
+                    <td className="py-3 px-4">
+                      <div className="flex items-center gap-2.5">
+                        {p.githubAvatarUrl ? (
+                          <img
+                            src={p.githubAvatarUrl}
+                            alt={p.githubUsername ?? p.userId}
+                            className="h-7 w-7 rounded-full border border-white/[0.1] object-cover"
+                          />
+                        ) : (
+                          <div className="h-7 w-7 rounded-full bg-white/[0.06] flex items-center justify-center text-[10px] text-[#71717A]">
+                            ?
+                          </div>
+                        )}
+                        <div>
+                          {p.githubName && (
+                            <div className="font-medium text-white">{p.githubName}</div>
+                          )}
+                          <div className="font-mono text-[11px] text-[#A1A1AA]">{p.userId}</div>
+                        </div>
+                      </div>
+                    </td>
                     <td className="py-3 px-4">
                       {p.githubUrl ? (
                         <a
@@ -156,6 +262,11 @@ export function SocialsPage({
                       ) : (
                         <span className="text-[#71717A]">—</span>
                       )}
+                    </td>
+                    <td className="py-3 px-4 tabular-nums text-[#E4E4E7]">
+                      {p.githubPublicRepos !== null
+                        ? `${p.githubPublicRepos} repos · ${p.githubFollowers ?? 0} followers`
+                        : '—'}
                     </td>
                     <td className="py-3 px-4">
                       {p.linkedinUrl ? (

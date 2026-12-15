@@ -3,6 +3,12 @@ export interface MemberSocialProfile {
   userId: string;
   githubUsername: string | null;
   githubUrl: string | null;
+  githubAvatarUrl: string | null;
+  githubName: string | null;
+  githubBio: string | null;
+  githubPublicRepos: number | null;
+  githubFollowers: number | null;
+  lastEnrichedAt: Date | null;
   linkedinSlug: string | null;
   linkedinUrl: string | null;
   headline: string | null;
@@ -14,7 +20,18 @@ export interface GuildSocialDirectoryPanel {
   channelId: string;
   githubMessageId: string | null;
   linkedinMessageId: string | null;
+  targetRoleId: string | null;
+  announceNewLinks: boolean;
   updatedAt: Date;
+}
+
+export interface GitHubEnrichmentMetadata {
+  avatarUrl: string | null;
+  name: string | null;
+  bio: string | null;
+  publicRepos: number | null;
+  followers: number | null;
+  enrichedAt: Date;
 }
 
 export type SocialPlatform = 'github' | 'linkedin';
