@@ -392,13 +392,24 @@ export function hasConnectedShoukakuNode(worker: MusicWorkerSlot): boolean {
   const nodesMap = worker.kazagumo?.shoukaku?.nodes;
   if (nodesMap && typeof nodesMap.values === 'function') {
     for (const node of nodesMap.values()) {
-      if ((node as { state?: number }).state === 1) {
+      const n = node as { state?: number; sessionId?: string | null };
+      if (n.state === 1) {
+        // Real Shoukaku nodes expose sessionId; reject stale/expired sessions lacking a sessionId
+        if ('sessionId' in n && (!n.sessionId || typeof n.sessionId !== 'string')) {
+          continue;
+        }
         return true;
       }
     }
     return false;
   }
   return worker.lavalinkConnected;
+}
+
+export function isSessionNotFoundError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err ?? '');
+  const lower = msg.toLowerCase();
+  return lower.includes('session not found') || lower.includes('404');
 }
 
 export function allocateWorkerFromPool(
@@ -816,7 +827,17 @@ export class MusicService {
       logger.info(`[MUSIC] Lavalink node connected for ${id}`, { node: name });
     });
 
+    const clearNodeSession = (name: string) => {
+      const nodeObj = kazagumo.shoukaku.nodes?.get(name) as
+        | { sessionId?: string | null }
+        | undefined;
+      if (nodeObj && 'sessionId' in nodeObj) {
+        nodeObj.sessionId = null;
+      }
+    };
+
     kazagumo.shoukaku.on('close', (name, code, reason) => {
+      clearNodeSession(name);
       slot.connectedNodes.delete(name);
       slot.connectedNode = Array.from(slot.connectedNodes)[0] ?? null;
       slot.lavalinkConnected = slot.connectedNodes.size > 0;
@@ -828,6 +849,7 @@ export class MusicService {
     });
 
     kazagumo.shoukaku.on('disconnect', (name, count) => {
+      clearNodeSession(name);
       slot.connectedNodes.delete(name);
       slot.connectedNode = Array.from(slot.connectedNodes)[0] ?? null;
       slot.lavalinkConnected = slot.connectedNodes.size > 0;
@@ -837,6 +859,12 @@ export class MusicService {
     });
 
     kazagumo.shoukaku.on('error', (name, error) => {
+      if (isSessionNotFoundError(error)) {
+        clearNodeSession(name);
+        slot.connectedNodes.delete(name);
+        slot.connectedNode = Array.from(slot.connectedNodes)[0] ?? null;
+        slot.lavalinkConnected = slot.connectedNodes.size > 0;
+      }
       slot.lastError = `${name}: ${error.message}`;
       logger.error(`[MUSIC] Lavalink error on ${id}`, {
         node: name,
@@ -1134,27 +1162,70 @@ export class MusicService {
 
     let player = worker.kazagumo.getPlayer(message.guildId);
     if (!player) {
+      const createOpts = {
+        guildId: message.guildId,
+        voiceId: vc.id,
+        textId: message.channelId,
+        deaf: true,
+        volume: cfg.defaultVolume,
+      };
       try {
-        player = await worker.kazagumo.createPlayer({
-          guildId: message.guildId,
-          voiceId: vc.id,
-          textId: message.channelId,
-          deaf: true,
-          volume: cfg.defaultVolume,
-        });
+        player = await worker.kazagumo.createPlayer(createOpts);
       } catch (err) {
+        const failedNodeName = worker.connectedNode ?? 'lavalink-primary';
+        const failedNodeHost = this.nodeUrlByName.get(failedNodeName) ?? null;
         logger.warn('[MUSIC] Failed to create player', {
           workerId: worker.id,
           guildId: message.guildId,
+          nodeName: failedNodeName,
+          nodeHost: failedNodeHost,
           error: err instanceof Error ? err.message : String(err),
         });
-        worker.activeGuildId = null;
-        worker.activeVoiceChannelId = null;
-        await this.sendTempNotice(
-          message.channel,
-          '↻ No connected Lavalink node available right now. Switching nodes — please try again in a few seconds.',
-        );
-        return true;
+
+        // Clean up any dangling Discord voice connection for this guildId
+        try {
+          if (typeof worker.kazagumo.destroyPlayer === 'function') {
+            await Promise.resolve(worker.kazagumo.destroyPlayer(message.guildId)).catch(() => {});
+          }
+          if (typeof worker.kazagumo.shoukaku.leaveVoiceChannel === 'function') {
+            worker.kazagumo.shoukaku.leaveVoiceChannel(message.guildId);
+          }
+        } catch {
+          // ignore cleanup errors
+        }
+
+        if (isSessionNotFoundError(err)) {
+          quarantineLavalinkNode(failedNodeName);
+          if (failedNodeHost) quarantineLavalinkNode(failedNodeHost);
+          worker.connectedNodes.delete(failedNodeName);
+          worker.connectedNode = Array.from(worker.connectedNodes)[0] ?? null;
+          worker.lavalinkConnected = worker.connectedNodes.size > 0;
+
+          const nextNode = await this.failoverWorkerNode(worker, failedNodeName);
+          if (nextNode) {
+            try {
+              player = await worker.kazagumo.createPlayer(createOpts);
+            } catch (retryErr) {
+              logger.warn('[MUSIC] Retry createPlayer after failover failed', {
+                workerId: worker.id,
+                guildId: message.guildId,
+                nodeName: nextNode.name,
+                nodeHost: nextNode.url,
+                error: retryErr instanceof Error ? retryErr.message : String(retryErr),
+              });
+            }
+          }
+        }
+
+        if (!player) {
+          worker.activeGuildId = null;
+          worker.activeVoiceChannelId = null;
+          await this.sendTempNotice(
+            message.channel,
+            '↻ Lavalink session expired or unavailable. Switching nodes — please try again in a few seconds.',
+          );
+          return true;
+        }
       }
     }
 

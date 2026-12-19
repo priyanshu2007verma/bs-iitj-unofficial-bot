@@ -643,4 +643,127 @@ describe('Diva-Style Single-Channel Music System', () => {
 
     vi.unstubAllGlobals();
   });
+
+  it('rejects stale sessions without sessionId, quarantines on Session not found (404), cleans voice, fails over, and retries once', async () => {
+    clearQuarantinedLavalinkNodes();
+    const guildId = '100000000000000001';
+
+    // 1. Real Shoukaku node with state=1 but null sessionId is NOT treated as connected
+    const staleWorker = makeFakeWorker({ id: 'worker-1', isPrimary: false, guildId });
+    staleWorker.kazagumo = {
+      shoukaku: { nodes: new Map([['lavalink-primary', { state: 1, sessionId: null }]]) },
+    } as never;
+    expect(hasConnectedShoukakuNode(staleWorker)).toBe(false);
+
+    // Real Shoukaku node with valid sessionId IS treated as connected
+    staleWorker.kazagumo = {
+      shoukaku: { nodes: new Map([['lavalink-primary', { state: 1, sessionId: 'sess-abc' }]]) },
+    } as never;
+    expect(hasConnectedShoukakuNode(staleWorker)).toBe(true);
+
+    // 2. createPlayer throwing "Session not found" -> quarantines node, leaves voice, fails over, retries once
+    const fakeRepo = {
+      getMusicConfig: vi.fn().mockResolvedValue({
+        guildId,
+        enabled: true,
+        requestChannelId: '500000000000000001',
+        djRoleId: null,
+        defaultVolume: 80,
+        maxQueueSize: 100,
+        idleDisconnectSeconds: 120,
+        deleteUserMessages: false,
+        updatedBy: null,
+        updatedAt: new Date(),
+      }),
+    } as unknown as MusicRepository;
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string | URL) => {
+        if (String(url).includes('nodes.json')) {
+          return {
+            ok: true,
+            json: async () => [
+              { host: 'fresh-v4.example.com', port: 443, password: 'pw', secure: true, version: 'v4' },
+            ],
+          } as Response;
+        }
+        return { ok: true, text: async () => '4.0.8' } as Response;
+      }),
+    );
+
+    const service = new MusicService(fakeRepo);
+    (service as unknown as { lavalinkConfigured: boolean }).lavalinkConfigured = true;
+    (service as unknown as { usePrimaryBot: boolean }).usePrimaryBot = false;
+
+    const fakePlayer = {
+      playing: false,
+      paused: false,
+      loop: 'none',
+      volume: 80,
+      queue: {
+        length: 0,
+        current: null,
+        add: vi.fn(),
+        map: () => [],
+      },
+      play: vi.fn().mockResolvedValue(undefined),
+    };
+
+    const destroyPlayer = vi.fn().mockResolvedValue(undefined);
+    const leaveVoiceChannel = vi.fn().mockResolvedValue(undefined);
+    const addNode = vi.fn();
+    const removeNode = vi.fn();
+    const createPlayer = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('Session not found'))
+      .mockResolvedValueOnce(fakePlayer);
+
+    const worker = makeFakeWorker({ id: 'worker-1', isPrimary: false, guildId });
+    (worker.client as unknown as { channels: unknown }).channels = {
+      cache: new Collection(),
+      fetch: vi.fn().mockResolvedValue(null),
+    };
+    worker.kazagumo = {
+      shoukaku: {
+        nodes: new Map([['lavalink-primary', { state: 1, sessionId: 'stale-sess' }]]),
+        addNode,
+        removeNode,
+        leaveVoiceChannel,
+      },
+      getPlayer: vi.fn().mockReturnValue(null),
+      createPlayer,
+      destroyPlayer,
+      search: vi.fn().mockResolvedValue({
+        type: 'TRACK',
+        tracks: [{ title: 'Fresh Track', author: 'Artist', uri: 'https://yt.be/1', length: 120_000 }],
+      }),
+    } as never;
+    (service as unknown as { workers: MusicWorkerSlot[] }).workers = [worker];
+
+    const handled = await service.handleRequestChannelMessage({
+      guild: { id: guildId },
+      guildId,
+      channelId: '500000000000000001',
+      channel: { send: vi.fn().mockResolvedValue({ delete: vi.fn().mockResolvedValue(undefined) }) },
+      content: 'Fresh Track',
+      author: { id: '200000000000000001', bot: false },
+      member: { voice: { channel: { id: '700000000000000001' } } },
+      webhookId: null,
+      system: false,
+    } as never);
+
+    expect(handled).toBe(true);
+    expect(isLavalinkNodeQuarantined('lavalink-primary')).toBe(true);
+    expect(destroyPlayer).toHaveBeenCalledWith(guildId);
+    expect(leaveVoiceChannel).toHaveBeenCalledWith(guildId);
+    expect(addNode).toHaveBeenCalledWith(
+      expect.objectContaining({ name: 'lavalink-auto-fresh-v4.example.com' }),
+    );
+    expect(createPlayer).toHaveBeenCalledTimes(2);
+    expect(fakePlayer.play).toHaveBeenCalledTimes(1);
+
+    clearQuarantinedLavalinkNodes();
+    vi.unstubAllGlobals();
+  });
 });
