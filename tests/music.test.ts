@@ -766,4 +766,75 @@ describe('Diva-Style Single-Channel Music System', () => {
     clearQuarantinedLavalinkNodes();
     vi.unstubAllGlobals();
   });
+
+  it('quarantines node, clears sessionId, and fails over on close code 1000 with proxy-close:connection-timeout', async () => {
+    clearQuarantinedLavalinkNodes();
+
+    expect(
+      shouldQuarantineLavalinkEvent({
+        code: 1000,
+        reason: 'proxy-close:connection-timeout',
+      }),
+    ).toBe(true);
+    expect(
+      shouldQuarantineLavalinkEvent({ code: 1000, reason: '502 Bad Gateway' }),
+    ).toBe(true);
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string | URL) => {
+        if (String(url).includes('nodes.json')) {
+          return {
+            ok: true,
+            json: async () => [
+              { host: 'backup-v4.example.com', port: 443, password: 'pw', secure: true, version: 'v4' },
+            ],
+          } as Response;
+        }
+        return { ok: true, text: async () => '4.0.8' } as Response;
+      }),
+    );
+
+    const service = new MusicService({} as MusicRepository);
+    const fakeClient = {
+      isReady: () => true,
+      guilds: { cache: new Map() },
+      user: { id: 'vesper-id', tag: 'Vesper#0002' },
+      once: vi.fn(),
+      on: vi.fn(),
+    } as never;
+
+    const slot = (
+      service as unknown as {
+        createWorkerSlot: (
+          id: string,
+          client: never,
+          isPrimary: boolean,
+          nodes: Array<{ name: string; url: string; auth: string; secure: boolean }>,
+        ) => MusicWorkerSlot;
+      }
+    ).createWorkerSlot('worker-2', fakeClient, false, [
+      { name: 'lavalink-auto-bad', url: 'bad.example.com:443', auth: 'pw', secure: true },
+    ]);
+
+    const shoukaku = slot.kazagumo!.shoukaku;
+    const mockNode = { state: 1, sessionId: 'sess-vesper-1' };
+    shoukaku.nodes.set('lavalink-auto-bad', mockNode as never);
+    const addNodeSpy = vi.spyOn(shoukaku, 'addNode').mockImplementation(() => {});
+
+    shoukaku.emit('close', 'lavalink-auto-bad', 1000, 'proxy-close:connection-timeout');
+
+    // Wait a tick for async failoverWorkerNode
+    await new Promise((r) => setTimeout(r, 20));
+
+    expect(mockNode.sessionId).toBeNull();
+    expect(isLavalinkNodeQuarantined('lavalink-auto-bad')).toBe(true);
+    expect(isLavalinkNodeQuarantined('bad.example.com:443')).toBe(true);
+    expect(addNodeSpy).toHaveBeenCalledWith(
+      expect.objectContaining({ name: 'lavalink-auto-backup-v4.example.com' }),
+    );
+
+    clearQuarantinedLavalinkNodes();
+    vi.unstubAllGlobals();
+  });
 });

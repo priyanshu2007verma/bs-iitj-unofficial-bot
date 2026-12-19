@@ -64,21 +64,18 @@ export function clearQuarantinedLavalinkNodes(): void {
   quarantinedNodes.clear();
 }
 
+const QUARANTINE_REASON_REGEX =
+  /proxy-close|connection-timeout|timeout|timed out|gateway|bad gateway|too many websocket connections|429/i;
+
 export function shouldQuarantineLavalinkEvent(params: {
   code?: number;
   reason?: string;
   errorMessage?: string;
 }): boolean {
   if (params.code === 4000) return true;
-  const reason = (params.reason ?? '').toLowerCase();
-  const errMsg = (params.errorMessage ?? '').toLowerCase();
-  return (
-    reason.includes('proxy-close') ||
-    reason.includes('too many websocket connections') ||
-    errMsg.includes('429') ||
-    errMsg.includes('proxy-close') ||
-    errMsg.includes('too many websocket connections')
-  );
+  const reason = params.reason ?? '';
+  const errMsg = params.errorMessage ?? '';
+  return QUARANTINE_REASON_REGEX.test(reason) || QUARANTINE_REASON_REGEX.test(errMsg);
 }
 
 export function rotateNodesForWorker<T>(nodes: T[], workerIndex: number): T[] {
@@ -854,7 +851,8 @@ export class MusicService {
       slot.connectedNode = Array.from(slot.connectedNodes)[0] ?? null;
       slot.lavalinkConnected = slot.connectedNodes.size > 0;
       if (!slot.lavalinkConnected) {
-        slot.lastError = `Disconnected from ${name} (${count} player(s))`;
+        slot.lastError ??= `Disconnected from ${name} (${count} player(s))`;
+        handleQuarantineAndFailover(name, { reason: slot.lastError });
       }
     });
 
